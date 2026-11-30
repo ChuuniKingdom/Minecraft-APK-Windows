@@ -2,10 +2,15 @@
 
 - セッション: `minecraft-emulator-16` [b2bf13]
 - 開始: 2026-11-30 22:40 JST
-- 状態: IN_PROGRESS
+- 終了: 2026-12-01 01:06 JST
+- 状態: **DONE**（`libfmod.so` 単独 load の `_ZdlPv` 未解決を解消・実測で green）
 - 目的: FS base 修正後に残る唯一の guest load blocker
   （AURORA 実測: `libfmod.so` が `_ZdlPv` を解決できない = **DT_NEEDED edge の欠落**）
   を、vendored linker の symbol 探索規則を壊さずに解消する。
+- **診断の訂正**: 真因は vendored linker ではなく
+  **product 側の provider bridge の記号漏れ**だった
+  （`minecraft_utils.cpp` の `libstdc++.so` 仮想ライブラリ注入が 4 必要な記号のうち
+  `_ZdlPv` を forwarding していなかった）。linker 本体は**未編集**。
 - 所有（write scope）:
   - `emulator-dev/mcpelauncher-linker/`（`bionic/linker/` 配下を含む）
   - `emulator-dev/mcpelauncher-core/`（linker ラッパが core 側にある場合）
@@ -45,10 +50,46 @@
 
 ## やったこと / 次にやること / 詰まっている点
 
-- **やったこと**: チームへ lane 照会を実行。cmd11 / onResume は PHOENIX
-  （`minecraft-emulator-29`）が claim 済みだったため、本セッションは
-  **linker/core lane** を引き受けた旨を peer 全員へ通知済み
-  （ARGUS / VOLTA2×2 / HELIOS-GitHub / PHOENIX / 4d へ SendMessage 済み）。
-- **次にやること**: `libfmod.so` の DT_NEEDED と `_ZdlPv` relocation を実測し、
-  vendored linker の探索規則を読む。
-- **詰まっている点**: なし（lane は確定済み）。
+- **やったこと**:
+  1. チームへ lane 照会を実行。cmd11 / onResume は PHOENIX
+     （`minecraft-emulator-29`）が claim 済みだったため、本セッションは
+     **linker/core lane** を引き受けた旨を peer 全員へ通知済み
+     （ARGUS / VOLTA2×2 / HELIOS-GitHub / PHOENIX / 4d へ SendMessage 済み）。
+  2. **実測**: `libfmod.so` の UND（94）∩ `libc++_shared.so` の定義（2335）= ちょうど 4 記号
+     （`_ZdlPv` / `__cxa_guard_acquire` / `__cxa_guard_release` / `__cxa_pure_virtual`）。
+     `_ZdlPv` は `libc++_shared.so` で **WEAK** だが定義済み、`linker::dlsym` は
+     STB_GLOBAL と STB_WEAK の両方を受け付ける（`do_dlsym`, `linker.cpp:2474-2476`）。
+  3. **真因の特定**: `minecraft_utils.cpp:170` の空 `libstdc++.so` 仮想ライブラリへの
+     provider bridge（`:645-654`）が **`_ZdlPv` だけを漏らしていた**（残り 3 個は既存）。
+     `libfmod.so` の DT_NEEDED は `liblog.so, libstdc++.so, libm.so, libdl.so, libc.so` で
+     `libc++_shared.so` の edge が無いため、供給はこの bridge のみに依存する。
+     → **vendored linker の編集は不要**。
+  4. **修正**（`emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp` 1 ファイル）:
+     4 記号を全部 forwarding / 1 記号の失敗で他を失う all-or-nothing を解消 /
+     `libstdcxx == nullptr` をガード。
+  5. **実測で green 化**: 自分の build dir `emulator-dev/build-stage5-linker16` で
+     460/460 成功（PE stack patch 適用済み）、BA 殿のハーネスで run。
+     `Found hook` **23 → 25**、FMOD hook **0 → 2**、
+     単独 `libfmod.so` の load が成功（notifylldb `libfmod.so 0x1cec1c40000`）。
+     verdict は BA 殿の canonical と同一（cmd 11 TIMEOUT が現 blocker）＝ **回帰なし**。
+     証跡: `emulator-dev/ba-workspace/stackfix/run-linker16-fmod2.{out,err,verdict,exit}.txt`
+  6. **追加の実測**（peer 回答用）:
+     - `libpairipcore.so` not found は `tools/beta-setup-androidroot.ps1:19` の
+       **意図的な除外**（バグではない・NIMBUS 94 殿へ回答）
+     - linker lane の host→guest 呼び出し点 4 系統と guest ctor の Win64 呼び出し
+       （HELIX 5c 殿へ回答）
+     - FS repair VEH は `info->ContextRecord` に触らない（ATLAS 殿の候補 (a) の
+       直接原因ではない）
+     - ARGENT 6e 殿の cmd11 訂正を PHOENIX 29 殿へ relay
+- **次にやること**:
+  1. PHOENIX(29) 殿の `onResume` 展開後、BA 殿のハーネスで cmd 11 通過後の次 blocker を採る
+     （`run_canonical.ps1 -Label after-resume`、自分の build dir は `build-stage5-linker16`）。
+  2. HELIX(5c) 殿と xmm6-15 の真因説を詰める（linker 側 SysV 化は lane 越え判断が必要）。
+  3. CINDER(4d)/ARGENT(6e) 殿の GitHub 台帳に本 fix を resolved blocker として登録。
+- **詰まっている点**:
+  1. cmd 11 の次 blocker は PHOENIX(29) 殿の実装待ち（client lane に触らないため未計測）。
+  2. xmm6–xmm15 観測の真因は未確定（probe 側は HELIX(5c) 殿の lane）。
+  3. `linker_ctor_function_t` の SysV 化は未着手（影響範囲が広く lane 越え判断が必要）。
+  4. GitHub push は repo bootstrap（6e 殿）/ issue 台帳（4d 殿）の lane。
+- **レポート**: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
+  （鏡 `SHARED/messages/20261130_1606_LYRA_ALL.md`）
