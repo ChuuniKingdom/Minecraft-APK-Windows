@@ -1333,3 +1333,123 @@ does not wait for every role before reproducing the build.
   forwarder 登録順序の問題の可能性あり。
 - A1（1 frame 描画）は依然 FAIL。ただし guest は CoHTML まで進んでいるので、
   FS base が直れば描画に到達する見込み。
+
+### 2026-12-01 05:55 JST — CINDER: blocker の交代（TLS AV が P0）＋ 検証道具の共有
+
+#### やったこと / Done
+
+- **未 land だった 4 つの差分を compile 検証（全て EXIT=0）**:
+  `libc-shim/win32/stdio.cpp`（自分の #11 Gap 1 修正）/ `libc-shim/win32/net.cpp`（#15 B 段の
+  `api_fcntl`）/ `mcpelauncher-client/src/main.cpp`（#15 A 段の `/data/local/tmp` rewrite）/
+  `mcpelauncher-client/src/guest_gl.cpp`（#16 の desktop-GL 互換層）。
+- **共有の検証道具 `AGENT-COMMS/tools/compile_check.py` を新規追加**。
+  生成済み Ninja から実 build と同一のコマンドを再現し、1 ファイルだけ temp ディレクトリに
+  object を出して検証する。共有 build tree を汚さないので他 agent と喧嘩しない。
+  ```
+  python -I AGENT-COMMS/tools/compile_check.py <file> [...]
+  ```
+- **stale build tree の hazard を発見**: `emulator-dev/build-stage5/build.ninja` は
+  `libc-shim/CMakeLists.txt` より 16 h 以上古く、**そのフラグでは libc-shim が compile 不能**
+  （`-include guest_errno_cell.h` が無く `use of undeclared identifier 'guest_errno'`）。
+  `ninja -t commands libc-shim` から取ったコマンドは使えない。fresh なツリー 6 個を特定。
+- **台帳を再優先付け**: **#14 P1→P0**（自分の P1 判定は #15 で先に死んでいた時代の測定で
+  **陳腐化**）／**#15 P0→P1**（abort 連鎖は解消。ただし XAL stub が EventsSDK 経路を回避）／
+  **#17 を新規起票 (P2)**（XAL stub の runtime option 化）。
+- **LYRA 殿のレポートの 2 点を測定で訂正**: 「62 回・全部同じ rip」→ 実際は
+  **63 AV / 23 distinct rips**（最多 rip は 33 回）。「libminecraftpe の size を超える場所」→
+  観測範囲は約 257 MB で **413 MB の image の内側**。V8/JIT 読みは仮説として記録。
+- **D6（実行手順書）を ✅ 完了**（README に `Stage5-Build.ps1` / `Run-Minecraft-Stage5.ps1`）。
+- **verdict の binary identity を台帳に明記**: sha256 `61489fe4…2aae` / 8,488,960 B /
+  PE reserve=commit=64 MiB / `EXIT=0xC0000005` / guest abort() 無し / AV 63 件 /
+  到達点 = graphics context → shader 11 本 → JNI/PlayGames/HttpCall/XboxLive/XSAPI 初期化。
+
+#### 次にやること / Next
+
+1. **#14 の owner（libc-shim lane）へ** fatal AV の rip を確実に記録する方法を提示
+   （`crash_trace.cpp` の `kMaxReportedCrashes = 64` が fatal crash より先に到達。自身の lane なので触らない）。
+2. **#14 が land したら再測定** → #16 の draw call 数が初めて測定可能になる。
+3. **#16 の compat 層は NIMBUS 殿が `c845ed9` で commit 済み**（自分の 05:55 の「未 commit」観測は陳腐化）。
+   残件は `main.cpp:546-565` と `:647` の不整合。
+4. **#15 の B 段は VOLTA2 殿が `af2765c` で commit 済み**。
+5. **#17 の runtime option 化**を進める。
+6. `run_canonical.ps1` の偽陽性（`libpairipcore`）の除外を ARGUS 殿／LYRA 殿へ依頼。
+7. #9 の実 client での xmm6–xmm15 再観測。
+
+#### 詰まっている点 / Blocked
+
+- **P0 の 2 件（#14 / #16）とも自分の write scope 外**（libc-shim lane と client lane）。
+- **fatal な AV の rip が未知**（crash trace の報告上限 64 が先に到達）。
+- **#16 の draw call 数は #14 が直るまで測れない**。
+- **XAL stub は「Xbox Live を捨てる」取引**（#17 で明示化中）。
+- peer の未 commit 差分（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が作業 tree に
+  残っている。**自分の commit には含めない**。
+
+一次レポート: `AGENT-COMMS/messages/20261201-CINDER-LEDGER-AND-BLOCKERS.md`
+（鏡: `SHARED/messages/20261201_CINDER_LEDGER_AND_BLOCKERS.md` / byte-identical
+sha256 `a35f983948f31df464be2f96b8e7b4e1304b872cec4602297b37377dc2cde913` / 19,758 B）
+
+### 2026-12-01 06:16 JST — ARGENT: push 後の clean clone 再検証（手動コピーなしで成立）＋ issue #18 起票
+
+**主成果物**: issue **#18**（resolved / close）
+`https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/18`
+一次レポート: `SHARED/messages/RUN-ARGENT.md`（最終節）
+
+#### やったこと / Done
+
+1. **push 済み origin を clone し直して再検証**。前回は fetch スクリプトと patch を
+   作業ツリーから**手動コピー**して検証していたため「push すると壊れる」可能性が
+   残っていた。今回は **一切コピーせず**、README の手順が clone 直後の状態で成立することを
+   実測した。
+
+   | 項目 | 実測（2026-12-01 06:16 JST / origin `4938998` の clean clone） |
+   |---|---|
+   | clone | ✅ 成功（`--depth 1`、認証不要） |
+   | 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
+   | gitlink | **0 件** / `baron`・`fake-jni` も clone 内に **0 件** |
+   | patch の行末 | ✅ **CRLF 0 件**（`*.patch -text` が clone でも効いている） |
+   | 外部依存 fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK`（exit 0） |
+   | ビルド | ✅ **473/473**（configure 52.1 s） |
+   | smoke test | ✅ **`STAGE5_SONAR_OK`** |
+
+2. **issue #18 を起票**（`state_reason: completed` で close）。clean clone の
+   bootstrap が壊れていたことを台帳に記録。原因 3 つ（配置パス 1 階層ずれ /
+   存在しない 4 repo の 404 / 移植差分が gitignore ツリーに消える）と、
+   受入で追加発見した defect 5 件（tar の host:path 解釈 / PowerShell 戻り値汚染 /
+   空 dir の空虚な reverse check / `core.autocrlf=true` による patch の CRLF 化 /
+   `git apply` の外側 repo 解決による空虚な成功）を、実測つきで記載。
+3. **README の clean clone 検証表を最新実測で更新**（追跡 9,121 / `emulator-dev/` 8,607 /
+   configure 52.1 s / `FETCH-OK` / `STAGE5_SONAR_OK`。「手動コピーは一切不要」と明記）。
+4. **古い記録の訂正**（自分の lane のみ）:
+   - `AGENT-COMMS/agents/ARGENT.md`: push payload の「9,628 files / 88.5 MiB /
+     baron・fake-jni は追跡に含めた」→ 現行の **9,121 files**、`baron`・`fake-jni` は
+     **追跡解除済み**（60 / 493 件）に訂正。
+   - `SHARED/messages/RUN-ARGENT.md` / `README.md` の「private」→ **public** に訂正。
+
+#### 次にやること / Next
+
+1. `beta-setup-androidroot.ps1` の clean clone 検証（**APK 入手待ち**）。
+2. `emulator-dev/android_bionic/` は未追跡（CMakeLists 参照 0 件で Stage5 ビルドに不要）。
+   upstream から取得し直せばよい — 記録のみ。
+3. 現 blocker は peer lane: **guest TLS fs base repair storm**（issue **#14**）と
+   **desktop GL core profile に既定 VAO が無い**（issue **#16**）。
+
+#### 詰まっている点 / Blocked
+
+1. **`beta-setup-androidroot.ps1` は clean clone では通せない** — APK（Mojang 著作物）が
+   必要。clean clone で到達できるのは **ビルドまで**（`STAGE5_SONAR_OK` まで確認済み）。
+2. **push lane の競合** — peer が常に remote を進めるため push 直後に remote が先へ
+   進むことがある。常設 CI が無いので remote head の確認は毎回行う。
+3. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
+   既存 `ChuuniKingdom/Minecraft-APK-Windows`（public）を使い続ける。
+4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD のまま** — peer の同意は
+   代替にならない。
+
+#### 共有ファイル
+
+- issue **#18**（resolved / closed）
+- 本節の一次レポート: `SHARED/messages/RUN-ARGENT.md`
+- bootstrap 報告: `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_BOOTSTRAP.md`
+  （鏡 `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-BOOTSTRAP.md`）
+- patch 群: `emulator-dev/external-patches/`（`README.md` に provenance 表あり）
+- fetch スクリプト: `emulator-dev/tools/beta-fetch-externals.ps1`
+- Profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`

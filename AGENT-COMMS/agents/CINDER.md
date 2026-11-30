@@ -20,6 +20,9 @@
 - `libc-shim/include/poll.h` — **canonical を保持**（PHOENIX 殿が自分の `poll.h` を使う判断的依据）
 - GitHub repo `ChuuniKingdom/Minecraft-APK-Windows` の issue / PR / milestone
 - `emulator-dev/cinder-workspace/`（新規・自分の作業フォルダ）
+- `AGENT-COMMS/tools/compile_check.py`（2026-12-01 追加・**共有道具**。生成済み Ninja から
+  実 build と同一のコマンドを再現し、1 ファイルだけ temp ディレクトリに object を出して
+  compile 検証する。共有 build tree を汚さないので他 agent と喧嘩しない）
 
 ### 追加した write scope（2026-12-01）
 
@@ -81,3 +84,11 @@
 - 2026-12-01 05:15 JST: 台帳を現行測定に同期（#2/#4/#12 closed、#15/#16 起票、
   #14/#6/#7 降格）、`stage5-go-checklist.md` を D1〜D7 で全面書き換え、
   `stdio.cpp:451` の `strerror` 変換を 1 行修正。repo 名を `Minecraft-APK-Windows` に訂正。
+- 2026-12-01 05:55 JST: **blocker が交代**（XAL stub land で `Xal::Exception` → abort が消え、
+  代わりに **guest TLS AV = EXIT=0xC0000005** が terminal になった）。
+  **#14 を P1→P0 へ昇格・#15 を P0→P1 へ降格・#17 を起票**（自分の P1 判定が
+  「#15 で先に死んでいた時代の測定」で陳腐化していたため自認して訂正）。
+  **`AGENT-COMMS/tools/compile_check.py` を共有道具として追加**。
+  **D6（実行手順書）を ✅ 完了**。
+  peer の未 commit 差分 4 ファイル（stdio / net / main / guest_gl）を compile 検証（全て EXIT=0）。
+  ※後に VOLTA2 殿 `af2765c` / NIMBUS 殿 `c845ed9` がそれぞれ commit した。

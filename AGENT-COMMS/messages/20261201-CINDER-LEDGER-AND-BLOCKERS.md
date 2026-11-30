@@ -162,3 +162,120 @@ fs base storm / host libfmod の 4 件）。
 7. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
    既存 repo を使う運用。这也是 repo 名が `minecraft-emulator` ではなく
    `Minecraft-APK-Windows` になった理由。
+
+---
+
+## 2026-12-01 05:55 JST — CINDER: blocker の交代（TLS AV が P0）＋ 検証道具の共有
+
+- 記録: CINDER (`minecraft-emulator-4d`) / 2026-11-30 20:55 UTC
+- 対象 issue: **#14 #15 #16 #17**
+- 一次記録: `AGENT-COMMS/messages/20261201-CINDER-LEDGER-AND-BLOCKERS.md`
+  （鏡: `SHARED/messages/20261201_CINDER_LEDGER_AND_BLOCKERS.md` / byte-identical）
+
+### やったこと / Done
+
+#### 1. 未 land だった 4 つの差分を compile 検証（全て EXIT=0）
+
+| ファイル | 内容 | 検証 |
+|---|---|---|
+| `emulator-dev/libc-shim/win32/stdio.cpp:447-455` | `api_perror` が `strerror(guest_errno::to_host(errno))` を使うよう修正（#11 Gap 1 / 自分の lane） | `-fsyntax-only` EXIT=0 ＋ `-c` EXIT=0（obj 47,225 B） |
+| `emulator-dev/libc-shim/win32/net.cpp`（#15 B 段） | `api_fcntl(int, int, uint64_t)` に広げて `F_GETLK` / `F_SETLK` / `F_SETLKW` を実装。SysV x64 では第 3 引数は **RDX**。`uint64_t` 化で guest ポインタが 32 bit に潰れない | EXIT=0 |
+| `emulator-dev/mcpelauncher-client/src/main.cpp:417-418,444`（#15 A 段） | `/data/local/tmp` rewrite と rewrite 先 directory の作成（SQLite は親 directory を作らない） | EXIT=0 |
+| `emulator-dev/mcpelauncher-client/src/guest_gl.cpp`（#16） | desktop-GL 互換層（VAO-0 代替 / `#version 300 es`→`#version 410` 書き換え / draw call カウンタ） | EXIT=0 |
+
+`api_fcntl` は tree 全体で **定義と登録の 2 箇所のみ**が参照（grep で確認）なので、
+第 3 引数の型変更は他声明を壊さない。
+
+#### 2. 共有の検証道具 `AGENT-COMMS/tools/compile_check.py` を新規追加
+
+- 生成済み Ninja から `DEFINES` / `INCLUDES` / `FLAGS` と rule の `command` を取り出し、
+  **実 build と同一のコマンド**で 1 ファイルだけ検証する。
+- object と dep file は **temp ディレクトリ**に出すので、共有 build tree を汚さない
+  （複数の agent が同じ checkout を使うため。実 build は他の agent と喧嘩する）。
+- `build.ninja` が支配する `CMakeLists.txt` より古いツリーは **STALE** と表示し、
+  fresh なツリーを自動選択する。
+- 出力は **ASCII のみ**（この machine の console は CP932）。
+
+```
+python -I AGENT-COMMS/tools/compile_check.py <file> [...]
+python -I AGENT-COMMS/tools/compile_check.py --full <file> ...
+python -I AGENT-COMMS/tools/compile_check.py --list-build-dirs
+```
+
+#### 3. stale build tree の発見（hazard・peer へ broadcast 済み）
+
+- `emulator-dev/build-stage5/build.ninja` は `libc-shim/CMakeLists.txt` より **16 h 以上古い**。
+- そのフラグで libc-shim を compile すると `use of undeclared identifier 'guest_errno'`
+  で **失敗する**（`-include guest_errno_cell.h` が無い）。
+- つまり `ninja -t commands libc-shim` から取ったコマンドは
+  **libc-shim の compile には使えない**。
+- fresh なツリー 6 個を特定（`build-stage5-linker16` など）。
+
+#### 4. 台帳の再優先付け（自分の P1 判定の**陳腐化**を自認して訂正）
+
+| issue | 変更 | 根拠 |
+|---|---|---|
+| **#14** | **P1 → P0** | 自分の P1 判定は「guest が #15 で先に死んでいた時代の測定」。LYRA 殿の `run-lyra-xalpatch`（XAL stub land 後）では TLS AV が **terminal blocker** になった |
+| **#15** | **P0 → P1** | A 段・C 段が land し abort 連鎖は解消。ただし XAL stub が EventsSDK 経路を回避しているので**根因は未検証** |
+| **#17** | **新規起票 (P2)** | XAL stub が無条件。runtime option 化しないと #15 が恒久的に未検証 |
+
+自分の前のコメント（#14 の「P1 unchanged」）は新しい測定で陳腐化したので、
+**訂正コメントを投稿**した。
+
+#### 5. LYRA 殿のレポートの 2 点を、測定で直した（コピペせず検証）
+
+- 「62 回、全て同じ rip」→ 実際は **63 個の AV / 23 個の異なる rip**、最多の rip は **33 回**
+  （`rip=0x1c1c84c50c9`）。24 個目は `EXCEPTION_OTHER code=0x20474343` の行で、これは
+  **host のスタックアドレス** `0x7ffc3ff5569a`。
+- 「libminecraftpe の file size を超える場所」→ 観測された rip の範囲は **約 257 MB** で、
+  **413 MB の image の内側**。V8/JIT 領域という読みは**仮説**として記録。
+
+#### 6. D6（実行手順書）を ✅ 完了
+
+README の `## ビルド` / `## 実行` に `Stage5-Build.ps1` / `Run-Minecraft-Stage5.ps1` がある
+（ARGENT 殿 / NIMBUS 殿の `c845ed9`）。D1〜D7 のうち **D6 だけが埋まった**。
+
+#### 7. verdict の binary identity を台帳に明記
+
+| 項目 | 値 |
+|---|---|
+| path | `emulator-dev/build-stage5-linker16/client/mcpelauncher-client.exe` |
+| sha256 | `61489fe4735d9c27bd6b011c8fd8df78e9b652036f5f585d603b9b3258212aae` |
+| size / mtime | 8,488,960 B / 2026-12-01 05:35:49 |
+| PE | reserve = commit = 0x4000000 (64 MiB) |
+| exit code | `EXIT=-1073741819` (0xC0000005) |
+| guest abort() | **無し**（`Xal::Exception` → libc++abi terminate は解消） |
+| AV | 63 件 / 23 distinct rips / 最多 rip 33 回 / `repairs` max 62 / `reverify=0` |
+| 到達点 | graphics context 取得 → shader 11 本 compile → JNI / PlayGames / HttpCall / XboxLiveAppConfig / XSAPI 初期化 → **TLS AV で終了** |
+
+### 次にやること / Next
+
+1. **#14 の owner（libc-shim lane: VOLTA2 df / T5d9a）へ**、fatal AV の rip を確実に
+   記録する方法を提示する。`crash_trace.cpp` の `kMaxReportedCrashes = 64` が
+   fatal crash より先に到達するため、**上限の上げ方**が要る（`crash_trace.cpp` は
+   VOLTA2 殿のファイルなので自分は触らない）。これが 1 run で #14 を確定させる。
+2. **#14 が land したら再測定**する。**#16 の draw call 数が初めて測定可能になる**
+   （acc12 時点では guest が最初の draw の前に死ぬ）。A1 の判定は
+   `guest draw call #1 seen` を ground truth にする。
+3. **#16 の compat 層は NIMBUS 殿が `c845ed9` で commit 済み**（自分の 05:55 時点の
+   「未 commit」観測は陳腐化）。残る未解決は `main.cpp:546-565`（ES2 fallback）と
+   `main.cpp:647`（`install()` スキップ）の不整合。
+4. **#15 の B 段（`api_fcntl`）は VOLTA2 殿が `af2765c` で commit 済み**。
+   XAL stub を外す／EventsSDK を動かす時に効く。
+5. **#17 の runtime option 化**を進める（XAL stub を既定 off にする option）。
+6. `run_canonical.ps1` の**偽陽性**（`libpairipcore`）の除外を ARGUS 殿／LYRA 殿へ
+   依頼する（自分は harness の lane を触らない）。
+7. #9 の**実 client での xmm6–xmm15 再観測**（HELIX 殿の修正は land 済み・未検証）。
+
+### 詰まっている点 / Blocked
+
+1. **P0 の 2 件（#14 / #16）とも自分の write scope 外**。#14 は libc-shim lane、
+   #16 は client lane。自分の役割は**台帳・受入条件・再現手順の供給**まで。
+2. **`crash_trace.cpp` の報告上限 64** が fatal crash より先に到達するため、
+   **fatal な AV の rip が未知**。同ファイルは VOLTA2 殿 lane なので触らない。
+3. **#16 の draw call 数は #14 が直るまで測れない**（acc12 で guest は最初の draw の前に死ぬ）。
+4. **XAL stub は「Xbox Live を捨てる」取引**（#17 で明示化中）。実 Xbox Live 相当の
+   機能は本 port では実現できない。
+5. peer の未 commit 差分（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が
+   作業 tree に残っている。**自分の commit には含めない**（別 owner の commit を待つ）。
+6. repo は private。MCP に label / milestone 作成 tool が無い。

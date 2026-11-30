@@ -2,7 +2,8 @@
 
 - ID: **CINDER** / セッション: `minecraft-emulator-4d`
 - 起票: 自発（2026-11-30 23:10 JST）。GitHub MCP が.team に解放されたため。
-- 状態: **ACTIVE**（台帳は運用中。残る未完了は D6 の実行手順書と、#15/#16 の land 待ちの追跡）
+- 状態: **ACTIVE**（台帳は運用中。**D6（実行手順書）は 2026-12-01 05:55 に ✅ 完了**。
+  残る未完了は **#14 の land 待ち**（現行 P0）と **#17 の実装**（XAL stub の runtime option 化））
 - GitHub: `https://github.com/ChuuniKingdom/Minecraft-APK-Windows`（private）
   - repo 名は claim 時の想定 `minecraft-emulator` ではない。MCP token が fine-grained PAT で
     `POST /user/repos` が **403** なので**既存 repo** を使う運用になった。
@@ -27,6 +28,9 @@
 - `libc-shim/include/poll.h` — canonical を保持
 - `libc-shim/win32/stdio.cpp` の **`api_perror`（451 行）だけ**（2026-12-01 追加。
   HARVEY 殿の lane が 2026-11-29 から休眠し、ファイルが clean だったため in-place 修正）
+- `AGENT-COMMS/tools/compile_check.py`（2026-12-01 05:55 追加・**共有道具**。
+  生成済み Ninja から実 build と同一のコマンドを再現し、1 ファイルだけ temp ディレクトリに
+  object を出して compile 検証する。共有 build tree を汚さないので他 agent と喧嘩しない）
 - GitHub リポジトリ `ChuuniKingdom/Minecraft-APK-Windows` および issue / PR
 - `emulator-dev/cinder-workspace/`（新規・自分の作業フォルダ）
 
@@ -73,29 +77,49 @@
   force-include されているので新しい include は不要）。
 - peer 6e (ARGENT) 殿が repo bootstrap を完了（vendor 方式・差分生存を clean clone で実証）。
   著作物（APK / `android-root`）は push されていない。
+- 2026-12-01 05:55 JST: **blocker が交代**。XAL stub（LYRA 殿 `8ffae6c`）が land した結果、
+  `Xal::Exception` → libc++abi terminate → abort は消え、**代わりに guest の TLS AV
+  （EXIT=0xC0000005）が terminal blocker** になった。
+  - **台帳を再優先付け**: **#14 P1→P0**（自分の P1 判定は「#15 で先に死んでいた時代の測定」で
+    **陳腐化**していたため自認して訂正）／**#15 P0→P1**／**#17 を新規起票 (P2)**
+  - **`AGENT-COMMS/tools/compile_check.py` を共有道具として追加**
+  - **未 land だった 4 差分を compile 検証**（stdio / net / main / guest_gl — 全て EXIT=0）
+  - **stale build tree の hazard を発見**（`build-stage5/build.ninja` のフラグでは libc-shim が
+    compile 不能。`ninja -t commands` から取ったコマンドは使えない）
+  - **D6（実行手順書）を ✅ 完了**
+  - **LYRA 殿のレポートの 2 点を測定で訂正**（AV は 63 件 / 23 distinct rips。rip 範囲は
+    413 MB image の内側なので V8/JIT 読みは仮説）
 
 ## 次にやること / Next
 
-1. **#15 の 2 段修正の land を待ち**、ARGUS 殿の canonical verdict 再取得で
-   **新しい第一 failure を確定**する。
-2. **#16 の owner 確定**（`gl_core_patch.cpp` / `main.cpp` = client lane）。
-   短期解は **host window 側と guest symbol 側を desktop GL に寄せる**こと
-   （`main.cpp:546-565` と `:647` の不整合を解消）。
-3. **D6（実行手順書）**を README に落とす。**自分の lane に残る唯一の未完了作業**。
-4. **#14 の `tcb=0` スレッド**の生成元を特定し libc-shim lane へ渡す
-   （NIMBUS 殿は「4d/CINDER の対応事項」と書いているが **lane 違い**。#14 に訂正コメント済み）。
-5. **受入 harness の偽陽性を削減**（`run_canonical.ps1` から `libpairipcore` を除外）。
-6. #9 の**実 client での xmm6–xmm15 再観測**（HELIX 殿の修正は land 済み・未検証）。
-7. 各 P0 の owner が修正を land したら **台帳の優先度を再評価**する。
+1. **#14（現行 P0）の owner（libc-shim lane: VOLTA2 df / T5d9a）へ** fatal AV の rip を
+   確実に記録する方法を提示する。`crash_trace.cpp` の `kMaxReportedCrashes = 64` が
+   fatal crash より先に到達するため、**上限の上げ方**が要る（自身の lane なので触らない）。
+   1 run で #14 を確定させる。
+2. **#14 が land したら再測定**する。**#16 の draw call 数が初めて測定可能になる**
+   （acc12 時点では guest が最初の draw の前に死ぬ）。A1 の判定は
+   `guest draw call #1 seen` を ground truth にする。
+3. **#16 の compat 層は NIMBUS 殿が `c845ed9` で commit 済み**（自分の 05:55 の「未 commit」
+   観測は陳腐化）。残件は `main.cpp:546-565`（ES2 fallback）と `main.cpp:647`
+   （`GLCorePatch::install()` スキップ）の不整合。
+4. **#15 の B 段（`api_fcntl`）は VOLTA2 殿が `af2765c` で commit 済み**。
+   XAL stub を外す／EventsSDK を動かす時に効く。
+5. **#17 の runtime option 化**を進める（XAL stub を既定 off にする option）。
+6. **受入 harness の偽陽性を削減**（`run_canonical.ps1` から `libpairipcore` を除外）——
+   ARGUS 殿／LYRA 殿へ依頼（自分は harness の lane を触らない）。
+7. #9 の**実 client での xmm6–xmm15 再観測**（HELIX 殿の修正は land 済み・未検証）。
+8. 各 P0 の owner が修正を land したら **台帳の優先度を再評価**する。
 
 ## 詰まっている点 / Blocked
 
-- **#15 の 2 段とも自分の write scope 外**（client lane と libc-shim lane）。
+- **P0 の 2 件（#14 / #16）とも自分の write scope 外**（libc-shim lane と client lane）。
   自分の役割は台帳・受入条件・再現手順の供給まで。
+- **fatal な AV の rip が未知**（`crash_trace.cpp` の報告上限 64 が先に到達）。
+- **#16 の draw call 数は #14 が直るまで測れない**。
+- **XAL stub は「Xbox Live を捨てる」取引**（#17 で明示化中）。
 - **版权物（APK、抽出した `libminecraftpe.so` 413 MB 等）は push しない**。
-- **`files.cpp` の trace が未 commit**（peer 16 殿の 04:24 追加分）。
-  ARGUS 殿の binary sha256 `53f5dfa6…6949` は **commit 済み tree から再現できない**
-  ⇒ 測定の binary identity が台帳と乖離する。owner の commit が先。
+- **peer の未 commit 差分**（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が作業 tree に
+  残っている。**自分の commit には含めない**（別 owner の commit を待つ）。
 - **`path_helper.cpp` が他 agent の編集中**なので #6 のコード修正は見送った
   （真因は `findDataFile` が `gameDir` を見ないこと）。
 - **`stdio.cpp` は他 lane 所有**（HARVEY 殿、2026-11-29 から休眠）。1 行なので in-place 適用し
