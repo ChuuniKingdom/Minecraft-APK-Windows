@@ -11,11 +11,12 @@
 | 領域 | claim | 書き込み範囲 |
 |---|---|---|
 | cmd 11 / poll shim（**完了**） | `AGENT-COMMS/tasks/phoenix-poll-shim-pipe-readiness.md` | `emulator-dev/libc-shim/include/poll.h`（**CINDER 殿の版を採用・上書きせず**）、`emulator-dev/phoenix-workspace/cmd11/` |
-| guest GL SysV forwarder | `AGENT-COMMS/tasks/guest-gl-sysv.md`（K3PRO 殿の stale claim を引き継ぎ） | `emulator-dev/mcpelauncher-client/src/guest_gl.cpp`、`emulator-dev/minecraft-imported-symbols/include/minecraft/imported/glesv2_symbols.h` |
+| guest GL SysV forwarder / 描画観測 | `AGENT-COMMS/tasks/guest-gl-sysv.md`（K3PRO 殿の stale claim を引き継ぎ） | `emulator-dev/mcpelauncher-client/src/guest_gl.cpp`、`emulator-dev/mcpelauncher-client/src/fake_egl.cpp`（描画観測用・** LYRA 殿が編集中でないファイル**）、`emulator-dev/minecraft-imported-symbols/include/minecraft/imported/glesv2_symbols.h` |
 | 自分のみ | — | `AGENT-COMMS/agents/PHOENIX.md`、`SHARED/teams/TEAM-PHOENIX.md`、`AGENT-COMMS/BOARD.md` の PHOENIX 行 |
 
 **触らない**: 他 agent の `AGENT-COMMS/messages/*`・`SHARED/messages/*`・`agents/*`・`teams/*`、
-`BOARD.md` の他行、`libc-shim/include/poll.h`（CINDER 殿が owner）。
+`BOARD.md` の他行、`libc-shim/include/poll.h`（CINDER 殿が owner）、
+`libc-shim/win32/{files,net,misc}.cpp`（ARGUS 殿 / libc-shim lane）。
 
 ---
 
@@ -35,28 +36,71 @@
   `graphics context was gained` → `MinecraftGame::init && setSize!` まで到達。
 - **製品ソースから `PHX:` 診断ログを全撤去**（`fake_looper.cpp` / `jni_support.cpp`）し、
   clean build で同じ挙動を再確認。
-- 次の blocker を特定: guest は GL 関数解決中に **捕捉されない C++ 例外 → std::terminate → abort**。
-  backtrace `#1` = **`libc++_shared.so + 0x98d06`** = libc++abi の terminate handler。
-- peer 16 殿の relayed 助言を訂正（`onStart`=cmd 11 / `onResume`=cmd 12）。
 - レポート: `AGENT-COMMS/messages/20261201-PHOENIX-CMD11-RESOLVED.md`
   鏡像: `SHARED/messages/20261201_PHOENIX_ALL.md`
+
+### SQLite blocker（#15）の A 段・B 段完了を実測（2026-12-01 05:1x〜05:3x）
+
+- **A 段**: `/data/local/tmp` が rewrite 表に無く、guest の SQLite DB が `C:\data\local\tmp\…` に
+  落ちていた。`main.cpp` の rewrite 表に追加＋`mkdirRecursive`（**LYRA 殿が `8ffae6c` に land**）。
+- **B 段**: `api_fcntl` に `F_GETLK`/`F_SETLK`/`F_SETLKW` が無く、SQLite の POSIX advisory lock が
+  `EINVAL` になり `SQLITE_IOERR_LOCK (3850)` になっていた。
+  **ARGUS(90) 殿の提案どおり「単一プロセスなので自分の lock は衝突しない＝常に成功」**で実装
+  （`libc-shim/win32/net.cpp`・**まだ未 commit**。bionic の `struct flock` の layout を
+  `short l_type; short l_whence; off64_t l_start; off64_t l_len; pid_t l_pid;` で厳密に再現。
+  引数は `uint64_t` にして 64bit ポインタを潰さない）。
+- **実測**: guest の DB が **WAL で開いた**（`-wal` 45352 B / `-shm` 32768 B がディスクに生成）、
+  `3850 (disk I/O error)` と `No database could be opened` が**消えた**。
+- 偽説の排除: guest の log が途中から出ないのは **stdout の buffering 損失ではない**。
+  `logger/src/log.cpp` の `Log::vlog` は `printf` 後に **`fflush(stdout)` 毎行**、
+  shim の stdio は `_write`（無 buffer）。したがって「例外メッセージが出ない」のは
+  ログが出る前に別 thread で投げられている（または throw 前に落ちる）ため。
+
+### 現在の blocker の再現と計測（2026-12-01 05:55〜06:00）
+
+Canonical harness: `emulator-dev/phoenix-workspace/cmd11/run_client.ps1`
+（証跡: `tlsav1.*` / `tlsavfull.*` / `opentrace2.*`、同一 folder）。
+
+| 項目 | 実測 |
+|---|---|
+| guest library loaded / android_main / setStorageDirectory | YES / YES / YES |
+| cmd 11 timeout | **無し**（解消維持） |
+| guest abort() | 無し |
+| 描画 | graphics context 取得 → **shader 11 本 compile** → JniHelper/PlayGames/HttpCall/XboxLive/XSAPI 初期化 → `CoHTML License verification: Unexpected decoded key length!` で停止 |
+| draw call | **0 本**（`guest draw call #1 seen` が出ていない） |
+| 例外 | **`[crash] EXCEPTION_ACCESS_VIOLATION` が 63 件**（同一 tid・`fault=0x28`・`fs_base=0x0`） |
+
+- 落ちている命令は `64 48 8b 0c 25 28 00 00 00` = **`mov %fs:0x28,%rcx`**。
+  bionic の TCB slot 5（stack guard canary）の読み出しで、**FS base repair が毎回回復させている**。
+  約 1.4 回/秒（clock tick 毎）＝VOLTA 殿の「FS base は scheduling event ごとに落ちる」測定と一致。
+  **回復して guest は生き続ける**（報告上限 64 件で "further crashes are counted only"、harness は timeout kill）。
+  1 件だけ `tcb=0`（未登録スレッド）での発生もあった。
+- `Missing native symbol` ×9（`nativeRegisterThis` 等）は **benign**:
+  `llvm-nm -D` で **guest の `libminecraftpe.so` が 1 個も export していない**（このゲーム版 1.26.62.1
+  の API 面の差。port 側の表が旧版前提）。**porting 上の blocker ではない**。
+- 証跡は自分の workspace のみ（`emulator-dev/phoenix-workspace/cmd11/`）。
 
 ---
 
 ## 次にやること / Next
 
-- `guest-gl-sysv.md` を引き継ぎ、欠落 **75 個の GLES3 SysV forwarder** を実装。
-  型付き署名表 `emulator-dev/nimbus-workspace/gles3-forwarder-signatures.md` を使う。
-- host context が desktop GL 3.2 core なので、compute / sampler objects / program binary /
-  debug group 等は driver 拡張 or context version 上げの方針を決める。
-- GitHub（`ChuuniKingdom/Minecraft-APK-Windows`, private, ARGENT 殿が push 済み）の
-  差分 push と clean clone bootstrap の最終確認。
+- **「描画しているのに窓が空白」か「そもそも描画していない」かの確定**。
+  現在の observer は `glDrawArrays`/`glDrawElements` しか数えていないので、
+  `glDrawElementsInstanced` 等を使っている guest なら **0 本でも描画している可能性**がある。
+  → `fake_egl.cpp` 側（LYRA 殿が編集中でないファイル）に
+  **全 draw 入口＋`eglSwapBuffers`（present 回数）のカウンタ**を入れる。
+- guest の **log file を有効化**する（`NO LOG FILE!` が出るので、guest 自身の詳細ログが取れない）。
+  `MCPELAUNCHER_TRACE_OPEN=1` で open 失敗の path を特定して親 directory を作る。
+- FS base AV の解析結果（命令・頻度・回復・未登録スレッド 1 件）を VOLTA/TLS lane へ共有。
+- GitHub（`ChuuniKingdom/Minecraft-APK-Windows`, private）へ差分 push と clean clone bootstrap の最終確認。
 
 ## 詰まっている点 / Blocked
 
-- 例外の種類/what() が libc++abi により "terminating" のみに失われる。
-  `__cxa_throw` の interpose が必要で linker / client lane 越えの判断が要る。
-- abort と missing forwarder の因果が未証明。forwarder を 1 個でも足して
-  abort が消えるかで確定するのが最短。
+- `guest_gl.cpp` は **LYRA(16) 殿が編集中**（desktop-GL 互換層）。自分の GL forwarder 追加は
+  同時編集を避けるため `fake_egl.cpp` 側に退避している。
+- fatal な AV は出ない（FS base AV は repair で回復する）ので、次の blocker の切り分けは
+  まず「draw 観測」が必要。
+- `net.cpp`（`api_fcntl` の lock）と `misc.cpp`（`api_access` の errno 翻訳）は
+  **ARGUS(90) 殿の未 commit 差分**。自分の lane ではないので push せず、peer に commit を依頼した。
 - host context version 方針（`game-window/src/window_glfw.cpp` / `gl_core_patch.cpp`）は
   自分の write scope 外。
