@@ -1,0 +1,166 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0d5a45a..d5a214d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required (VERSION 2.6)
++cmake_minimum_required (VERSION 2.6...4.0.0)
+ 
+ project(filepicker LANGUAGES CXX)
+ 
+@@ -10,6 +10,13 @@ if (APPLE)
+     set(FILEPICKER_USE_COCOA true)
+ endif()
+ 
++if (WIN32)
++    # T81bd 2026-11-29: zenity backend needs fork/wait (sys/wait.h) - unavailable on
++    # Windows. FilePickerFactory::createFilePicker() throws at call time instead of
++    # breaking the build; a native Win32 picker can be wired in later.
++    set(FILEPICKER_USE_ZENITY false)
++endif()
++
+ set(FILEPICKER_SOURCES include/file_picker.h include/file_picker_factory.h src/file_picker_factory.cpp)
+ set(FILEPICKER_DEFINES )
+ if (FILEPICKER_USE_ZENITY)
+@@ -23,4 +30,4 @@ endif()
+ 
+ add_library(filepicker ${FILEPICKER_SOURCES})
+ target_include_directories(filepicker PUBLIC include/)
+-target_compile_definitions(filepicker PRIVATE ${FILEPICKER_DEFINES})
+\ No newline at end of file
++target_compile_definitions(filepicker PRIVATE ${FILEPICKER_DEFINES})
+diff --git a/include/file_picker.h b/include/file_picker.h
+index c088ad5..2f7b4eb 100644
+--- a/include/file_picker.h
++++ b/include/file_picker.h
+@@ -14,6 +14,8 @@ public:
+ 
+     virtual void setTitle(std::string const& title) = 0;
+ 
++    virtual void setFileName(std::string const& title) = 0;
++
+     virtual void setMode(Mode mode) = 0;
+ 
+     virtual void setFileNameFilters(std::vector<std::string> const& patterns) = 0;
+diff --git a/src/file_picker_cocoa.h b/src/file_picker_cocoa.h
+index 5a794d1..a98a826 100644
+--- a/src/file_picker_cocoa.h
++++ b/src/file_picker_cocoa.h
+@@ -6,6 +6,7 @@ class CocoaFilePicker : public FilePicker {
+ 
+ private:
+     std::string title;
++    std::string fileName;
+     Mode mode;
+     std::vector<std::string> patterns;
+     std::string pickedFile;
+@@ -14,6 +15,9 @@ public:
+     void setTitle(std::string const& title) override {
+         this->title = title;
+     }
++    void setFileName(std::string const& fileName) override {
++        this->fileName = fileName;
++    }
+ 
+     void setMode(Mode mode) override {
+         this->mode = mode;
+diff --git a/src/file_picker_cocoa.mm b/src/file_picker_cocoa.mm
+index daacedc..640ec37 100644
+--- a/src/file_picker_cocoa.mm
++++ b/src/file_picker_cocoa.mm
+@@ -4,10 +4,12 @@
+ 
+ bool CocoaFilePicker::show() {
+     NSSavePanel* panel;
+-    if (mode == FilePicker::Mode::OPEN)
++    if (mode == FilePicker::Mode::OPEN) {
+         panel = [NSOpenPanel openPanel];
+-    else
+-    panel = [NSSavePanel savePanel];
++    } else {
++        panel = [NSSavePanel savePanel];
++        [panel setNameFieldStringValue:[NSString stringWithUTF8String: fileName.c_str()]];
++    }
+     panel.title = [NSString stringWithUTF8String: title.c_str()];
+     NSMutableArray* types = [NSMutableArray array];
+     for (std::string const& pattern : patterns) {
+diff --git a/src/file_picker_zenity.cpp b/src/file_picker_zenity.cpp
+index 16bae42..9b99d28 100644
+--- a/src/file_picker_zenity.cpp
++++ b/src/file_picker_zenity.cpp
+@@ -7,11 +7,11 @@
+ #include <cstring>
+ #include <errno.h>
+ 
+-const std::string ZenityFilePicker::EXECUTABLE_PATH = "/usr/bin/zenity";
++const std::string ZenityFilePicker::EXECUTABLE_NAME = "zenity";
+ 
+ std::vector<std::string> ZenityFilePicker::buildCommandLine() {
+     std::vector<std::string> cmd;
+-    cmd.emplace_back(EXECUTABLE_PATH);
++    cmd.emplace_back(EXECUTABLE_NAME);
+     cmd.emplace_back("--file-selection");
+     if (!title.empty()) {
+         cmd.emplace_back("--title");
+@@ -19,6 +19,10 @@ std::vector<std::string> ZenityFilePicker::buildCommandLine() {
+     }
+     if (mode == Mode::SAVE)
+         cmd.emplace_back("--save");
++        if (!fileName.empty()) {
++            cmd.emplace_back("--filename");
++            cmd.emplace_back(fileName);
++        }
+     if (!patterns.empty()) {
+         cmd.emplace_back("--file-filter");
+         std::string val;
+@@ -41,10 +45,6 @@ std::vector<const char*> ZenityFilePicker::convertToC(std::vector<std::string> c
+ }
+ 
+ bool ZenityFilePicker::show() {
+-    struct stat sb;
+-    if (stat(EXECUTABLE_PATH.c_str(), &sb))
+-        throw std::runtime_error("Could not find zenity.\n\nTo be able to pick files, please install the `zenity` utility.");
+-
+     char ret[1024];
+ 
+     int pipes[3][2];
+@@ -72,8 +72,8 @@ bool ZenityFilePicker::show() {
+         close(pipes[PIPE_STDIN][PIPE_READ]);
+         close(pipes[PIPE_STDOUT][PIPE_READ]);
+         close(pipes[PIPE_STDERR][PIPE_READ]);
+-        int r = execv(argvc[0], (char**) argvc.data());
+-        printf("Show: execv() error %i %s", r, strerror(errno));
++        int r = execvp(argvc[0], (char**) argvc.data());
++        printf("Show: execvp() error %i %s", r, strerror(errno));
+         close(STDOUT_FILENO);
+         close(STDERR_FILENO);
+         close(STDIN_FILENO);
+diff --git a/src/file_picker_zenity.h b/src/file_picker_zenity.h
+index 461447a..8380231 100644
+--- a/src/file_picker_zenity.h
++++ b/src/file_picker_zenity.h
+@@ -6,11 +6,12 @@ class ZenityFilePicker : public FilePicker {
+ 
+ private:
+     std::string title;
++    std::string fileName;
+     Mode mode;
+     std::vector<std::string> patterns;
+     std::string pickedFile;
+ 
+-    static const std::string EXECUTABLE_PATH;
++    static const std::string EXECUTABLE_NAME;
+ 
+     std::vector<std::string> buildCommandLine();
+ 
+@@ -21,6 +22,10 @@ public:
+         this->title = title;
+     }
+ 
++    void setFileName(std::string const& fileName) override {
++        this->fileName = fileName;
++    }
++
+     void setMode(Mode mode) override {
+         this->mode = mode;
+     }

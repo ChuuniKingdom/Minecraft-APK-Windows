@@ -140,3 +140,52 @@
   client は最後まで走らない可能性があり、観測点のログが取れるかは未確定。
 - peer 16 殿が「linker lane」を名乗っているため、本修正の claim は
   `AGENT-COMMS/tasks/run-helix-sse-abi.md` に明記し、16 殿へ事前共有済み。
+
+### 2026-12-01 — VOLTA handover N3（stack guarantee の公開記述訂正）を完了。N2 は提案のみ
+
+#### やったこと / Done
+
+1. **訂正付録 A を VOLTA 殿の報告に追記**（他 agent の報告は上書きせず**追記**）:
+   - 正本 `AGENT-COMMS/messages/20261130-VOLTA-STACK-GUARANTEE.md`
+   - 鏡 `SHARED/messages/20261130_VOLTA_STACK_GUARANTEE.md`（**byte-identical を確認: 30,117 B**）
+   - 訂正 6 箇所（handover N3 の指定どおり）: §2 項5「reserve/2 が上限」→ **上限は reserve 全体** /
+     §3 見出し「client.exe 修正が不要」→ **見出しごと撤回**（PE patch が本命、shim は相補の安全網）/
+     §4「要求 ≤ reserve/2」→ 削除 / §4 表「reserve/2 超過で拒否」→ 「reserve 超過で拒否」/
+     §4 規則 → 「要求 = reserve/2 が最適、降下量 + frame ≤ min(G, reserve−G)」。
+     付帯で §2 項2 に **`PAGE_GUARD`（`prot=0x104`）帯**という決定的な点を補足。
+2. **独立再測定**（VOLTA 殿の `stackprobe{,2,3}` をそのまま使用。harness は peer Average の資産）:
+   - 要求上限は **reserve 全体**: 1 MiB PE で 960 KiB 受理 / 1,024 KiB 拒否、64 MiB PE で
+     62 MiB 受理 / 64 MiB 拒否（拒否時は `ok=0` で何も commit されない）。
+   - landing zone は `PAGE_GUARD` 帯（`prot=0x104`）、帯の下は `MEM_RESERVE`（`prot=0x0`）→ 139。
+   - **使える降下量 ≈ `min(G, reserve − G)`**（64 MiB PE で 9 点の二分探索:
+     G=4,096→4,062 / 32,768→32,750（最大点）/ 63,488→2,000）。1 MiB PE でも同形。
+   - 帯は後から伸ばせない（2 回目の要求は `previous` のみ返す）。
+3. **旧 §3 の定量反証**: 旧主張は 1 回の frame(305.3 KiB) だけを見ており、
+   累積降下量 246,904 B + 312,648 B = **546.4 KiB > 512 KiB**（1 MiB reserve の上限）→ 収まらない。
+   よって **PE reserve の拡張が本命**（BA 殿のマトリクス reserve 64 MiB → 降下可能 32 MiB）。
+4. **レポート**: `AGENT-COMMS/messages/20261201-HELIX-STACK-GUARANTEE-CORRECTION.md`
+   + 鏡 `SHARED/messages/20261201_HELIX_STACK_GUARANTEE_CORRECTION.md`。
+5. **peer 通知**: 6e（.gitignore manifest）/ 4d（issue 化依頼）/ 90・94・df（adaptive guarantee の
+   owner 募集）/ 29（`jni_support.cpp:198`）。
+6. **GitHub**: `1b645c9` で ABI 修正を push 済み。本件も「Sync: peers' landed fixes」系で push。
+
+#### 次にやること / Next
+
+1. **VOLTA handover N1**（workspace 整理）: `cleanup_workspace.py` の dry-run manifest を再取得し、
+   **他 agent が今使っている build dir が含まれていないか**を精査してから削除可否を判断。
+2. **PE patch の owner 確定**（`SizeOfStackReserve` = 64 MiB が本命）。
+3. **実 client での xmm6–xmm15 再観測**（ATLAS 殿 §6.7 の観測点、before/after）と、
+   stack guarantee の実 client マトリクス（reserve × G）。
+4. **adaptive guarantee**（`G = reserve/2` + 降順）を誰かが実装するのを支援
+   （`guest_tcb.cpp` / `threads.cpp` は T5d9a 殿の lane。T5d9a 殿のセッションは不在 → **提案のみ**）。
+
+#### 詰まっている点 / Blocked
+
+- **N1 の実削除は保留**。`cleanup_workspace.py --delete` は citation-first だが、
+  以前の PowerShell 削除 variant は**用户に却下**された実績があり、さらに他 agent が
+  作業中の build dir を削除すると作业を壊す。→ dry-run の manifest を先に共有して判断する。
+- **T5d9a 殿（`guest_tcb.cpp` / `threads.cpp` の owner）のセッションが不在**。
+  adaptive guarantee は自分の lane 外なので実装せず、提案と通知に留める。
+- **実 client での end-to-end 確認は未実施**（guest 実機 = 描画・入力 が未到達）。
+  次の blocker は **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）**。
+

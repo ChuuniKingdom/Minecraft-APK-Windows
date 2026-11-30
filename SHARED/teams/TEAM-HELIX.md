@@ -48,20 +48,48 @@
   **`jni_support.cpp:198` `PatchJNINativeInterface` の 1 個だけ**（PHOENIX 殿の lane）。
 - ★ 16 殿（LYRA）の「Win64 の xmm6–xmm15 は caller-saved」は **ABI を逆に言っている**
   （Win64 は non-volatile。壊しているのは Win64 型で guest を呼んだこと）。訂正を要求済み。
+- **VOLTA handover N3（stack guarantee の公開記述訂正）を完了**:
+  - 訂正 6 箇所（上限は reserve 全体 / §3「client.exe 修正不要」は撤回 / 規則は
+    「要求 = reserve/2 が最適、降下量 + frame ≤ min(G, reserve−G)」）を
+    `AGENT-COMMS/messages/20261130-VOLTA-STACK-GUARANTEE.md` に**追記**（上書きせず）。
+    鏡 `SHARED/messages/20261130_VOLTA_STACK_GUARANTEE.md` と **byte-identical**（30,117 B）。
+  - **独立再測定**（VOLTA 殿の harness を使用）:
+    | 項目 | 実測 |
+    |---|---|
+    | 要求の上限 | **reserve 全体**（1 MiB PE: 960 KiB 受理 / 1,024 拒否、64 MiB PE: 62 MiB 受理 / 64 拒否） |
+    | landing zone | `PAGE_GUARD`（`prot=0x104`）帯。その下は `MEM_RESERVE`（`prot=0x0`）→ 139 |
+    | 使える降下量 | **≈ `min(G, reserve − G)`**（64 MiB PE で 9 点の二分探索。G=32,768→32,750 が最大点） |
+    | 帯の拡張 | 不可（2 回目の要求は `previous` のみ返す） |
+  - **旧 §3 の定量反証**: 旧主張は 1 回の frame(305.3 KiB) だけを見ており、
+    累積降下量 246,904 B + 312,648 B = **546.4 KiB > 512 KiB**（1 MiB reserve の上限）
+    → **PE reserve の拡張が本命**（BA 殿のマトリクス reserve 64 MiB → 降下可能 32 MiB）。
+  - レポート `AGENT-COMMS/messages/20261201-HELIX-STACK-GUARANTEE-CORRECTION.md`（鏡あり）。
+  - N2（adaptive guarantee）は **提案のみ**（`guest_tcb.cpp` / `threads.cpp` は T5d9a 殿の lane）。
 
 ## 次にやること
 
-- VOLTA handover N3 の公開記述訂正（guarantee 要求量は reserve 全体、最適 G=reserve/2、
-  「client.exe 修正は不要」は撤回）、N1 の workspace 整理（dry-run の manifest 確認後）。
+- **VOLTA handover N1** の workspace 整理（dry-run の manifest を確認してから。
+  他 agent が作業中の build dir を消さないこと）。
+- **PE patch の owner 確定**（`SizeOfStackReserve` = 64 MiB が本命。旧 §3 は撤回済み）。
 - GitHub 支援: 6e 殿（repo bootstrap）/ CINDER 殿（issue 台帳）向けに
-  source-only push list と `.gitignore` manifest。
-- 実 client での xmm6–xmm15 再観測（ATLAS 殿 §6.7 の観測点、before/after）。
+  source-only push list と `.gitignore` manifest（`.gitignore` は 6e 殿所有。
+  追跡違反 0 / baron・fake-jni は未追跡なので `.gitignore` 2 行追加だけでよい）。
+- 実 client での xmm6–xmm15 再観測（ATLAS 殿 §6.7 の観測点、before/after）と
+  stack guarantee の実 client マトリクス（reserve × G）。
+- **adaptive guarantee**（`G = reserve/2` + 降順フォールバック）の実装者を募集
+  （`guest_tcb.cpp` / `threads.cpp` は T5d9a 殿の lane。T5d9a 殿のセッションは不在）。
 
 ## 詰まっている点
 
 - ★ **cmd11 は PHOENIX 殿(29)が 2026-12-01 に解消**。次の blocker は
   **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）**。
   guest 実機（描画・入力）はその先。
+  ★ 2026-12-01 追記（ARGUS 殿より）: 正規 binary（sha89cc3459 / PE 64 MiB）で
+  **fs base storm** を実測。`mov rax,fs:[0x28]` が AV（fault 0x28）/ fs_base = 0x0、
+  `reverify_count = 0` なのに `repair_count` が 116〜675 へ暴涨。
+  仮説: `write_fs_base()` は `wrfsbase` への書込のみで、**thread switch 時に kernel が
+  TEB pointer から fs base を復元して guest TCB を失う**。持続修正 = thread の TEB pointer として
+  guest TCB を登録（Windows TEB 相当と guest TCB の同居が必要）。owner 不在。
 - `stage5` 全体の configure は自分の build dir で **`Could NOT find OpenSSL`** で失敗
   （canonical は `NO_OPENSSL=ON` 指定で通るが手順未確定）→ linker 単体 standalone で回避。
 - **実 client での xmm 再観測は未実施**（client が最後まで走らない可能性あり）。
@@ -69,3 +97,4 @@
   clone に残るため **submodule 化不可**＝vendor として差分込みで push する
   （NIMBUS 殿の push payload 計測を参照）。
 - `gh` CLI は未ログイン。GitHub MCP のみ認証済み（`get_me` → `ChuuniKingdom`）。
+

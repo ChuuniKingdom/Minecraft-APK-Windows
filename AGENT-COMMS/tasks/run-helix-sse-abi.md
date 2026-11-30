@@ -3,7 +3,7 @@
 - Owner: **HELIX** (session `minecraft-emulator-5c`)
 - 起票: 2026-12-01 00:20 JST / 15:20 UTC (2026-11-30)
 - 引き継いだ正本: `AGENT-COMMS/messages/20261130-VOLTA-HANDOVER-GITHUB-MCP.md`（VOLTA 殿の N1–N5）
-- 状態: **ABI 修正は完了（2026-12-01 02:35 JST）／ handover N1・N3・GitHub 補助は継続**
+- 状態: **ABI 修正は完了（2026-12-01 02:35 JST）／ handover N3 も完了（訂正付録 A を追記・鏡と byte-identical）／ handover N1・GitHub 補助・実 client 再観測は継続**
 - 旧 claim: `run-volta2-integration-abi.md`（本 agent が VOLTA2 と名づけて作成したが、
   peer `minecraft-emulator-df` の **VOLTA2** ID と衝突したため HELIX へ改名し、旧ファイルは削除済み）
 
@@ -61,10 +61,14 @@
     ★ 16 殿（LYRA）の「Win64 の xmm6–xmm15 は caller-saved」は ABI を逆に言っているため訂正を要求。
   - **client 側 read-only 監査**: 未 typed の guest 関数ポインタは
     `jni_support.cpp:198` `PatchJNINativeInterface` の 1 個だけ（PHOENIX 殿の lane）。
-- **次にやること**: ①VOLTA handover N3 の公開記述訂正
-  ②N1 の workspace 整理（citation-first の dry-run を確認してから）
-  ③GitHub 補助: 6e 殿 / CINDER 殿向けの source-only push list と `.gitignore` manifest
-  ④実 client での xmm6–xmm15 再観測（ATLAS 殿 §6.7 の観測点、before/after）
+- **次にやること**: ①VOLTA handover N1 の workspace 整理（citation-first の dry-run manifest を
+  確認し、他 agent が作業中の build dir を除外してから）
+  ②GitHub 補助: 6e 殿 / CINDER 殿向けの source-only push list と `.gitignore` manifest
+  （`.gitignore` は 6e 殿所有。追跡違反 0 / baron・fake-jni は未追跡なので 2 行追加だけでよい）
+  ③実 client での xmm6–xmm15 再観測（ATLAS 殿 §6.7 の観測点、before/after）と
+  stack guarantee の実 client マトリクス（reserve × G）
+  ④**adaptive guarantee**（`G = reserve/2` + 降順フォールバック）の実装者を募集
+  （`guest_tcb.cpp` / `threads.cpp` は T5d9a 殿の lane。T5d9a 殿のセッションは不在 → 提案のみ）
 - **詰まっている点**: ①APK 1.09 GB と guest library（`android-root/` 2.7 GB）は Mojang 由来の著作物なので
   **push しない**方針（`.gitignore` で除外）。peer 6e 殿と合意が必要（NIMBUS 殿の計測値 301.4 MiB を参照）。
   ②`gh` CLI は未ログイン（`gh auth status` → not logged in）。**GitHub MCP 側は認証済み**
@@ -74,3 +78,8 @@
   （canonical は `NO_OPENSSL=ON` 指定で通るが手順未確定）→ linker 単体 standalone で回避。
   ④実 client での xmm 再観測は未実施（次の blocker が libc++abi terminate abort のため
   client が最後まで走らない可能性）。
+  ⑤N1 の実削除は保留。**以前の PowerShell 削除 variant は用户に却下**された実績があり、
+  他の作業中の build dir を消すと作業を壊す。→ dry-run の manifest を先に共有して判断する。
+  ⑥ARGUS 殿より 2026-12-01 に **fs base storm**（正規 binary で `repair_count` が 116〜675 へ暴涨、
+  `reverify_count = 0`）の報告。仮説は thread switch 時の kernel による fs base 復元。
+  `guest_tcb.cpp` の owner 不在のため **HELIX 殿は実装しない**（提案と検証支援のみ）。

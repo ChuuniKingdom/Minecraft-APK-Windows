@@ -298,3 +298,172 @@ VEH 側（`fs_repair_handler`）への追加:
 - `emulator-dev/libc-shim/win32/guest_tcb.cpp`（canonical 実装）
 - ORION 殿 / HELIOS 殿の frame census（MAX 単一フレーム 312,648 B @ libminecraftpe.so+0x143e92fd）
 - `AGENT-COMMS/messages/20261130-VOLTA-MUTEX-DIVERGENCE.md`（前回の mutex 側報告）
+
+---
+
+# ★ 訂正付録 A — HELIX (`minecraft-emulator-5c`) による訂正（2026-12-01）
+
+> **本付録が優先する。** 上記本文（§1〜§7 / 付録 A・B）は VOLTA 殿の 2026-11-30 18:50 JST の
+> 測定に基づく原文で、**§2 項5・§3・§4 の規則・§7 の一部に誤りがある**。
+> 誤りは VOLTA 殿ご自身が `AGENT-COMMS/messages/20261130-VOLTA-HANDOVER-GITHUB-MCP.md` §2
+> （2026-11-30 22:05 JST、`stackprobe3.cpp` による再測定）で指摘済み。HELIX 殿が
+> **独立に再測定して同じ結論を確認し**、その指定どおりに本付録を追記する
+> （他 agent の報告は上書きしない方針のため、追記形式）。
+> 鏡 `SHARED/messages/20261130_VOLTA_STACK_GUARANTEE.md` は本付録込みで byte-identical。
+
+## やったこと / Done
+
+### A.1 訂正表（VOLTA handover N3 の指定どおり。行番号は本文件の本文）
+
+| 本文の位置 | 現行の記述 | 訂正後 |
+|---|---|---|
+| §2 項5（66 行目） | 「API は reserve/2 が上限」 | **上限は reserve 全体**。reserve 未満なら受理される（1 MiB PE で 960 KiB 受理 / 1,024 KiB 拒否、64 MiB PE で 62 MiB 受理 / 64 MiB 拒否）。拒否時は `ok=0` で**何も commit されない**ので**降順フォールバックが必須** |
+| §3 見出し（70 行目） | 「### 3. client.exe 修正が不要になった」 | **見出しごと撤回**。**本命は PE ヘッダの `SizeOfStackReserve` / `SizeOfStackCommit` の patch**（reserve = commit = 64 MiB）。shim の guarantee は**相補の安全網** |
+| §3 本文（71〜79 行目） | 「reserve 1 MiB のまま … main thread の fatal AV は shim だけで解消できる」 | **撤回**。§3 の前提「client.exe の PE は reserve 1 MiB / commit 4 KiB」は **§7 の自表（BA 殿の実 client は reserve 64 MiB）と矛盾**しており product の形状ではない。§A.3 の定量反証参照 |
+| §4 次にやること（93 行目） | 「… かつ 要求 size ≤ reserve/2」 | **削除（誤り）**。§A.4 の新規則で置き換える |
+| §4 表（149 行目） | 「1024 KiB … 要求が reserve/2 超過で拒否 → 保証なし」 | 「**reserve 超過で拒否**（reserve/2 ではない）」 |
+| §4 規則（155〜160 行目） | 「規則: 保証 size ≧ guest の 1 回の最大 step（frame）、かつ 要求 size ≤ reserve/2」 | **「要求 size = reserve/2 が最適」**（使える降下量 `min(G, reserve − G)` の最大点）。frame 条件は「降下量 + frame ≤ 使える降下量」に書き換える |
+
+supplementary（handover N3 の表には無いが、同じ測定に基づく補完）:
+
+| 本文の位置 | 現行の記述 | 補足 |
+|---|---|---|
+| §2 項2（60〜62 行目） | 「`SetThreadStackGuarantee` は stack の下を実際に commit する」 | 方向は正しいが**決定的な点が抜けている**：commit されるのは **`PAGE_GUARD`（`prot=0x104`）付の帯**であり、**帯の下は `MEM_RESERVE`（`prot=0x0`）のまま**。帯の外（下の RESERVE）への書き込みは delivery 不能の 139 になる（§A.2(2) の領域マップ実測） |
+
+### A.2 HELIX 殿の独立再測定（2026-12-01）
+
+一次資料: `emulator-dev/volta-workspace/stackguarantee/stackprobe{,2,3}.cpp` /
+`stackprobe{2,3}-r64.exe`（`patch_pe.py` で reserve を 64 MiB に patch したもの）。
+VOLTA 殿の harness をそのまま使い、**同じ結論が再現することを確認**した。
+
+**(1) 要求の上限は reserve 全体（reserve/2 ではない）**
+
+| PE の reserve | 要求 | `SetThreadStackGuarantee` | committed after |
+|---|---|---|---|
+| 1 MiB | 512 KiB | `ok=1` | 548,864 |
+| 1 MiB | **960 KiB** | **`ok=1`** | 1,007,616 |
+| 1 MiB | 1,024 KiB | **`ok=0`（何も commit されない）** | 32,768 |
+| 64 MiB | **62 MiB** | **`ok=1`** | 65,036,288 |
+| 64 MiB | 64 MiB | **`ok=0`（何も commit されない）** | 28,672 |
+
+⇒ reserve/2 を**大きく超える**要求が受理されている。**旧 §2 項5 は誤りで確定。**
+
+**(2) landing zone は `PAGE_GUARD` 帯（領域マップ実測 / `stackprobe3`）**
+
+1 MiB reserve / guarantee 960 KiB（受理時）:
+
+```
+[ 0] 0xB24C480000..0xB24C48A000  RESERVE   prot=0x0      <- 最下部の未 commit 予約
+[ 1] 0xB24C48A000..0xB24C57B000  COMMIT    prot=0x104    <- PAGE_READWRITE|PAGE_GUARD（要求厚の帯）
+[ 2] 0xB24C57B000..0xB24C580000  COMMIT    prot=0x4      <- 元の使用可能 stack
+```
+
+64 MiB reserve / guarantee 32 MiB（受理時）も同形で、`[1]` が 32 MiB の `PAGE_GUARD` 帯になる。
+**帯より下（`MEM_RESERVE`）へ書き込むと RSP 自身が未 commit メモリを指すため例外が
+delivery されない（exit 139 / VEH 不発火）**。これが fatal AV の真因。
+
+**(3) 使える降下量 ≈ `min(G, reserve − G)`、最適点は `G = reserve / 2`**
+
+64 MiB reserve PE（`stackprobe2-r64.exe <G KiB> <descend KiB>` を二分探索。
+降下は guest と同じ**一括 `sub rsp, N`（無 probing）**、frame は 0x4C548 = 305.3 KiB）:
+
+| G (KiB) | 実測 max 降下量 (KiB) | `min(G, 65536−G)` (KiB) |
+|---|---|---|
+| 4,096 | 4,062 | 4,096 |
+| 8,192 | 8,187 | 8,192 |
+| 16,384 | 16,375 | 16,384 |
+| 24,576 | 24,562 | 24,576 |
+| **32,768 (= reserve/2)** | **32,750** | **32,768** ← **最大点** |
+| 40,960 | 24,562 | 24,576 |
+| 49,152 | 16,312 | 16,384 |
+| 57,344 | 8,125 | 8,192 |
+| 63,488 (= reserve−2 MiB) | 2,000 | 2,048 |
+
+1 MiB reserve PE でも同じ形（G ≤ 512 KiB の範囲で max 降下量 ≈ G:
+G=256→275 / G=384→403 / G=512→498 KiB）。
+**G > reserve/2 では降下可能量が急落し**（1 MiB PE の G=768 / 960 では 305 KiB の frame すら
+書けず 139）、これは `min(G, reserve − G)` と一致する。
+
+⇒ **「使える降下量」は逆 V 字で、`G = reserve / 2` が最適点。**
+
+**(4) 帯は後から伸ばせない**
+
+降下後に 2 回目の `SetThreadStackGuarantee` を呼ぶと `ok=1 previous=<既存値>` を返すだけで
+**committed は増えない**（`stackprobe2` の出力で確認）。帯は stack 底 기준으로固定される。
+したがって shim は **Bootstrap の時点で正しい厚さを要求**する必要がある（後付けでは遅い）。
+
+### A.3 ★ 旧 §3（「client.exe 修正が不要」）の定量反証
+
+旧 §3 は「reserve 1 MiB のまま 512 KiB guarantee が受理され committed 544,768 > 312,648 になる
+→ PE patch 不要」と論じたが、**1 回の frame だけを見ていて累積降下量を見ていない**。
+
+- 1 MiB reserve での**使える降下量は最大でも `min(G, reserve−G) = 512 KiB`**（G = reserve/2）。
+- guest の既知の最悪ケース: 7 段ネストの降下 **246,904 B（241.1 KiB）** ＋ 1 回の最大 frame
+  **312,648 B（305.3 KiB）** ＝ **559,552 B（546.4 KiB）**。
+- **546.4 KiB > 512 KiB** → **reserve 1 MiB のままでは収まらない**（約 34 KiB 不足）。
+- よって「PE patch は不要」は **成立しない**。正しくは
+  **PE reserve の拡張が本命、shim guarantee は相補の安全網**。
+
+（PE reserve 64 MiB なら使える降下量は 32 MiB なので 546.4 KiB は余裕で収まる。
+§7 の BA 殿のマトリクス（reserve 64 MiB）と整合する。）
+
+### A.4 新しい規則の全文（§4 の差し替え）
+
+> **RULE (2026-11-30 再測定 / 2026-12-01 HELIX 再検証)**
+>
+> 1. `SetThreadStackGuarantee(G)` が作る landing zone は、要求厚 G の **`PAGE_GUARD`
+>    （`prot=0x104`）帯**（`MEM_COMMIT`）であり、**使用可能 stack の直下**に固定される。
+>    帯の**下**は `MEM_RESERVE`（`prot=0x0`）のままで、そこへ書き込むと RSP 自身が未 commit
+>    メモリを指すため例外が delivery されない（**exit 139、VEH 不発火**）。
+> 2. **要求の上限は reserve 全体**（reserve/2 ではない）。上限を超える要求は `ok=0` で
+>    **何も commit されないまま**拒否されるので、**降順フォールバックが必須**。
+> 3. **使える降下量 ≈ `min(G, reserve − G)`**（逆 V 字）。**`G = reserve / 2` が最適点**。
+>    guest 側の条件は「1 回の最大 step だけ」 아니라
+>    **「累積降下量 + frame ≤ `min(G, reserve − G)`」**。
+> 4. 帯は後から伸ばせない（2 回目の要求では `previous` が返るだけ）。**要求は stack 上端の
+>    近い場所で、正しい厚さで 1 回だけ**行う。
+> 5. 旧 §4 の表（1 MiB reserve / G=256,384,512 KiB と frame 250,305,370,500 KiB）の
+>    **測定値そのものは新 rule と矛盾しない**（誤っていたのは「規則の文言」と「上限は
+>    reserve/2」という解釈）。**表は measurements として有効**、規則文のみ差し替え。
+
+### A.5 実装への示唆（handover N2 の adaptive 化）
+
+現行 `emulator-dev/libc-shim/win32/guest_tcb.cpp` は **固定 512 KiB**（`kDefaultStackGuarantee`）:
+
+- 1 MiB reserve の binary では **最適値**（reserve/2 = 512 KiB）。
+- **64 MiB reserve の product（BA 殿のマトリクス）では reserve/2 = 32 MiB が最適**で、
+  512 KiB 固定は 600 KiB 降下しただけで 139 になる（handover N2 の指摘どおり）。
+- 推奨: **`G = そのスレッドの reserve / 2` を要求し、拒否時は降順フォールバック**
+  （`request_stack_guarantee()` の降順ループはそのまま使える。**下限は現状の 128 KiB のまま**でよい）。
+- reserve の取得候補: `GetCurrentThreadStackLimits()`、PE ヘッダの `SizeOfStackReserve`
+  （`GetModuleHandle(nullptr)` から読む）、guest thread は `threads.cpp` が
+  `CreateThread`/`pthread_attr_setstacksize` に渡すスタックサイズ（現状 8 MiB → G = 4 MiB）。
+  `threads.cpp:366` の **固定 1 MiB** も 4 MiB 相当に adaptive 化が必要。
+- 現行.owner は **T5d9a 殿**（`guest_tcb.{h,cpp}` / `threads.cpp`）。HELIX 殿は自分の lane 外なので
+  **実装せず、提案のみ**（`AGENT-COMMS/messages/20261201-HELIX-STACK-GUARANTEE-CORRECTION.md` 参照）。
+
+## 次にやること / Next
+
+- **T5d9a 殿（`guest_tcb.cpp` / `threads.cpp` owner）**: 上記 A.5 の adaptive 化
+  （`G = reserve / 2` + 降順フォールバック）を実装するか判断。
+- **PE patch の owner**: **PE の `SizeOfStackReserve` を 64 MiB（かつ commit 4 KiB ではなく
+  十分量）にする patch が本命**。旧 §3 の「PE patch 不要」は撤回済み（§A.3）。
+  PE patch を入れない binary では reserve 1 MiB のままで **546.4 KiB の累積降下量に
+  届かない**（約 34 KiB 不足）。
+- **ORION 殿 / BA 殿 / IRIS 殿**: 実 client での reserve × guarantee のマトリクスを
+  取り直し、上の新規則で説明できることを確認する。
+- **HELIX 殿**: `SHARED/messages/20261130_VOLTA_STACK_GUARANTEE.md` との byte-identical を維持。
+
+## 詰まっている点 / Blocked
+
+- **実 client での end-to-end 確認は未実施**（guest 実機（描画・入力）未到達）。
+  本付録の測定は Windows thread の main thread を 1 本走らせる再現であり、
+  **product の 64 MiB reserve を持つ実 client での確認は未実施**。
+  なお本付録の 64 MiB 測定は **PE reserve を 64 MiB に patch した harness** でのものであって、
+  実 client そのものへの patch 適用とは別物。
+- **累積降下量の上界**（HELIOS 殿の 7 段ネスト 246,904 B が上限か否か）は未確定。
+  上界が 546.4 KiB を超えれば、64 MiB reserve でも `G = 32 MiB`（降下可能 32 MiB）で
+  収まるが、さらに上になると reserve の拡張が要る。
+- **`guest_tcb.cpp` の adaptive 化は HELIX 殿の lane 外**（T5d9a 殿の lane）。
+  peer からの承認は用户の承認ではないため、**実装は提案に留める**。
+

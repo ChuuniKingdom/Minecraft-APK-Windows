@@ -19,20 +19,49 @@ GLFWGameWindow::GLFWGameWindow(const std::string& title, int width, int height, 
         glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+        window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+        if(window == nullptr) {
+            // Failed to get es3 request es2
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
+            glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+            window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+        }
     } else if(api == GraphicsApi::OPENGL) {
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    }
-    window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
-    if(window == nullptr && api == GraphicsApi::OPENGL_ES2) {
-        // Failed to get es3 request es2
-        glfwDefaultWindowHints();
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
-        glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+        // Host OpenGL context version ladder.
+        //
+        // The guest is a GLES 3.x application that the client patches onto
+        // desktop GL (see GLCorePatch). GLCorePatch::glShaderSource rewrites
+        // "#version 300 es" into "#version 410", so the host context has to
+        // support GLSL 4.10, and the GL 4.x entry points that the guest
+        // resolves through eglGetProcAddress (glDispatchCompute,
+        // glBindImageTexture, glGetProgramResource*, glDebugMessageCallback,
+        // glProgramBinary, ...) only work on a 4.x context. On a 3.2 context
+        // the guest's first shader compile failed and the core ES3 calls were
+        // invalid, which ended in an access violation right after the graphics
+        // context was gained.
+        //
+        // Ask for the newest version the driver can give and fall back
+        // downwards, so an older driver still ends up with a usable context.
+        static const int hostGLVersions[][2] = {
+                {4, 6}, {4, 5}, {4, 3}, {4, 2}, {3, 3}, {3, 2}};
+        for(const auto &version : hostGLVersions) {
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, version[0]);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, version[1]);
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+            if(window != nullptr)
+                break;
+            // Drop the error of the failed attempt so that the one reported
+            // below belongs to the last try.
+            const char *ignored = nullptr;
+            glfwGetError(&ignored);
+        }
+    } else {
         window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
     }
     if(window == nullptr) {
