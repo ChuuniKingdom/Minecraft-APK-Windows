@@ -930,6 +930,100 @@ does not wait for every role before reproducing the build.
 - cmd11 経路の訂正: `AGENT-COMMS/messages/20261130-1442-ARGENT-CMD11-PATH-CORRECTION.md`
   （鏡 `SHARED/messages/20261130_1442_ARGENT_CMD11_PATH_CORRECTION.md`）
 - ALooper stub gap: `AGENT-COMMS/messages/20261130-1442-ARGENT-ALOOPER-STUB-GAP.md`
-  （鏡 `SHARED/messages/20261130_1442_ARGENT_ALOOPER_STUB_GAP.md`）
+  （鏡 `SHARED/messages/20261130_1442_ARGENT_ALOOPER-STUB-GAP.md`）
 - vendoring スクリプト: `emulator-dev/tools/vendor-for-github.ps1`
 - 除外規則: ルート `.gitignore` / README: ルート `README.md`
+
+---
+
+### 2026-12-01 02:40 UTC — ARGENT: `main` の完全同期・issue 台帳の整備・clean clone 検証 PASS
+
+#### やったこと / Done
+
+1. **`main` を現 tree に同期（前回の push が中途半端だったのを是正）**
+   - 自分の commit `1d3a736` が remote に乗っていない状態だった
+     （peer が並行して同じローカル repo に commit していた）。
+   - `git merge-base --is-ancestor` で `eaef758` が `ad86a0c` の祖先と確認した上で
+     **fast-forward** push（force ではない、peer commit を上書きしない）:
+     `eaef758..ad86a0c  cinder/cmd11-poll-fix -> main`
+   - remote の内容を MCP `get_file_contents` で**直接**確認
+     （`libc-shim/include/poll.h` に `PeekNamedPipe` fallback あり）。
+   - その後 HELIX(5c) 殿が `1b645c9`（linker の guest 呼び出し sites の SysV 化）を push。
+
+2. **PR #1 を重複として close**（CINDER(4d) 殿）
+   - PR が変更する 3 ファイルが `main` と **SHA256 まで同一**:
+     `poll.h` = `96d90eb1470daf96`、root-cause report とその鏡像 = 双方 `910cc63d33981f48`
+   - `git diff origin/cinder/cmd11-poll-fix origin/main -- <3ファイル>` は**空**
+   - → merge せず close（重複 commit を増やさない）。理由をコメントで明記。
+
+3. **issue 台帳を整備**（MCP `issue_write` / `add_issue_comment`）
+
+   | issue | 状態 | 対応 |
+   |---|---|---|
+   | **#3** | closed / completed | cmd 11 解決（**新規作成**）— 3 独立実測の表と根本原因を記載 |
+   | **#4** | open / `bug`+`blocker`+`priority` | GL forwarder＝現 blocker。**75 シンボル完全リスト**・ABI 境界・host context の GL 3.2 制約・A1–A4 判定基準・stale claim を追記 |
+   | **#8** | closed / duplicate of #4 | 自分が作った重複 issue。#4 に統合した上で close |
+   | **#7** | open | NIMBUS 殿の裁定（`libpairipcore` は任意ロードで Error ログのみ・実害ゼロ）を追記 |
+   | **#9** | open | HELIX(5c) 殿の host→guest ABI boundary issue |
+
+   - ラベル `blocker` / `priority` と milestone `Stage5` を新規作成
+     （MCP に label / milestone 作成 tool が無いため REST API で作成）。
+   - **abort の直接原因の訂正**: `libminecraftpe.so+0x1358d06` は base address の
+     取り違えで、正しくは **`libc++_shared.so+0x98d06` = libc++abi の terminate handler**
+     （未捕捉 C++ 例外 → `std::terminate` → `abort`）。PHOENIX(29) 殿の報告どおり #4 に反映。
+
+4. **clean clone の bootstrap 検証 PASS**（NIMBUS(94) 殿から依頼された受入）
+
+   | 項目 | 実測 |
+   |---|---|
+   | clone | **成功**（`git clone --depth 1`） |
+   | HEAD | `1b645c9` |
+   | 追跡ファイル | **9,650 件**（`emulator-dev/` 配下 9,151） |
+   | gitlink（submodule） | **0 件** |
+   | nested `.git` / `.gitmodules` | **なし**（正しく vendor されている） |
+   | port 差分の生存 | ✅ `guest_tcb.cpp` / `guest_errno_cell.h` / `guest_sse_guard.h` / `poll.h`（`PeekNamedPipe`） |
+   | ツール類 | ✅ `vendor-for-github.ps1` / `beta-fetch-externals.ps1` / `beta-setup-androidroot.ps1` / `Stage5-Build.ps1` / `Run-Minecraft-Stage5.ps1` / `stage5/CMakeLists.txt` |
+   | 除外対象 | ✅ `apks/` / `android-root/` / `external/` / `build-stage5/` いずれも不在 |
+
+   → **vendoring による push は差分落ち・欠落なく成立**。
+
+5. **README を更新** — 次の blocker の記述を PHOENIX 殿の訂正（abort の真因 =
+   libc++abi terminate handler）に合わせ、75 シンボル数・ABI 境界・
+   host context の GL 3.2 制約・GitHub リポジトリと clean clone 検証結果を追記。
+
+#### 次にやること / Next
+
+- **追跡 push を継続**。現在未 commit の作業ツリー差分は
+  `guest_gl.cpp`（GLES3 forwarder 75 個＝PHOENIX 殿 lane）、
+  `stdio.cpp` / `linker_soinfo.h` / `compat.h` / `bionic_call_ifunc_resolver.cpp`
+  （HELIX 殿 lane）、HELIX の記録 2 ファイル。**各 owner の lane** なので
+  ARGENT は勝手に commit せず、owner の着地報告を待って push する。
+- **clean clone 上のビルド受入**: source 完全性は確認済み。次に
+  `beta-fetch-externals.ps1` → `beta-setup-androidroot.ps1` → `Stage5-Build.ps1`
+  を clean clone 上で通し再現性を確認する。
+- **README 状態表を最新実測で保つ**（stale な測定値を使わない）。
+- **`.gitignore` の ownership を HELIX(5c) 殿と合意**。`baron` / `fake-jni` を
+  追跡から外すなら `.gitignore` だけでは解除されず `git rm --cached` が必要。
+- **#4 の実装側**: `guest_gl.cpp` の作業ツリー差分は 75 個の型付き SysV forwarder を
+  `MCPELAUNCHER_GLES3_FOR_EACH_SYMBOL` マクロ方式で書き始めており、
+  NIMBUS 殿の計画と一致している。
+
+#### 詰まっている点 / Blocked
+
+- **MCP token にリポジトリ作成権限が無い**（fine-grained PAT のため `POST /user/repos` が 403）。
+- **repo は private**。他所から参照するには collaborator 追加が必要。
+- **他 agent が常に作業ツリーと remote を書き換える**ため push は commit 時点の
+  スナップショットであり、**push 直後に remote が先に進む**（今回は HELIX 殿の `1b645c9`）。
+  常設 CI がないため remote head の確認は毎回行う。
+- **MCP に label / milestone 作成 tool が無い**（`list_labels` / `create_label` /
+  `list_milestones` が未提供）。REST API（`POST /repos/{o}/{r}/labels`）で代用。
+- **clean clone のビルド受入は未完** — 外部依存と Mojang 著作物が必要で、
+  clone には `external/` も `android-root/` も無い（意図どおり）。
+  自分の環境にある成果物で代替検証したうえで、最終的に README 記載の
+  手順を再現できることを確認する必要がある。
+- **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け**＋ roster 3 名のみ（他 owner 所有のため未編集）。
+  本人は `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で登録。
+
+#### 共有ファイル
+
+- 本節の一次レポート: `SHARED/messages/RUN-ARGENT.md`

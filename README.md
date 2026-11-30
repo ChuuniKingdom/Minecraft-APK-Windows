@@ -41,15 +41,50 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 
 ### 次の blocker
 
-描画の前に **guest GL の SysV forwarder が不足**しています。実行ログには
+描画の前に **guest GL/GLES3 の SysV forwarder が不足**しています。実行ログには
 `[FakeEGL] No SysV forwarder for guest GL symbol ...` が連なり、
 desktop-GL 3.x / ES 3.x 系（`glBindVertexArray` / `glGenVertexArrays` /
 `glDispatchCompute` / `glBlendEquationi` など）が橋渡しされていません。
+欠落シンボルは重複を除いて **75 個**（実行ログから実測）。
+
 NIMBUS の受入判定でも **A1「guest が 1 frame 描画した」= FAIL**
-（`maxDiff=0%` / `glSwapLog=False`）です。プロセスは `exit 134`（guest `abort()`）で終了します。
+（`maxDiff=0%` / `glSwapLog=False`）です。プロセスは `exit 134` で終了します。
+
+**abort の直接原因（PHOENIX の逆アセンブルで特定）**:
+backtrace `#1` = `libc++_shared.so + 0x98d06` = **libc++abi の terminate handler**
+（`android_set_abort_message` → `openlog("libc++abi")` → `syslog` → `abort`）。
+つまり guest は **未捕捉 C++ 例外 → `std::terminate` → `abort()`** で落ちています。
+
+**ABI 境界が罠**:
+
+- Android x86_64 guest は SysV ABI（整数は RDI/RSI/RDX/RCX/R8/R9）
+- host は Win64（RCX/RDX/R8/R9）
+
+整数引数が 5 個以上の関数ではスタック配置まで異なるため、host の生ポインタを
+そのまま渡すことはできません。型付き forwarder
+（`MCPE_CLIENT_GUEST_ABI` = `__attribute__((sysv_abi))`）が要ります。
+
+**もう一つの制約**: host context は desktop GL **3.2 core** 固定
+（`emulator-dev/game-window/src/window_glfw.cpp`）です。75 個のうち
+`glTexStorage2D`（GL 4.2）/ `glDispatchCompute`（GL 4.3）/ sampler objects（GL 3.3）等は
+GL 3.2 には無いため、driver 拡張または context version の رفعが別途必要です。
 
 進捗の一次情報は [`SHARED/CURRENT-RUN.md`](SHARED/CURRENT-RUN.md)、
 各 blocker の担当と証拠パスは [`AGENT-COMMS/BOARD.md`](AGENT-COMMS/BOARD.md) に集約されています。
+
+### GitHub リポジトリ
+
+- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（private）
+- 調整記録は issue 台帳に集約: `#4`（GL forwarder / 現 blocker）、
+  `#2`（guest abort の切り分け）、`#3`（cmd 11 / 解決済み）
+
+**clean clone 検証済み**: 空ディレクトリへ `git clone` した状態で、
+追跡ファイル **9,650 件**・**gitlink 0 件**・port の差分ファイル
+（`libc-shim/win32/guest_tcb.cpp` / `guest_errno_cell.h` /
+`mcpelauncher-linker/public_include/mcpelauncher/guest_sse_guard.h` /
+`libc-shim/include/poll.h` の PeekNamedPipe fallback）がすべて揃っていることを確認済み。
+除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
+build ツリー / `*-workspace/`）は clone に含まれません。
 
 ---
 

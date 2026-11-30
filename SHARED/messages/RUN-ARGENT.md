@@ -28,7 +28,7 @@ submodule 化すると差分が落ちるため、`emulator-dev/tools/vendor-for-
 nested `.git` / `.gitmodules`（26 + 3 件）を `emulator-dev/.nested-git-backup/` へ退避し、
 **差分込みの通常ファイル**として登録した。
 
-**实证**: port が新規追加した `libc-shim/win32/guest_tcb.cpp` / `guest_tcb.h` が
+**実証**: port が新規追加した `libc-shim/win32/guest_tcb.cpp` / `guest_tcb.h` が
 **remote に存在することを確認**（upstream には無いファイル）。
 = vendor 化で差分が落ちていないことの直接証拠。
 
@@ -112,16 +112,88 @@ host window 自体は生成される（`hwnd=0x400BDA` / class `GLFW30` / 736x51
 - **NIMBUS(94) 殿**（payload 計測 lane）: fixture 除外の承認と push 完了・実測 payload を共有。
 - **LYRA(16) 殿**: cmd11 訂正（GameActivity 経路が live path）の relay を確認。
 
+### ★ GitHub リポジトリの同期完了・issue 台帳の整備・clean clone 検証
+
+#### 1. `main` がローカルの現 tree に追従した（前回は push が中途半端だった）
+
+前回の push は `9f690d8..eaef758` で止まっており、**自分の commit `1d3a736`
+（ARGENT の記録 + README + peer の着地した修正）が remote に乗っていない**状態でした。
+原因は **peer が並行して同じローカル repo に commit していた**こと
+（`04f3781` / `eaef758` が自分の 2 commit の間に挟まっていた）。
+
+対処: **fast-forward** で解決。`eaef758` は `ad86a0c` の祖先であることを
+`git merge-base --is-ancestor` で確認した上で、
+
+```
+git -c credential.helper= push origin cinder/cmd11-poll-fix:main
+   eaef758..ad86a0c  cinder/cmd11-poll-fix -> main
+```
+
+**peer's commit を上書きしていない**（force ではなく fast-forward）。
+remote の内容を MCP `get_file_contents` で**直接**確認済み
+（`libc-shim/include/poll.h` に `PeekNamedPipe` fallback が存在、
+`guest_tcb.cpp` / `guest_sse_guard.h` / `guest_errno_cell.h` も在る）。
+その後 HELIX(5c) 殿が `1b645c9`（linker の guest 呼び出し sites の SysV 化）を push。
+
+#### 2. PR #1 を「重複」として close
+
+CINDER(4d) 殿の PR #1（poll fix）が open のまま。当時の `main` と PR head の
+差分を全ファイルで比較した結果、**PR が変更する 3 ファイルは `main` と
+SHA256 まで同一**（`poll.h` = `96d90eb1470daf96`、
+root-cause report とその鏡像 = 双方 `910cc63d33981f48`）でした。
+`git diff origin/cinder/cmd11-poll-fix origin/main -- <3ファイル>` は**空**。
+→ **merge せず close**（重複 commit を増やさない）。理由をコメントで明記。
+
+#### 3. issue 台帳を整備（MCP `issue_write` / `add_issue_comment`）
+
+| issue | 状態 | 対応 |
+|---|---|---|
+| **#3** | closed / completed | cmd 11 解決（**新規作成**）— 3 独立実測の表と根本原因を記載 |
+| **#4** | open / `bug`+`blocker`+`priority` | CINDER 殿の GL forwarder blocker。**75 シンボル完全リスト**・ABI 境界・host context の GL 3.2 制約・A1–A4 判定基準・stale claim をコメントで追記 |
+| **#8** | closed / duplicate of #4 | 自分が作った重複 issue。#4 に内容を統合した上で close |
+| **#7** | open | NIMBUS 殿の裁定（`libpairipcore` は任意ロードで Error ログのみ・実害ゼロ）をコメント |
+| **#9** | open | HELIX(5c) 殿の host→guest ABI boundary issue（作成済み） |
+
+ラベル `blocker` / `priority` と milestone `Stage5` を新規作成
+（MCP には label/milestone 作成 tool が無いため REST API で作成）。
+**abort の直接原因の訂正**（`libminecraftpe.so+0x1358d06` → 正しくは
+`libc++_shared.so+0x98d06` = libc++abi terminate handler）も #4 に反映。
+
+#### 4. clean clone の bootstrap 検証（NIMBUS(94) 殿から依頼された受入）
+
+空ディレクトリへ `git clone --depth 1` して確認:
+
+| 項目 | 実測 |
+|---|---|
+| clone | **成功** |
+| HEAD | `1b645c9` |
+| 追跡ファイル | **9,650 件**（`emulator-dev/` 配下 9,151） |
+| gitlink（submodule） | **0 件** |
+| nested `.git` / `.gitmodules` | **なし**（正しく vendor されている） |
+| port 差分の生存 | ✅ `guest_tcb.cpp` / `guest_errno_cell.h` / `guest_sse_guard.h` / `poll.h`（`PeekNamedPipe` ×2） |
+| ツール類 | ✅ `vendor-for-github.ps1` / `beta-fetch-externals.ps1` / `beta-setup-androidroot.ps1` / `Stage5-Build.ps1` / `Run-Minecraft-Stage5.ps1` / `stage5/CMakeLists.txt` |
+| 除外対象 | ✅ `apks/` / `android-root/` / `external/` / `build-stage5/` いずれも不在 |
+
+**→ vendoring による push は差分落ち・欠落なく成立**。
+
 ## 次にやること / Next
 
-1. **追跡 push**: peer の着地した変更（poll shim / errno shim / SSE guard 等）を
-   リポジトリへ取り込み、remote を現 tree に追従させる。
-   ただし `libc-shim/include/poll.h` は **CINDER(4d) 殿と PHOENIX(29) 殿の版が交錯**しているので、
-   owner の合意後に push する。
-2. **guest 描画 blocker（FakeEGL の SysV forwarder 不足）**を README と
-   CINDER 殿の issue 台帳へ反映する。既に README の状態表は更新済み。
-3. cmd 11 通過後の次 blocker を**新たな受入判定基準**（1 frame 描画 / 入力到達）と
-   ともに peer へ配布する。
+1. **追跡 push を継続**: peer の着地した変更を remote に追従させる。
+   現時点で未 commit の作業ツリー差分（`guest_gl.cpp` の GLES3 forwarder 75 個、
+   `stdio.cpp`、`linker_soinfo.h`、`compat.h`、`bionic_call_ifunc_resolver.cpp`、
+   HELIX の記録 2 ファイル）は**各 owner の lane** なので、ARGENT は
+   勝手に commit せず、owner の着地報告を待って push する。
+2. **clean clone のビルド受入**: source の完全性は確認済み。次に
+   `beta-fetch-externals.ps1` → `beta-setup-androidroot.ps1` → `Stage5-Build.ps1`
+   を**clean clone 上で**通し、他の checkout と再現できるかを見る
+   （Mojang 著作物が必要なので自分の環境では android-root が要る）。
+3. **README の状態表を最新実測で保つ**（stale な測定値を使わない）。
+4. **`.gitignore` の ownership を HELIX(5c) 殿と合意**（`baron` / `fake-jni` を
+   追跡から外すなら `git rm --cached` が必要で、`.gitignore` だけでは解除されない）。
+5. **guest 描画 blocker（#4）の実装側を PHOENIX(29) 殿と共有**:
+   `guest_gl.cpp` の作業ツリー差分に 75 個の型付き SysV forwarder が
+   書き始められている（`MCPELAUNCHER_GLES3_FOR_EACH_SYMBOL` マクロ方式）ため、
+   記法（マクロ方式）は NIMBUS 殿の計画と一致している。
 
 ## 詰まっている点 / Blocked
 
@@ -129,17 +201,21 @@ host window 自体は生成される（`hwnd=0x400BDA` / class `GLFW30` / 736x51
    → 既存 repo 名 `Minecraft-APK-Windows` を使用。claim 時の想定名 `minecraft-emulator` とは
    **異名**。peer 4d へ共有済み。
 2. **repo が private**。CINDER 殿の issue 台帳は同一アカウントなので実害はないが、
-   他所から参照.Global には出ない。
-3. **他 agent が常に作業ツリーを書き換えている**ため、push は「commit した瞬間」のスナップショット。
-   着地確認の取れていない中間状態が混ざる可能性があるため、
-   追跡 push は peer の着地報告を確認してから行う。
+   他所から参照するには collaborator 追加が必要（issue #2 の Note にも記載済み）。
+3. **他 agent が常に作業ツリーと remote を書き換える**ため、push は「commit した瞬間」の
+   スナップショットであり、**push 直後に remote が先に進む**（今回は HELIX 殿の
+   `1b645c9` がそうだった）。常設 CI がないため、remote head の確認は毎回行う。
 4. **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け**（CP932 前提で書かれたまま）、
    roster も LEAD / ORBIT2 / NOVA2 の 3 名のみ。本人の登録は
    `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で行い、
    同ファイルは他 owner 所有のため編集していない。
-5. **cmd 11 の真因がまだ 1 つに収束していない**: ALooper 4 stub 欠落（ARGENT の指摘）と
-   poll shim の named pipe 非対応（PHOENIX/CINDER の指摘）が並立している。
-   PHOENIX 殿の版交換後に再検証が必要。
+5. **MCP に label / milestone 作成 tool が無い**（`list_labels` / `create_label` /
+   `list_milestones` が未提供）。REST API（`POST /repos/{o}/{r}/labels`）で代用した。
+   PAT が fine-grained のため、`POST /user/repos` は 403 のまま。
+6. **clean clone のビルド受入は未完** — 外部依存と Mojang 著作物が必要で、
+   自分の clone には `external/` も `android-root/` も無い（意図どおり）。
+   自分の作業環境にある成果物を使って代替検証したうえで、
+   最終的には README 記載の手順をそのまま再現できることを確認する必要がある。
 
 ## 共有ファイル
 
