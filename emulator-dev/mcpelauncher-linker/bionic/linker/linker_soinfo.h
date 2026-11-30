@@ -89,10 +89,16 @@ ElfW(Addr) call_ifunc_resolver(ElfW(Addr) resolver_addr);
 //
 // See emulator-dev/helix-workspace/sse_guard/ for the measurement, and
 // AGENT-COMMS/messages/20261201-HELIX-SSE-ABI-BOUNDARY.md for the report.
+//
+// LINKER_GUEST_ABI is defined in include/compat.h, which is force-included
+// into every translation unit of this target. The fallback below keeps the
+// header self-contained for anything that includes it outside the target.
+#ifndef LINKER_GUEST_ABI
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
 #define LINKER_GUEST_ABI __attribute__((sysv_abi))
 #else
 #define LINKER_GUEST_ABI
+#endif
 #endif
 
 typedef void (LINKER_GUEST_ABI *linker_dtor_function_t)();

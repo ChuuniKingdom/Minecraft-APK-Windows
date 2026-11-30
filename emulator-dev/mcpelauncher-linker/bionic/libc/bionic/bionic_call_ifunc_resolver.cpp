@@ -32,6 +32,28 @@
 
 #include "private/bionic_auxv.h"
 
+// MCEmulator Windows port: the ifunc resolver lives in the GUEST, so it is a
+// System V AMD64 function while this file is compiled for Microsoft x64.
+//
+//   Microsoft x64 : xmm6-xmm15 NON-VOLATILE (callee-saved)
+//   System V AMD64: xmm0-xmm15 ALL volatile
+//
+// Calling it through a Win64-typed pointer lets the guest destroy xmm6-xmm15
+// without this function restoring them, so the damage escapes to our caller.
+// Typing the pointer with the guest's real ABI makes the compiler emit the
+// save/restore pair around the call (and it stops the tail call, which was
+// letting the guest's clobber propagate straight through).
+//
+// LINKER_GUEST_ABI comes from include/compat.h, which is force-included into
+// every translation unit of this target.
+#ifndef LINKER_GUEST_ABI
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#define LINKER_GUEST_ABI __attribute__((sysv_abi))
+#else
+#define LINKER_GUEST_ABI
+#endif
+#endif
+
 // This code is called in the linker before it has been relocated, so minimize calls into other
 // parts of Bionic. In particular, we won't ever have two ifunc resolvers called concurrently, so
 // initializing the ifunc resolver argument doesn't need to be thread-safe.
@@ -58,7 +80,7 @@ ElfW(Addr) __bionic_call_ifunc_resolver(ElfW(Addr) resolver_addr) {
   }
   return reinterpret_cast<ifunc_resolver_t>(resolver_addr)(hwcap);
 #else
-  typedef ElfW(Addr) (*ifunc_resolver_t)(void);
+  typedef ElfW(Addr) (LINKER_GUEST_ABI *ifunc_resolver_t)(void);
   return reinterpret_cast<ifunc_resolver_t>(resolver_addr)();
 #endif
 }

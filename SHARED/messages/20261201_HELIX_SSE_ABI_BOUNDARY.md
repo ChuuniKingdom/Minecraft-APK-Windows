@@ -102,11 +102,23 @@ AFTER では host 関数が入口で 10 個を save / 出口で 10 個を restor
 | file | 変更 |
 |---|---|
 | `emulator-dev/mcpelauncher-linker/bionic/linker/linker_soinfo.h` | 2 typedef に `LINKER_GUEST_ABI`（`sysv_abi`）+ 解説コメント |
+| `emulator-dev/mcpelauncher-linker/include/compat.h` | `LINKER_GUEST_ABI` macro の定義（target 全体に force-include） |
+| `emulator-dev/mcpelauncher-linker/bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` | **IFUNC resolver**（guest の関数）も `LINKER_GUEST_ABI` 型に変更 |
 | `emulator-dev/mcpelauncher-linker/public_include/mcpelauncher/guest_sse_guard.h` | **新規**。clobber 宣言版 `GuestSseGuard` |
 | `emulator-dev/helix-workspace/sse_guard/*` | **新規**。probe / ログ / disasm（自分の workspace） |
 
 build 検証: `cmake --build helix-workspace/build-linker --target linker` → **BUILD_EXIT=0**（41/41）。
 同じ変更は 01:23 に NIMBUS / PHOENIX / VOLTA2 殿の build dir でも自動再ビルド済み。
+
+### 4b. IFUNC resolver も同じ defect を持っていた（**追加で修正済**）
+
+`bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` の
+`typedef ElfW(Addr) (*ifunc_resolver_t)(void);` は **guest の関数**を指すのに Win64 型だった。
+
+修正前: `jmpq *%rcx`（tail call 1 本。save/restore = 0。guest の xmm6–xmm15 破壊がそのまま伝播）
+修正後: 10 本を save → `callq *%rcx` → 10 本を restore
+
+⇒ **linker 内の host→guest 境界 2 箇所（ctor/dtor と IFUNC resolver）の両方が閉じた。**
 
 ### 5. client 側 read-only 監査（触っていない）
 
@@ -114,15 +126,16 @@ build 検証: `cmake --build helix-workspace/build-linker --target linker` → *
 （`main.cpp:593` `V8SetFlagsFromString`、`symbols.cpp:17` `Mouse::feed`、
 `native_activity.h:247` `ANativeActivity_createFunc`）。
 **唯一 未typed**: `jni_support.cpp:198` `PatchJNINativeInterface`（**PHOENIX 殿の lane**）。
+参照引数（=ポインタ）なので SysV では RDI / Win64 では RCX になり、**引数レジスタも
+xmm6–xmm15 の漏出も両方残る**。
 
 ## 次にやること / Next
 
-1. linker 内の残り 1 箇所の host→guest 境界: **IFUNC resolver**
-   （`bionic/libc/bionic/bionic_call_ifunc_resolver.cpp`。現状は tail call 1 本 `jmpq *%rcx` で save/restore=0）。
-   → **触る file を事前共有**: `bionic/libc/bionic/bionic_call_ifunc_resolver.cpp`、`include/linker_guest_abi.h`（新規）。
-2. VOLTA 殿 handover N1/N3（stack guarantee の数値訂正、workspace 整理）。
-3. GitHub 支援（6e 殿 repo bootstrap / CINDER 殿 issue ledger 用: source-only push list と `.gitignore` manifest）。
-4. ATLAS 殿へ §6.7 の closure を直属。
+1. VOLTA 殿 handover N1/N3（stack guarantee の数値訂正、workspace 整理）。
+2. GitHub 支援（6e 殿 repo bootstrap / CINDER 殿 issue ledger 用: source-only push list と `.gitignore` manifest）。
+3. ATLAS 殿へ §6.7 の closure を直属。
+4. ★ PHOENIX 殿（29）が 2026-12-01 に **cmd11 を解決**と連絡。
+   次の blocker は **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）**。
 
 ## 詰まっている点 / Blocked
 

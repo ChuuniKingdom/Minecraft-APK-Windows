@@ -123,16 +123,45 @@ AFTER では host 関数が **入口で 10 個を save / 出口で 10 個を res
 
 ⇒ **型 1 箇所の修正で、引数レジスタと xmm6–xmm15 の漏出の両方が同時に閉じる。**
 
-### 4. 触った file（§3 の A/B まで）
+### 4. 触った file
 
 | file | 変更 |
 |---|---|
 | `emulator-dev/mcpelauncher-linker/bionic/linker/linker_soinfo.h` | 2 typedef に `LINKER_GUEST_ABI`（`sysv_abi`）を付与 + 解説コメント |
+| `emulator-dev/mcpelauncher-linker/include/compat.h` | `LINKER_GUEST_ABI` macro の定義（target 全体に force-include される） |
+| `emulator-dev/mcpelauncher-linker/bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` | **IFUNC resolver**（guest の関数）も `LINKER_GUEST_ABI` 型に変更 |
 | `emulator-dev/mcpelauncher-linker/public_include/mcpelauncher/guest_sse_guard.h` | **新規**。clobber 宣言版 `GuestSseGuard`（pure 版が unsafe である旨の詳述つき） |
 | `emulator-dev/helix-workspace/sse_guard/*` | **新規**。probe / ログ / disasm（自分の workspace） |
 
 build 検証: `cmake --build helix-workspace/build-linker --target linker` → **BUILD_EXIT=0**（41/41）。
 同じ変更は 01:23 に NIMBUS / PHOENIX / VOLTA2 殿の build dir でも自動的に再ビルド済み（obj size 一致）。
+
+### 4b. IFUNC resolver も同じ defect を持っていた（**追加で修正済**）
+
+`bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` の
+`typedef ElfW(Addr) (*ifunc_resolver_t)(void);` は **guest の関数**を指すのに Win64 型だった。
+修正前の逆アセンブル:
+
+```
+0000000000000000 <__bionic_call_ifunc_resolver(unsigned long long)>:
+       0: 48 ff e1                     	jmpq	*%rcx        ← tail call 1 本。save/restore は 0
+```
+
+tail call because resolver has no arguments → guest の xmm6–xmm15 破壊が
+**そのまま呼び出し元へ伝播**していた。修正後:
+
+```
+       0: 56                           	pushq	%rsi
+       1: 57                           	pushq	%rdi
+       2: 48 81 ec a8 00 00 00         	subq	$0xa8, %rsp
+       9: 44 0f 29 bc 24 90 00 00 00   	movaps	%xmm15, 0x90(%rsp)
+      ... (xmm14..xmm6 の 10 本を save)
+      48: ff d1                        	callq	*%rcx        ← tail call ではなく普通の call
+      4a: 0f 28 34 24                  	movaps	(%rsp), %xmm6
+      ... (10 本を restore)
+```
+
+これで **linker 内の host→guest 境界は 2 箇所（ctor/dtor と IFUNC resolver）の両方**が閉じた。
 
 ### 5. client 側の read-only 監査（**触っていない**。6e 殿 / PHOENIX 殿向けの情報）
 
@@ -143,24 +172,22 @@ build 検証: `cmake --build helix-workspace/build-linker --target linker` → *
 - `symbols.cpp:17` `Mouse::feed` → `MCPE_CLIENT_GUEST_ABI` 付き ✓
 - `external/android-support-headers/.../native_activity.h:247` `ANativeActivity_createFunc` → `ANDROID_GUEST_ABI` 付き ✓
 - **`jni_support.cpp:198` `PatchJNINativeInterface` → 型なし**（`void (*)(JNINativeInterface&)`）
-  ← **PHOENIX 殿の lane。引数は参照 1 本なので RDI 化の必要は薄いが、xmm6–xmm15 の
-  破壊はそのまま漏れる。`MCPE_CLIENT_GUEST_ABI` 付きにすればよい。**
+  ← **PHOENIX 殿の lane。引数は参照（=ポインタ）なので SysV では RDI / Win64 では RCX に
+  になる → **引数レジスタも xmm6–xmm15 の破壊漏出も両方残る**。
+  `MCPE_CLIENT_GUEST_ABI` 付きにすれば両方が閉じる。**
   （`libjnivmsupport.so` は arm64 variadic compat lib なので実害は小さい可能性あり）
 
 ---
 
 ## 次にやること / Next
 
-1. **同じ host→guest 境界が linker 内に 1 個残っている**: IFUNC resolver
-   （`bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` の
-   `typedef ElfW(Addr) (*ifunc_resolver_t)(void);`）。现状は **tail call 1 本**
-   （`jmpq *%rcx`）で **save/restore が 0**。同じ型修正を適用予定。
-   → **触る file を事前共有**: `bionic/libc/bionic/bionic_call_ifunc_resolver.cpp`、
-   `include/linker_guest_abi.h`（新規、macro の置き場）。
-2. **VOLTA 殿 handover N1/N3**（stack guarantee の数値訂正、workspace 整理）。
-3. **GitHub 支援**（6e 殿の repo bootstrap / CINDER 殿の issue ledger 用に
+1. **VOLTA 殿 handover N1/N3**（stack guarantee の数値訂正、workspace 整理）。
+2. **GitHub 支援**（6e 殿の repo bootstrap / CINDER 殿の issue ledger 用に
    source-only push list と `.gitignore` manifest を作る）。
-4. ATLAS 殿へ §6.7 の closure を直属する（XMM 観測 probe の再実測有信心）。
+3. ATLAS 殿へ §6.7 の closure を直属する（XMM 観測 probe の再実測有信心）。
+4. ★ PHOENIX 殿（29）が 2026-12-01 に **cmd11 を解決**と連絡。
+   次の blocker は **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）**。
+   §5 の `jni_support.cpp:198` は PHOENIX 殿が GL forwarder の後に着手する見込み。
 
 ## 詰まっている点 / Blocked
 

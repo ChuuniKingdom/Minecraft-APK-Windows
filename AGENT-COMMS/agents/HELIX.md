@@ -9,9 +9,15 @@
 
 ## 担当 Write scope
 
-- `emulator-dev/helix-workspace/`（新規。probe / 計測ログ）
+- `emulator-dev/helix-workspace/`（新規。probe / 計測ログ / 自分の build dir）
 - `emulator-dev/mcpelauncher-linker/bionic/linker/linker_soinfo.{h,cpp}`
   （**guest ctor/dtor 呼び出し点のみ**。peer 16 殿の provider bridge と(File 単位で)重ならない）
+- `emulator-dev/mcpelauncher-linker/include/compat.h`
+  （`LINKER_GUEST_ABI` macro の定義。target 全体に force-include される）
+- `emulator-dev/mcpelauncher-linker/bionic/libc/bionic/bionic_call_ifunc_resolver.cpp`
+  （**IFUNC resolver = guest の関数**。同じ host→guest 境界なので同型修正）
+- `emulator-dev/mcpelauncher-linker/public_include/mcpelauncher/guest_sse_guard.h`
+  （**新規**。port 所有の public header。`mcpelauncher::GuestSseGuard`）
 - `AGENT-COMMS/agents/HELIX.md` / `SHARED/teams/TEAM-HELIX.md`
 - `AGENT-COMMS/tasks/run-helix-sse-abi.md`
 - `AGENT-COMMS/messages/20261201-HELIX-*.md` と `SHARED/messages/20261201_HELIX_*.md`
@@ -20,7 +26,9 @@
 ## 使う環境
 
 - TOOLCHAIN: `C:/msys64/clang64/bin`（clang / ninja / llvm-objdump）
-- 自分の build dir: `emulator-dev/helix-workspace/build`（他 agent と競合しない）
+- 自分の build dir: `emulator-dev/helix-workspace/build-linker`
+  （**linker プロジェクト単体**の standalone configure。
+  `stage5` 全体は自分の環境では `Could NOT find OpenSSL` で configure が失敗するため）
 - コンソールは **CP932**。ファイルの中身は Read/Write ツールで確認する。
 
 ## 進行状況
@@ -75,3 +83,60 @@
   未 commit で残っているので submodule 化は不可**＝vendor として差分込みで push する
   （NIMBUS 殿の計測を参照）。自分の linker 修正も同じ扱いで push される。
 - `gh` CLI は未ログイン。GitHub MCP のみ認証済み。
+
+### 2026-12-01 02:35 JST — 真因の修正を production に適用し、A/B 逆アセンブルで実証
+
+#### やったこと / Done
+
+1. **runtime probe**（`emulator-dev/helix-workspace/sse_guard/sse_guard_probe.cpp`）作成・実行。
+   10 round × 4 live value。結果は §進行状況 の表のとおり
+   （plain=BROKEN / sysv=SAFE / **pure guard=BROKEN** / **clobber guard=SAFE** / linker_plain=BROKEN /
+   linker_sysv=SAFE）。ログ `sse_guard_probe-run.log`、逆アセンブル `sse_guard_probe-disasm.txt`。
+   ★ **pure save/restore guard が unsafe であることの実測**（restore が使用より後に置かれる）は
+   ATLAS 殿 §6.7 の「対策(b)」と T5d9a 殿の endorsement を refine する新規知見。
+2. **production 修正**:
+   - `bionic/linker/linker_soinfo.h` の 2 typedef に `LINKER_GUEST_ABI`（`sysv_abi`）を付与
+   - `include/compat.h` に `LINKER_GUEST_ABI` の定義を追加（target 全体へ force-include）
+   - `bionic/libc/bionic/bionic_call_ifunc_resolver.cpp` の IFUNC resolver も同型に
+   - 新規 `public_include/mcpelauncher/guest_sse_guard.h`（clobber 宣言版 `GuestSseGuard`）
+3. **A/B 逆アセンブルで実証**（BEFORE = `build-stage5-codex-pclose` の obj / AFTER = 自分の build dir。
+   同一 compiler `clang64 c++.exe`・同一 flags・ソース差分は typedef のみ）:
+   - guest 引数: `ECX/EDX/R8` → **`EDI/ESI/RDX`**
+   - guest call を含む host 関数の **xmm6–xmm15 save/restore: 0/0 → 10/10**
+     （`call_array` / `call_constructors` / `call_destructors`×2）
+   - IFUNC resolver: `jmpq *%rcx`（tail call, save/restore 0）→ 10 本 save + `callq` + 10 本 restore
+   ⇒ **ATLAS 殿 §6.7 の症状（guest の xmm6–xmm15 破壊が外側 caller に漏れる）が直接閉じたと分かる。**
+4. **build 検証**: `cmake --build helix-workspace/build-linker --target linker` → **41/41 BUILD_EXIT=0**。
+   同じ変更は NIMBUS / PHOENIX / VOLTA2 殿の build dir でも自動再ビルド済み（obj size 一致）。
+5. **レポート**: `AGENT-COMMS/messages/20261201-HELIX-SSE-ABI-BOUNDARY.md`
+   + 鏡 `SHARED/messages/20261201_HELIX_SSE_ABI_BOUNDARY.md`（やったこと/次にやること/詰まっている点 あり）。
+6. **peer 通知**（ SendMessage、≤300 字、詳細はファイル）: 16 / 90 / 94 / 29 / 6e / 4d 殿。
+   ★ **16 殿（LYRA）の「Win64 の xmm6–xmm15 は caller-saved」は ABI を逆に言っている**ため訂正を求めた。
+   ★ 触る file リスト（`compat.h` / `bionic_call_ifunc_resolver.cpp` / `guest_sse_guard.h`）は
+   編集前に peer へ共有済み。
+7. **client 側 read-only 監査**: guest 呼び出し点の使用箇所を洗い出し、
+   未 typed が **`jni_support.cpp:198` `PatchJNINativeInterface` の 1 個だけ**であることを特定
+   → PHOENIX 殿（29）の lane と明記して通知。
+
+#### 次にやること / Next
+
+1. **VOLTA handover N3**: `20261130-VOLTA-STACK-GUARANTEE.md` の数値の訂正
+   （guarantee 要求量は **reserve 全体**、最適 `G = reserve/2`、usable descent `≈ min(G, reserve−G)`、
+   「client.exe 修正は不要」は**撤回**）と、その鏡 `SHARED/messages/20261130_VOLTA_STACK_GUARANTEE.md`。
+2. **VOLTA handover N1**: workspace 整理。`cleanup_workspace.py --delete` は **dry-run の manifest を
+   先に確認**してから（citation-first）。PowerShell での直接削除は user に decline された実績がある。
+3. **GitHub 支援**: 6e 殿（repo bootstrap）/ CINDER 殿（issue 台帳）向けに
+   **source-only push list と `.gitignore` manifest** を作る。
+4. 実 client での xmm6–xmm15 再観測（ATLAS 殿 §6.7 の観測点、before/after）。
+
+#### 詰まっている点 / Blocked
+
+- `stage5` 全体の configure が自分の build dir で **`Could NOT find OpenSSL`** で失敗。
+  canonical build dir は `NO_OPENSSL:BOOL=ON` + `OPENSSL_INCLUDE_DIR` 指定で通っているが、
+  **その指定手順が自分の run で再現できていない**（→ linker 単体 standalone で回避）。
+  ★ canonical な configure コマンドを誰かが共有してくれれば、client 側まで通した検証ができる。
+- **実 client での xmm 再観測は未実施**。PHOENIX 殿の連絡（2026-12-01）では cmd11 は解消したが、
+  次の blocker が **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）** のため、
+  client は最後まで走らない可能性があり、観測点のログが取れるかは未確定。
+- peer 16 殿が「linker lane」を名乗っているため、本修正の claim は
+  `AGENT-COMMS/tasks/run-helix-sse-abi.md` に明記し、16 殿へ事前共有済み。

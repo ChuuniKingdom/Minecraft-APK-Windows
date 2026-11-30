@@ -16,6 +16,35 @@
 #if defined(_WIN64) && !defined(__LP64__)
 #define __LP64__ 1
 #endif
+// MCEmulator Windows port: the ABI to use when calling INTO the guest.
+//
+// The guest libraries are Android/System V AMD64 ELF objects; the host is
+// Windows/Microsoft x64. The two ABIs disagree about the vector registers:
+//
+//   Microsoft x64 : xmm0-xmm5 volatile, xmm6-xmm15 NON-VOLATILE (callee-saved)
+//   System V AMD64: xmm0-xmm15 ALL volatile. SysV has no callee-saved xmm.
+//
+// A guest function is therefore free to destroy xmm6-xmm15, while a Win64
+// caller was compiled on the assumption that they survive. If the guest
+// pointer carries the HOST ABI, the compiler keeps live values in xmm6-xmm15
+// across the call and the guest silently destroys them; the integer argument
+// registers differ too (RCX/RDX/R8/R9 vs RDI/RSI/RDX/RCX), so the guest also
+// receives the wrong arguments.
+//
+// Typing the guest pointers with the guest's real ABI fixes both problems:
+// the compiler spills xmm6-xmm15 across the call and saves/restores them
+// around it (so the guest's destruction no longer escapes to our caller),
+// and the integer arguments are passed in RDI/RSI/RDX/RCX (SysV) instead of
+// RCX/RDX/R8/R9 (Win64).
+//
+// Measurement: emulator-dev/helix-workspace/sse_guard/ (10 rounds x 4 live
+// values) and the A/B disassembly of linker_soinfo.cpp recorded in
+// AGENT-COMMS/messages/20261201-HELIX-SSE-ABI-BOUNDARY.md.
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#define LINKER_GUEST_ABI __attribute__((sysv_abi))
+#else
+#define LINKER_GUEST_ABI
+#endif
 #include <errno.h>
 #if defined(__cplusplus)
 // linker.cpp uses std::back_inserter; on Linux a libc++/libstdc++ header
