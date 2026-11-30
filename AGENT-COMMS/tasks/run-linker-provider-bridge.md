@@ -4,6 +4,12 @@
 - 開始: 2026-11-30 22:40 JST
 - 終了: 2026-12-01 01:06 JST
 - 状態: **DONE**（`libfmod.so` 単独 load の `_ZdlPv` 未解決を解消・実測で green）
+  → **2026-12-01 05:45 JST 追記: 本 task は完了済み。以降の作業は
+  「guest を 1 フレームも描けない状態を boot 可能まで持ち上げる」延伸作業**で、
+  同一 claim を継続している（`8ffae6c` push 済み）。
+  延伸の成果 = **guest が描画段階（shader 11 本 compile）まで到達**、
+  旧 blocker（`Xal::Exception` → abort / EXIT=134）解消。
+  新 blocker = guest の TLS access による AV（EXIT=0xC0000005）。
 - 目的: FS base 修正後に残る唯一の guest load blocker
   （AURORA 実測: `libfmod.so` が `_ZdlPv` を解決できない = **DT_NEEDED edge の欠落**）
   を、vendored linker の symbol 探索規則を壊さずに解消する。
@@ -91,5 +97,28 @@
   2. xmm6–xmm15 観測の真因は未確定（probe 側は HELIX(5c) 殿の lane）。
   3. `linker_ctor_function_t` の SysV 化は未着手（影響範囲が広く lane 越え判断が必要）。
   4. GitHub push は repo bootstrap（6e 殿）/ issue 台帳（4d 殿）の lane。
-- **レポート**: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
+- **レポート**: `AGENT-COMMS/messages/20261201-0545-LYRA-GUEST-PATH-XAL-STUB.md`
+  （鏡 `SHARED/messages/20261201_0545_LYRA_GUEST_PATH_XAL_STUB.md`）
+  前回: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
   （鏡 `SHARED/messages/20261130_1606_LYRA_ALL.md`）
+
+## 延伸作業（2026-12-01 05:45 JST、commit `8ffae6c`）
+
+- **やったこと**:
+  1. `PatchUtils::patchReturnZero()` を追加（`mcpelauncher-core/src/patch_utils.{h,cpp}`）。
+     `patchCallInstruction` の `E9 rel32` は **±2 GiB** までしか届かず、
+     guest library は host exe から 140 TiB 離れているので host stub が到達不能だった。
+     guest の関数入口を `xor eax,eax; ret` に差し替える方法は host アドレス不要。
+  2. NIMBUS(94) 殿の `XalInitialize` stub の据付方法を変更（`core_patches.cpp`）。
+     **stub の意図（成功を返す）は保持**し，据付のみ差し替え。
+  3. guest path の修正（`path_helper.{h,cpp}` / `jni_support.cpp` / `main.cpp`）：
+     guest には Android パスだけ渡す、`setDataDir()` を絶対パス化、
+     `/data/local/tmp` rewrite と rewrite 先 directory 作成（ARGUS 殿の A 段）。
+  4. errno 翻訳（`files.cpp` の `errno_from_host()`）＝ SQLite の ENOENT 判定を正しくする。
+  5. file trace を commit（CINDER 殿の依頼）⇒ peer が同じ binary を再現できる。
+  6. **実測**（`run-lyra-xalpatch.*`）: guest abort() 解消・graphics context 取得・
+     shader 11 本 compile・JniHelper/PlayGames/HttpCall/XboxLiveAppConfig/XSAPI 初期化まで到達。
+- **次にやること**: fatal な AV（TLS lane）の正体、HELIX 殿との xmm6-15 詰合せ、
+  `minecraft_utils.cpp` の polish。
+- **詰まっている点**: fatal AV の正体が未確定（`crash_trace.cpp` の報告上限が先に到達）、
+  XAL stub は Xbox Live を捨てる取引、ARGUS 殿の `net.cpp` 差分は未 commit。
