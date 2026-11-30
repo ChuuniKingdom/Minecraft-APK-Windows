@@ -122,6 +122,26 @@
 - 2026-12-01 06:35 JST: **`findDataFile()` は data directory だけを見る**。
   `--data-dir` を別指定すると game directory のファイルを一切見ない。
   game root のファイルを探すのは **`findGameFile()`**。
+- 2026-12-01 07:15 JST: **CoHTML の license 失敗は「port のバグ」ではなく
+  「APK が Mojang 署名でない」ことによる可能性が高い**（重要な切り分け）。
+  - **file-open trace の書き方**: 環境変数 `MCPELAUNCHER_TRACE_OPEN` に
+    空でない値を入れると有効、`"all"` で全 call。
+    trace tag は **`[open2]`**（`openat`）と **`[stat]`**。`[open]` は `open()`  sendiriの
+    エントリポイントで、**guest は `openat` を使うので `[open]` は出ない**。
+  - guest が実際に開いたのは `/proc/cpuinfo` と
+    `/sys/devices/system/cpu/{kernel_max,possible,present}` の 4 個だけ
+    ⇒ license/key file は file 由来ではない。
+  - `file-util/src/FileUtil.cpp` の `FileUtil::readFile` は Windows で
+    `_wopen(..., _O_RDONLY|_O_BINARY)` ⇒ **既に binary-safe**（CRLF 変換なし）。
+  - **`META-INF/ANDROID.RSA` は AOSP test key**:
+    subject `C=US, ST=California, L=Mountain View, O=Android, OU=Android, CN=Android,
+    emailAddress=android@android.com`、自己署名、2008-02-29..2035-07-17、
+    cert SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`。
+    **Mojang の release key ではない。**
+  - `META-INF/MANIFEST.MF` の `SHA-256-Digest` と実ファイルの digest が一致
+    ⇒ 署名後に改変されたのではなく、**改変後に再署名された** APK。
+  - ⇒ **対応は「正規署名 APK を使う」か「license 検証を回避する」の 2 択。**
+    前者が正しい解（repo は Mojang 署名を保持できないので、利用者が差し替える形が妥当）。
 
 ### lane 外的文件に手を入れた記録（2026-12-01 05:45 JST）
 
@@ -157,3 +177,11 @@
   `minecraft_utils.cpp` の lane polish（`findGameFile` / libpairipcore の log level）を
   commit `16e179c` として push。
   レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
+- 2026-12-01 07:15 JST: CoHTML license 検証の原因究明。
+  file-open trace で **key は file 由来でない**こと、`.so` が APK copy と
+  **byte-identical** であること、asset 読み出しが binary-safe であることを確認。
+  さらに **`META-INF/ANDROID.RSA` が AOSP test key**（Mojang 署名ではない）であり
+  v1 signature が内部整合であることを確認
+  ⇒ **この APK で license 検証が失敗するのは想定内**で、port のバグである可能性は低い。
+  正しい解は **正規署名 APK の利用者が差し替える形**にすること。
+  HELIX(5c) 殿の `libsqliteX.so` 非 throw 化（commit `229b239`）も push 済み。

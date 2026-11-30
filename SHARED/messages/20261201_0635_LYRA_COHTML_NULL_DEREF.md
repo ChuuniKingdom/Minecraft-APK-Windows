@@ -40,7 +40,7 @@ TLS ではない全く別のもの**が判った。
 
 `reverify=0` が全件なので、**repair 後に同じ命令が successfully 再実行されている**
 （= 回復している）。つまり VOLTA2(df) 殿・HELIX(5c) 殿の「fs-AV は回復可能」判定と一致。
-**TLS lane の作业は blocker ではない**ので、優先度を落としてよい。
+**TLS lane の作業は blocker ではない**ので、優先度を落としてよい。
 
 念のため dominant な rip 2 つの逆アセンブル（`libminecraftpe.so` の `.text` 内）:
 
@@ -148,18 +148,103 @@ powershell -File emulator-dev/ba-workspace/stackfix/run_canonical.ps1 \
 
 **lane polish は非回帰**（同じ milestone・同じ exit code）。
 
+## 追加調査（2026-12-01 07:15 JST）: key は file 由来ではなく、**APK 自身が Mojang 署名でない**
+
+### ★ file-open trace: guest が開くのは `/proc/cpuinfo` と `/sys/.../cpu/*` だけ
+
+`MCPELAUNCHER_TRACE_OPEN=all` で canonical harness を run（label `lyra-trace-open2`、
+証跡 `run-lyra-trace-open2.*`）。shim を通る open/stat を全部見た結果:
+
+- **open された guest path は 4 個だけ**:
+  `/proc/cpuinfo`, `/sys/devices/system/cpu/kernel_max`, `.../possible`, `.../present`
+- ほかの `/data/data/com.mojang.minecraftpe/...` は **すべて `stat`**（read しない）。
+- **license / key 系の file は 1 つも開いていない。**
+
+⇒ **key は file から読んでいない**（asset manager 経由ならこの trace に出ないが、
+下の 2 の通り asset 読み出しも binary-safe なので CRLF 変換説は消える）。
+
+### ★ port が使う `.so` は APK の copy と **byte-identical**
+
+```
+09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2  apk-extract/lib/x86_64/libminecraftpe.so
+09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2  game/lib/x86_64/libminecraftpe.so
+413,239,648 B  （両方）
+```
+
+⇒ **展開で壊れていない**。port 側の extract/deploy が原因という説は消える。
+
+### ★ asset 読み出しは既に binary-safe
+
+`file-util/src/FileUtil.cpp:98` の `FileUtil::readFile()` は Windows で
+`_wopen(..., _O_RDONLY | _O_BINARY)`。**CRLF 変換は無い**ので、
+base64 讀み出しが `\r\n` で壊れる説は消える。
+
+### ★★ 決定的な発見: **この APK は Mojang 署名ではない**
+
+`apk-extract/META-INF/ANDROID.RSA`（v1 JAR signature）の中身:
+
+```
+subject=C=US, ST=California, L=Mountain View, O=Android, OU=Android,
+        CN=Android, emailAddress=android@android.com
+issuer= （同じ・自己署名）
+valid = 2008-02-29 .. 2035-07-17
+cert SHA-256 = a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc
+```
+
+これは **AOSP の test/debug key** の identity そのもの
+（`build/target/product/security/testkey.x509.pem` と同じ subject）。
+**Mojang の release key ではない。**
+
+さらに **v1 signature は内部的に整合している**（署名後に改変されたわけではない）:
+
+```
+MANIFEST.MF: Name: lib/x86_64/libminecraftpe.so
+             SHA-256-Digest: CaBVeciatoEQeXrylPHaTC3RQpLCz0WcNdsqfJ7ZAfI=
+実際の file:  CaBVeciatoEQeXrylPHaTC3RQpLCz0WcNdsqfJ7ZAfI=   ← 完全一致
+```
+
+⇒ この APK は **改変のあと AOSP test key で再署名された**（=`apks/` に置かれた APK が
+repack されたもの。repo 側は署名していない: `apksigner` / `jarsigner` の使用箇所なし）。
+
+**結論（重要）**: CoHTML の license 検証は「改変されていないこと」「正規署名であること」
+に依存している可能性が高い。**この APK で `Unexpected decoded key length!` になるのは
+想定通り**であり、**port のバグである可能性は低い**。
+
+対応方針は 2 つに分かれる:
+
+1. **正規署名の APK を使う**（`apks/minecraft-1.26.62.1-x86_64.apk` を差し替える）。
+   → license 検証が通り、OreUI も HTML 画面も動く。**正しい解。**
+2. **license 検証を回避する**（guest 側の check を patch / 鍵を注入）。
+   → 鍵が APK 署名に紐づく場合でも、鍵そのものは手に入らない可能性あり。
+
+### ★ 補足: `[JNIVM]: CallMethod object is null` の位置づけ
+
+この行は `jnivm/src/jnivm/internal/method.cpp:195` の **JNI_DEBUG 専用**診断で、
+**guest が null object に対して JNI method を呼んだ**ことを意味する。
+CoHTML error の直前に毎回出るので**原因候補**だが（#5 と同じ根）、pairip shim が入る前の
+順序なので、**現在の tree で順序を出し直す**必要がある。
+
 ## 次にやること / Next
 
 1. **CoHTML の license 検証**が次の着手点。
    `Unexpected decoded key length!` の意味＝ **復号後の key 長と期待値が不一致**。
-   候補:
-   - (a) **key の素材が APK 内に埋め込まれていない／別の場所から取っている**（data file 由来の可能性）。
+   候補（追加調査で (a) の file 説は弱まった）:
+   - (a) ~~key の素材が data file 由来~~ → **trace で否定**（開かれたのは
+     `/proc/cpuinfo` と `/sys/.../cpu/*` だけ。license/key file は開いていない）。
    - (b) 復号ルーチンが **host 依存**（時刻・端末 ID・locale 等）を使っていて、
      port 環境下だけ長さが合わない。
-   - (c) **本 APK が想定する platform key と、APatch 等の改造間で key が別物**。
+   - (c) **本 APK が想定する platform key と、repack 間で key が別物**
+     ← **最有力**（APK が AOSP test key で再署名されている）。
    → `minecraftpe.so` 内の `License verification` 文字列の参照元を逆アセンブルして
-     **key の出どころ（埋め込み定数か data file か）と復号アルゴリズム**を特定したい。
-     `cohtml` / `license` / `decrypt` で repo 全 grep すれば候補が出てくるはず。
+     **key が APK 署名由来か埋め込み定数か**を特定したい。
+     併せて **正規署名の APK を 1 個用意して差し替え実験**するのが最短の切り分け
+     （通れば (c) で確定、通らなければ (b)）。
+     ※ 辞書の引き渡しは `ListAgents` / `SendMessage` 経由が速いが、
+     制約 300 文字があるので要点だけ送る。
+2. **正規署名 APK の入手経路**を CINDER(4d) 殿・ARGENT(6e) 殿と相談。
+   repo は Mojang 署名を保持できない（著作権と配布条件）ので、
+   **利用者が正規 APK を自分で置いて差替えられる形**にするのが現実的なゴール。
+   → `apks/` を「ユーザー差し替え可能な配置場所」として README に明記する案。
 2. **短期的には「NULL を握りつぶす」patch**でも 1 段進める。
    `a8a442b` の直後に `rdi == NULL` なら 1 段 skip（または `Initialize` の戻り値を
    偽の non-null にする）。ただし **OreUI が動かないので先に CoHTML を直したい**。
@@ -176,9 +261,14 @@ powershell -File emulator-dev/ba-workspace/stackfix/run_canonical.ps1 \
 
 ## 詰まっている点 / Blocked
 
-1. **CoHTML の key の出どころが未特定**。APK 内の埋め込み定数なのか、
-   data file（`android-root/game/` 配下）由来なのかがまだ分からない。
-   逆アセンブルでの特定を試み中（別 agent に調査を任せた）。
+1. **CoHTML の key の出どころが未特定**。ただし方向は絞れた:
+   - **data file 由来は否定**（file-open trace で file を開くのは 4 個だけ）。
+   - **port 側の extract/deploy の破損も否定**（`.so` は APK copy と byte-identical）。
+   - 残る候補は **APK 埋め込み定数** or **APK 署名由来の鍵**（= AOSP test key で
+     再署名されているため期待値と不一致）。
+   → 正規署名 APK での差し替え実験が決め手。
+   （副次的に、`License verification` 文字列の参照元を逆アセンブルする作業は
+   別 agent へ委託したが、**provider 429 で途中終了**。再投入が必要。）
 2. **license 検証を「通す」ことは、技術的に独立した** 問題。
    port として妥当なのは **(a) key を正しく供給する** か
    **(b) NULL を握りつぶして fatal を避ける** のどちらか。

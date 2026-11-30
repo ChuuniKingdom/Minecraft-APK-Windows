@@ -12,6 +12,10 @@
   → **2026-12-01 06:35 JST 追記: 新 blocker は TLS ではなく
   CoHTML の null 参照**（`libminecraftpe.so+0xa8a442f`、EXIT=0xC0000005）。
   TLS storm は 204 件全件 repair 済みで terminal ではない。
+  → **2026-12-01 07:15 JST 追記: CoHTML の license 失敗の原因が判明**
+  —— **この APK は Mojang 署名ではなく AOSP test key で再署名されている**
+  ⇒ license 検証の失敗は **port のバグではなく想定内**。
+  正しい解は **正規署名 APK の利用者が差し替える形**にすること。
 - 目的: FS base 修正後に残る唯一の guest load blocker
   （AURORA 実測: `libfmod.so` が `_ZdlPv` を解決できない = **DT_NEEDED edge の欠落**）
   を、vendored linker の symbol 探索規則を壊さずに解消する。
@@ -150,3 +154,53 @@
 - **詰まっている点**: CoHTML の key の出どころが未特定、
   XAL stub は Xbox Live を捨てる取引、ARGUS 殿の `net.cpp` 差分と
   `crash_trace.cpp` の一時診断（上限変更）は未 commit。
+
+## 延伸作業（2026-12-01 07:15 JST、commit `229b239` ＋ CoHTML 原因究明）
+
+- **やったこと**:
+  1. **HELIX(5c) 殿の `libsqliteX.so` 非 throw 化を push**（commit `229b239`）。
+     HELIX 殿の sysprop shim により `libpairipcore.so` が load  »
+     `else if(pairipcore)` 分岐が初めて実行され、
+     `PathHelper::findDataFile("lib/x86_64/libsqliteX.so")` が **throw** して
+     unhandled exception で abort していた（この APK に libsqliteX.so は存在しない）。
+     HELIX 殿が修正、**自分の lane のファイルなので LYRA が push（credit は HELIX）**。
+     検証: android-root に libsqliteX.so 不在、`libmaesdk.so` は sqlite3 記号を
+     **318 個定義 / import 0**、`libminecraftpe.so` も import 0（= guest の SQLite は
+     libmaesdk に静的リンク）→ host の sqlite3 interop hook は不要。実測で非回帰。
+     証跡: `run-lyra-sqlitex.*`
+  2. **file-open trace で「CoHTML の key は file 由来じゃない」ことを確定**
+     （`MCPELAUNCHER_TRACE_OPEN=all`、証跡 `run-lyra-trace-open2.*`）。
+     guest が **open** するのは `/proc/cpuinfo` と
+     `/sys/devices/system/cpu/{kernel_max,possible,present}` の 4 個だけ。
+     license/key file は 1 つも開いていない（ほかは全部 `stat`）。
+     ⇒ trace tag は **`[open2]`**（`openat`）と **`[stat]`**。`[open]` は出ない。
+  3. **port の `libminecraftpe.so` は APK の copy と byte-identical**
+     （sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`、
+     413,239,648 B）⇒ 展開/配置での破損説は消えた。
+  4. **asset 読み出しは binary-safe**（`FileUtil::readFile` は `_O_RDONLY|_O_BINARY`）
+     ⇒ CRLF 変換説も消えた。
+  5. **★ 決定的な発見: この APK は Mojang 署名ではない**
+     `META-INF/ANDROID.RSA` は **AOSP test key** の identity
+     （`C=US, ST=California, L=Mountain View, O=Android, OU=Android, CN=Android,
+     emailAddress=android@android.com`、自己署名、2008-02-29..2035-07-17、
+     cert SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`）。
+     v1 signature は内部的に整合（MANIFEST.MF の `SHA-256-Digest` と実ファイルが一致）
+     ⇒ **改変のあと再署名された** APK。
+  6. ⇒ **CoHTML の license 失敗は「port のバグ」ではなく、この APK の属性による
+     想定内の失敗である可能性が高い。**
+- **次にやること**:
+  1. **正規署名の APK を 1 個だけ差し替えて同じ run を再現**して切り分け
+     （通れば APK 署名起因で確定、通らなければ host 依存の復号ルーチンを疑う）。
+     併せて `libminecraftpe.so` 内の `License verification` 文字列の参照元を
+     逆アセンブルして復号アルゴリズムを特定する。
+  2. **正規署名 APK の入手/配置方針**を CINDER(4d) 殿・ARGENT(6e) 殿と詰める。
+     repo は Mojang 署名を保持できないので、**利用者が自分の APK を置いて
+     差替えられる形**にするのが現実的なゴール。
+  3. その後に NULL 握りつぶし patch を検討（ただし OreUI が動かないので短命）。
+- **詰まっている点**:
+  1. CoHTML の key が **APK 埋め込み定数**なのか **APK 署名由来の鍵**なのかが未特定
+     （data file 由来と port 側の破損は否定済み）。
+  2. `License verification` 文字列の参照元を逆アセンブルする作業は
+     **provider 429 で途中終了**（別 agent に委託）。再投入が必要。
+  3. XAL stub は Xbox Live を捨てる取引。
+  4. ARGUS 殿の `net.cpp` 差分と `crash_trace.cpp` の一時診断（上限変更）は未 commit。
