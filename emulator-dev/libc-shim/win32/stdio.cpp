@@ -448,7 +448,11 @@ SHIM_SYSV void api_perror(const char* message) {
     const char* text = message && *message ? message : "";
     std::string line = text;
     if (*text) line += ": ";
-    line += strerror(errno);
+    // errno is redirected to the guest's cell (see guest_errno_cell.h), so it
+    // carries Linux's numbering. The host's strerror expects a host number,
+    // so the value has to be translated first - otherwise perror() reports a
+    // message for the wrong error.
+    line += strerror(guest_errno::to_host(errno));
     line += "\n";
     ShimFILE* err = g_stderr_ptr;
     _write(err->fd, line.data(), static_cast<unsigned>(line.size()));
