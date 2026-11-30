@@ -5,11 +5,44 @@
 #include <minecraft/imported/glesv2_symbols.h>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <exception>
+#include <cstdlib>
 #include <log.h>
 #include <type_traits>
 
 #if defined(_WIN32) && defined(__x86_64__)
 namespace {
+
+// ---------------------------------------------------------------------------
+// Unhandled-exception reporter.
+//
+// An uncaught C++ exception in the host reaches std::terminate, which aborts
+// the process without ever saying what went wrong: the crash log only shows
+// "EXCEPTION_OTHER code=0x20474343", which is the abort itself and not the
+// cause. Rethrowing the active exception inside the terminate handler makes
+// the message visible.
+//
+// The handler is installed from a static initializer so that it is in place
+// before main() runs. It does not change the outcome: after logging, the
+// process aborts exactly as it did before.
+// ---------------------------------------------------------------------------
+struct UnhandledExceptionReporter {
+    UnhandledExceptionReporter() {
+        std::set_terminate([]() {
+            try {
+                throw;
+            } catch(const std::exception &e) {
+                Log::error("Main", "unhandled C++ exception: %s", e.what());
+            } catch(...) {
+                Log::error("Main", "unhandled C++ exception of an unknown type");
+            }
+            std::abort();
+        });
+    }
+};
+
+UnhandledExceptionReporter g_unhandledExceptionReporter;
 
 // Each imported symbol gets a distinct tag and therefore a distinct host slot.
 // The typed invoke function converts both integer/pointer and floating-point
@@ -102,6 +135,12 @@ struct ShaderObserverHost {
     inline static void (*hostLinkProgram)(GLuint) = nullptr;
     inline static void (*hostGetProgramiv)(GLuint, GLenum, GLint *) = nullptr;
     inline static void (*hostGetProgramInfoLog)(GLuint, GLsizei, GLsizei *, GLchar *) = nullptr;
+    inline static void (*hostUseProgram)(GLuint) = nullptr;
+    inline static void (*hostGenVertexArrays)(GLsizei, GLuint *) = nullptr;
+    inline static void (*hostBindVertexArray)(GLuint) = nullptr;
+    inline static GLenum (*hostGetError)() = nullptr;
+    inline static void (*hostDrawArrays)(GLenum, GLint, GLsizei) = nullptr;
+    inline static void (*hostDrawElements)(GLenum, GLsizei, GLenum, const void *) = nullptr;
 
     // The auxiliary getters are resolved on demand: the guest may compile a
     // shader before it ever asks for glGetShaderiv, and the observer needs the
@@ -117,8 +156,141 @@ struct ShaderObserverHost {
                 fake_egl::eglGetProcAddress("glGetProgramiv"));
         hostGetProgramInfoLog = reinterpret_cast<void (*)(GLuint, GLsizei, GLsizei *, GLchar *)>(
                 fake_egl::eglGetProcAddress("glGetProgramInfoLog"));
+        hostUseProgram = reinterpret_cast<void (*)(GLuint)>(
+                fake_egl::eglGetProcAddress("glUseProgram"));
+        hostGenVertexArrays = reinterpret_cast<void (*)(GLsizei, GLuint *)>(
+                fake_egl::eglGetProcAddress("glGenVertexArrays"));
+        hostBindVertexArray = reinterpret_cast<void (*)(GLuint)>(
+                fake_egl::eglGetProcAddress("glBindVertexArray"));
+        hostGetError = reinterpret_cast<GLenum (*)()>(
+                fake_egl::eglGetProcAddress("glGetError"));
     }
 };
+
+// ---------------------------------------------------------------------------
+// Desktop-GL compatibility layer.
+//
+// The guest is an OpenGL ES 3.x application (RenderDragon). The host context
+// on Windows is a desktop GL core-profile context, because this build ships
+// no EGL/GLES implementation. The two differ in one way that breaks every
+// draw call without producing any visible error:
+//
+//   * GLES has a default vertex array object (0) that is always bound, so
+//     glVertexAttribPointer and every draw call just work.
+//   * A desktop GL *core profile* context has no default VAO. With VAO 0
+//     unbound, glVertexAttribPointer, glDrawElements and friends raise
+//     GL_INVALID_OPERATION and draw nothing.
+//
+// GLCorePatch emulated this for the pre-RenderDragon Minecraft, but it
+// refuses to install itself on RenderDragon (install() throws when the guest
+// exports bgfx_init), so on this game no emulation was active at all and the
+// window stayed blank.
+//
+// The emulation below lives in the file that already owns the guest's GL entry
+// points, so it applies to every guest that reaches the host through the
+// SysV forwarders. It is only active when the host really is a desktop GL
+// context; with a real ES context the guest's own semantics are correct and
+// nothing has to be emulated.
+// ---------------------------------------------------------------------------
+struct GLCompat {
+    static bool probed;
+    static bool desktopGL;
+    static bool vaoReady;
+    static GLuint compatVao;
+    static bool vaoWarned;
+
+    // Draw-call accounting. This is the only hard evidence that the guest is
+    // actually rendering rather than just talking to the driver.
+    static unsigned long long draws;
+    static unsigned long long drawErrors;
+    static unsigned long long firstError;
+
+    static void init() {
+        if(probed)
+            return;
+        probed = true;
+        auto getString = reinterpret_cast<const GLubyte *(*) (GLenum)>(
+                fake_egl::eglGetProcAddress("glGetString"));
+        if(getString != nullptr) {
+            const char *version = reinterpret_cast<const char *>(getString(0x1F02 /* GL_VERSION */));
+            // "OpenGL ES ..." is a real ES context; anything else is desktop GL.
+            desktopGL = version != nullptr && std::strncmp(version, "OpenGL ES", 9) != 0;
+            Log::info("FakeEGL", "host GL context: %s", version != nullptr ? version : "<unknown>");
+        } else {
+            desktopGL = true;
+        }
+    }
+
+    // Makes sure the compatibility vertex array object exists. It is only
+    // *bound* when the guest asks for the default object (0), because the
+    // guest's own objects must stay bound.
+    static void ensureVao() {
+        init();
+        if(!desktopGL || vaoReady)
+            return;
+        ShaderObserverHost::ensure();
+        if(ShaderObserverHost::hostGenVertexArrays == nullptr ||
+           ShaderObserverHost::hostBindVertexArray == nullptr)
+            return;
+        GLuint vao = 0;
+        ShaderObserverHost::hostGenVertexArrays(1, &vao);
+        compatVao = vao;
+        vaoReady = true;
+        Log::info("FakeEGL", "desktop GL core profile: created compatibility VAO %u", vao);
+    }
+
+    // The vertex array object the guest last asked for. 0 means "the default
+    // object", which does not exist in a desktop GL core profile.
+    static GLuint currentVao;
+
+    // Called before every draw call: in a core profile a draw without a bound
+    // vertex array object is rejected, and the guest only leaves the default
+    // object bound when it never uses VAOs at all.
+    static void beforeDraw() {
+        init();
+        if(!desktopGL)
+            return;
+        ensureVao();
+        if(currentVao == 0 && vaoReady &&
+           ShaderObserverHost::hostBindVertexArray != nullptr) {
+            ShaderObserverHost::hostBindVertexArray(compatVao);
+        }
+    }
+
+    static void noteDraw() {
+        draws++;
+        if(draws == 1) {
+            Log::info("FakeEGL", "guest draw call #1 seen");
+        } else if(draws % 2000 == 0) {
+            Log::info("FakeEGL", "guest draw calls: %llu (errors: %llu)", draws, drawErrors);
+        }
+        if(drawErrors != 0 || draws > 512)
+            return;
+        ShaderObserverHost::ensure();
+        if(ShaderObserverHost::hostGetError == nullptr)
+            return;
+        GLenum err = ShaderObserverHost::hostGetError();
+        if(err == 0)
+            return;
+        if(firstError == 0)
+            firstError = err;
+        drawErrors++;
+        if(drawErrors == 1) {
+            Log::warn("FakeEGL", "guest draw call raised GL error 0x%x (vao bound: %s)",
+                      err, vaoReady ? "yes" : "no");
+        }
+    }
+};
+
+bool GLCompat::probed = false;
+bool GLCompat::desktopGL = false;
+bool GLCompat::vaoReady = false;
+GLuint GLCompat::compatVao = 0;
+bool GLCompat::vaoWarned = false;
+GLuint GLCompat::currentVao = 0;
+unsigned long long GLCompat::draws = 0;
+unsigned long long GLCompat::drawErrors = 0;
+unsigned long long GLCompat::firstError = 0;
 
 struct ShaderObserver {
     static unsigned int shaders;
@@ -176,8 +348,50 @@ void MCPE_CLIENT_GUEST_ABI observerShaderSource(GLuint shader, GLsizei count, co
         Log::info("FakeEGL", "guest shader #%u source: %s", ShaderObserver::shaders,
                   ShaderObserver::head(first).c_str());
     }
-    if(ShaderObserverHost::hostShaderSource != nullptr)
+    if(ShaderObserverHost::hostShaderSource == nullptr)
+        return;
+
+    // Desktop GLSL has no "#version 300 es" dialect, and the ES dialect is
+    // not what the host's compiler is going to accept. The guest's own shader
+    // preamble ("#define texture2DLod textureLod") shows that the sources are
+    // written to be usable as desktop GLSL as well, so the version line is
+    // rewritten instead of the source being rejected.
+    //
+    // The rewrite is done on a copy: the guest's string array is const, and
+    // when the caller supplied per-string lengths the lengths would have to
+    // be patched as well. If nothing has to be rewritten the original
+    // pointers and lengths are passed through untouched.
+    GLCompat::init();
+    if(!GLCompat::desktopGL || count <= 0 || string == nullptr) {
         ShaderObserverHost::hostShaderSource(shader, count, string, length);
+        return;
+    }
+
+    static const char kEsVersion[] = "#version 300 es";
+    static const char kGlVersion[] = "#version 410";
+    std::vector<std::string> owned;
+    std::vector<const GLchar *> pointers;
+    bool rewritten = false;
+    owned.reserve((size_t) count);
+    pointers.reserve((size_t) count);
+    for(GLsizei i = 0; i < count; i++) {
+        const char *src = string[i];
+        std::string copy = src != nullptr ? std::string(src) : std::string();
+        if(copy.compare(0, sizeof(kEsVersion) - 1, kEsVersion) == 0) {
+            copy.replace(0, sizeof(kEsVersion) - 1, kGlVersion);
+            rewritten = true;
+        }
+        owned.push_back(std::move(copy));
+        pointers.push_back(owned.back().c_str());
+    }
+
+    if(rewritten) {
+        // The copies are null terminated, so the driver may derive the
+        // lengths itself.
+        ShaderObserverHost::hostShaderSource(shader, count, pointers.data(), nullptr);
+    } else {
+        ShaderObserverHost::hostShaderSource(shader, count, string, length);
+    }
 }
 
 void MCPE_CLIENT_GUEST_ABI observerCompileShader(GLuint shader) {
@@ -213,6 +427,59 @@ void MCPE_CLIENT_GUEST_ABI observerLinkProgram(GLuint program) {
     }
 }
 
+// The guest manages its own vertex array objects (GLES 3.x has them, and
+// RenderDragon uses them). The only incompatibility is the *default* object:
+// in GLES, VAO 0 is always bound and always valid, while in a desktop GL core
+// profile VAO 0 does not exist and every draw call with it is rejected with
+// GL_INVALID_OPERATION.
+//
+// So the mapping is: VAO 0 becomes the compatibility object, every other
+// object is the guest's own and is passed through unchanged.
+void MCPE_CLIENT_GUEST_ABI observerBindVertexArray(GLuint array) {
+    ShaderObserverHost::ensure();
+    if(ShaderObserverHost::hostBindVertexArray == nullptr)
+        return;
+    GLCompat::init();
+    if(!GLCompat::desktopGL) {
+        ShaderObserverHost::hostBindVertexArray(array);
+        return;
+    }
+    if(array != 0) {
+        // The guest's own object: it is a real object in the host context as
+        // well, because glGenVertexArrays went straight to the host.
+        GLCompat::currentVao = array;
+        ShaderObserverHost::hostBindVertexArray(array);
+        return;
+    }
+    GLCompat::currentVao = 0;
+    GLCompat::ensureVao();
+    ShaderObserverHost::hostBindVertexArray(GLCompat::compatVao);
+}
+
+void MCPE_CLIENT_GUEST_ABI observerUseProgram(GLuint program) {
+    ShaderObserverHost::ensure();
+    if(ShaderObserverHost::hostUseProgram == nullptr)
+        return;
+    ShaderObserverHost::hostUseProgram(program);
+    GLCompat::ensureVao();
+}
+
+void MCPE_CLIENT_GUEST_ABI observerDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    ShaderObserverHost::ensure();
+    GLCompat::beforeDraw();
+    if(ShaderObserverHost::hostDrawArrays != nullptr)
+        ShaderObserverHost::hostDrawArrays(mode, first, count);
+    GLCompat::noteDraw();
+}
+
+void MCPE_CLIENT_GUEST_ABI observerDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+    ShaderObserverHost::ensure();
+    GLCompat::beforeDraw();
+    if(ShaderObserverHost::hostDrawElements != nullptr)
+        ShaderObserverHost::hostDrawElements(mode, count, type, indices);
+    GLCompat::noteDraw();
+}
+
 // Guest-ABI trampolines for the observed entry points.
 template <typename Tag, typename Fn>
 struct GuestGLObserverForwarder;
@@ -236,6 +503,10 @@ struct GuestGLObserverForwarder<Tag, R (*)(Args...)> {
 struct observerShaderSourceTag;
 struct observerCompileShaderTag;
 struct observerLinkProgramTag;
+struct observerUseProgramTag;
+struct observerBindVertexArrayTag;
+struct observerDrawArraysTag;
+struct observerDrawElementsTag;
 
 void *bindObserverSymbol(const char *symbolName, void *host) {
     if(host == nullptr)
@@ -257,6 +528,30 @@ void *bindObserverSymbol(const char *symbolName, void *host) {
         ShaderObserverHost::hostLinkProgram = reinterpret_cast<Fn>(host);
         return GuestGLObserverForwarder<observerLinkProgramTag, Fn>::bind(
                 reinterpret_cast<Fn>(host), &observerLinkProgram);
+    }
+    if(std::strcmp(symbolName, "glUseProgram") == 0) {
+        using Fn = void (*)(GLuint);
+        ShaderObserverHost::hostUseProgram = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerUseProgramTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerUseProgram);
+    }
+    if(std::strcmp(symbolName, "glBindVertexArray") == 0) {
+        using Fn = void (*)(GLuint);
+        ShaderObserverHost::hostBindVertexArray = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerBindVertexArrayTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerBindVertexArray);
+    }
+    if(std::strcmp(symbolName, "glDrawArrays") == 0) {
+        using Fn = void (*)(GLenum, GLint, GLsizei);
+        ShaderObserverHost::hostDrawArrays = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawArraysTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawArrays);
+    }
+    if(std::strcmp(symbolName, "glDrawElements") == 0) {
+        using Fn = void (*)(GLenum, GLsizei, GLenum, const void *);
+        ShaderObserverHost::hostDrawElements = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawElementsTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawElements);
     }
     return nullptr;
 }

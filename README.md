@@ -18,11 +18,15 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ 472/472 ターゲット成功（MSYS2 CLANG64 / Ninja / Release） |
+| Stage 5 client のビルド | ✅ **473/473 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 04:31 JST に実測 |
+| 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用 |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
 | activity 起動（`APP_CMD_RESUME` = cmd 11） | ✅ **解決** — 2026-12-01 01:24 JST 以降、3 回の独立実測で timeout 不在 |
-| guest 描画 (1 frame) | ❌ **現 blocker** — host window は生成される（GLFW 736x519 / title `M`）が `glSwap` が無く 1 frame も描画されない |
+| guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
+| host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
+| guest 描画 (1 frame) | ❌ **未到達** — window は生成される（GLFW 736x519 / title `M`）が、guest が初回 draw call の**前**に AV で落ちる（guest TLS **fs base** repair storm / issue **#14**） |
+| Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
 | guest 入力 | ❌ 未到達（描画 blockage の下流） |
 
 ### cmd 11 の解決について
@@ -41,50 +45,106 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 
 ### 次の blocker
 
-描画の前に **guest GL/GLES3 の SysV forwarder が不足**しています。実行ログには
-`[FakeEGL] No SysV forwarder for guest GL symbol ...` が連なり、
-desktop-GL 3.x / ES 3.x 系（`glBindVertexArray` / `glGenVertexArrays` /
-`glDispatchCompute` / `glBlendEquationi` など）が橋渡しされていません。
-欠落シンボルは重複を除いて **75 個**（実行ログから実測）。
+**guest TLS（fs base）が thread switch で失われ、repair storm になって AV する**
+（issue **#14**）のが現 blocker です。実測:
 
-NIMBUS の受入判定でも **A1「guest が 1 frame 描画した」= FAIL**
-（`maxDiff=0%` / `glSwapLog=False`）です。プロセスは `exit 134` で終了します。
+```
+[crash] EXCEPTION_ACCESS_VIOLATION code=0xc0000005
+[crash] fault address 0x28, read
+[crash] fs_base=0x0 tcb=0000016CBC1E0000 repairs=0
+```
 
-**abort の直接原因（PHOENIX の逆アセンブルで特定）**:
-backtrace `#1` = `libc++_shared.so + 0x98d06` = **libc++abi の terminate handler**
-（`android_set_abort_message` → `openlog("libc++abi")` → `syslog` → `abort`）。
-つまり guest は **未捕捉 C++ 例外 → `std::terminate` → `abort()`** で落ちています。
+- guest のコードは `mov rax, qword ptr fs:[0x28]`（bionic の self pointer 読み）を
+  実行するたびに **fault address 0x28** で落ちます
+  = **そのスレッドの FS base が 0**（未設定）です。
+- repair handler（VEH）は動いていますが、**thread switch のたびに fs base が消える**
+  ため 1 run で数百回 repair が続きます（ARGUS の測定: `repair_count` 116〜675、
+  `reverify_count` は常に 0 =「書くとその場では効くが、すぐ消える」）。
+- 一部のスレッドは `tcb=0` で **repair 不能**。
+- 仮説: Windows は thread switch 時に kernel が保持する **TEB pointer** から
+  fs base を復元するため、`wrfsbase` による書き戻しは switch-out 直後に失われる。
+  持続解は **guest TCB を thread の TEB pointer として登録**すること
+  （`SetThreadDescriptorTable` / `NtSetInformationThread(ThreadTeb)`）。
+  `fs:[0x28]`（self pointer）と `fs:[0x30]`（TEB）は Windows 側も使うため、
+  guest TCB 側に Windows TEB 相当のフィールドを同居させる必要があります。
 
-**ABI 境界が罠**:
+**受入判定**: NIMBUS の harness で **A1「guest が 1 frame 描画した」= FAIL**
+（`flat=True` / `minModal=97.1%`）。旧 harness はデスクトップ全体を撮っていたため
+空 window でも PASS していた偽陽性を潰済み、現在の実測は正しい判定です。
+
+### 解決済み: `Xal::Exception`（issue #15）
+
+guest は Android ビルドで Microsoft Xbox Live SDK を初期化しますが、この port には
+Java 側の OneDS SDK も Microsoft アカウントも無いため、**`Xal::Exception` が未捕捉**で
+`std::terminate` → `abort()` していました（`exit 134`）。
+
+```cpp
+// emulator-dev/mcpelauncher-core/src/patch_utils.cpp
+void PatchUtils::patchReturnZero(void* funcEntry) { /* xor eax,eax ; ret */ }
+```
+
+```cpp
+// emulator-dev/mcpelauncher-client/src/core_patches.cpp
+void* xalInitialize = linker::dlsym(handle, "XalInitialize");
+if (xalInitialize != nullptr) {
+    PatchUtils::patchReturnZero(xalInitialize);
+}
+```
+
+- guest の `XalInitialize` の**入口 3 byte を `xor eax,eax ; ret` に in-place で上書き**し、
+  「user は居ないが XAL は初期化済み」という状態を再現します。
+  他の `Xal*` API は global state が null の場合を gracefully 扱いに設計されているため
+  （`XalGetDeviceUserIsPresent` はログを出して 0 を返す）問題ありません。
+- 実測（NIMBUS acc12）: **guest abort 0 件 / `libc++abi` 行 0 件**。guest は XAL 初期化を
+  通り抜け、`HttpCallStaticGlue` / `XboxLiveAppConfig` / `XSAPI.Android` の登録まで成功し、
+  最後のログは `[CoHTML] License verification: Unexpected decoded key length!` になります。
+- **注意（他 patch にも共通）**: guest ライブラリは host EXE から 2 GB 以上離隔して
+  マップされるため、**`rel32` jump で host 関数を呼ぶことはできません**
+  （`PatchUtils::patchCallInstruction` は `out of range` で例外を投げます）。
+  guest を差し替える patch は、**guest 自身のアドレス空間内で完結する in-place 方式**
+  を使う必要があります。
+
+**ABI 境界（参考・forwarder は実装済み）**:
 
 - Android x86_64 guest は SysV ABI（整数は RDI/RSI/RDX/RCX/R8/R9）
 - host は Win64（RCX/RDX/R8/R9）
 
 整数引数が 5 個以上の関数ではスタック配置まで異なるため、host の生ポインタを
 そのまま渡すことはできません。型付き forwarder
-（`MCPE_CLIENT_GUEST_ABI` = `__attribute__((sysv_abi))`）が要ります。
-
-**もう一つの制約**: host context は desktop GL **3.2 core** 固定
-（`emulator-dev/game-window/src/window_glfw.cpp`）です。75 個のうち
-`glTexStorage2D`（GL 4.2）/ `glDispatchCompute`（GL 4.3）/ sampler objects（GL 3.3）等は
-GL 3.2 には無いため、driver 拡張または context version の رفعが別途必要です。
+（`MCPE_CLIENT_GUEST_ABI` = `__attribute__((sysv_abi))`）で解決しています。
 
 進捗の一次情報は [`SHARED/CURRENT-RUN.md`](SHARED/CURRENT-RUN.md)、
 各 blocker の担当と証拠パスは [`AGENT-COMMS/BOARD.md`](AGENT-COMMS/BOARD.md) に集約されています。
 
 ### GitHub リポジトリ
 
-- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（private）
-- 調整記録は issue 台帳に集約: `#4`（GL forwarder / 現 blocker）、
-  `#2`（guest abort の切り分け）、`#3`（cmd 11 / 解決済み）
+- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（認証なしで clone 可能な public repo）
+- 調整記録は issue 台帳に集約:
+  `#14`（P0 / 現 blocker: guest TLS FS base の repair storm）、
+  `#15`（P0 / `Xal::Exception` → **解決済み**: NIMBUS acc12 で guest abort 0 件）、
+  `#16`（P0: desktop GL core profile に既定 VAO が無く draw が全滅）、
+  `#11`（P2: guest errno cell）、
+  `#9`（P1: host→guest ABI boundary）、
+  `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、`#2`（guest abort / 解決済み）。
+  `#13`（workspace 削除）は **人手確認待ちで ON HOLD**。
 
-**clean clone 検証済み**: 空ディレクトリへ `git clone` した状態で、
-追跡ファイル **9,650 件**・**gitlink 0 件**・port の差分ファイル
-（`libc-shim/win32/guest_tcb.cpp` / `guest_errno_cell.h` /
-`mcpelauncher-linker/public_include/mcpelauncher/guest_sse_guard.h` /
-`libc-shim/include/poll.h` の PeekNamedPipe fallback）がすべて揃っていることを確認済み。
+**clean clone 検証済み（2026-12-01 04:31 JST / base commit `4c53f04`）**:
+空ディレクトリへ `git clone` した状態から、README の手順どおりの
+**fetch → configure → build → smoke test** が通り、`STAGE5_SONAR_OK` まで到達しました。
+
+| 項目 | 実測 |
+|---|---|
+| clone | ✅ 成功（`git clone --depth 1`、認証不要） |
+| 追跡ファイル | **9,113 件**（`emulator-dev/` 配下 8,606） |
+| gitlink（submodule） | **0 件** |
+| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件すべて OK |
+| patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
+| ビルド | ✅ **473/473** ターゲット成功（configure 47.5 s） |
+| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40 |
+
 除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
-build ツリー / `*-workspace/`）は clone に含まれません。
+`emulator-dev/baron/` / `emulator-dev/fake-jni/` / build ツリー / `*-workspace/`）は
+clone に含まれません。
 
 ---
 
@@ -112,6 +172,39 @@ powershell -File emulator-dev/tools/beta-setup-androidroot.ps1
 
 `emulator-dev/external/` はビルド時に fetch される外部依存で、`.gitignore` により
 追跡対象外です。上の 1 を実行すれば再現できます。
+
+### 外部依存の固定と移植 patch
+
+`beta-fetch-externals.ps1` は **13 個の依存すべてを upstream の正確な commit に固定**して
+取得します。
+
+- 9 件は standalone リポジトリ（glfw / sdl3 / android-support-headers /
+  properties-parser / axml-parser / imgui / msa-daemon-client / cll-telemetry /
+  mcpelauncher-errorwindow）。
+- 4 件（argparser / filepicker / simpleipc / daemon-server-utils）は
+  upstream の submodule が廃止されたため、
+  [`minecraft-linux/mcpelauncher-archive`](https://github.com/minecraft-linux/mcpelauncher-archive)
+  の凍結スナップショット（`d5f6468`）から取得します。
+
+移植差分（Windows 対応のための変更）は `external/` が `.gitignore` 対象なので
+リポジトリに残せません。そのため **unified diff として追跡**し、
+取得直後に自動適用します → [`emulator-dev/external-patches/`](emulator-dev/external-patches/)。
+
+| patch | 主な変更 |
+|---|---|
+| `android-support-headers.patch` | `include/android/guest_abi.h` を追加し callback typedef に SysV ABI を付与 |
+| `argparser.patch` | `cmake_minimum_required` を `2.6...4.0.0` 化、`std::bind` → lambda |
+| `axml-parser.patch` | `axml_parser_demo` を `if(NOT WIN32)` で除外（`sys/mman.h` 依存） |
+| `filepicker.patch` | zenity backend を WIN32 で無効化、`setFileName()` 追加 |
+| `simpleipc.patch` / `daemon-server-utils.patch` | CMake 最小バージョンと include 修正 |
+
+- 適用は冪等です（`git apply --reverse --check` で二重適用を検出）。
+- patch ファイルは行末変換から保護されています
+  （`emulator-dev/external-patches/.gitattributes` の `*.patch -text`）。
+  Windows の Git は `core.autocrlf=true` が既定で、変換されると
+  `git apply` が「does not apply to this upstream」で失敗します。
+- 取得や patch 適用に失敗した依存があれば **終了コード 1** で止まります
+  （黙って失敗を握り潰しません）。
 
 ---
 
@@ -162,8 +255,13 @@ emulator-dev/
   jnivm/                最小限の JNI 実装
   logger/ file-util/ game-window/ minecraft-symbols/ ...
   android_bionic/       Android Bionic libc の移植元（vendored）
-  baron/ fake-jni/      補助ツール・テスト基盤（ビルド対象外のサブツリー）
   external/             fetch される外部依存（未追跡）
+  external-patches/     外部依存への移植差分（tracked unified diff。fetch 時に自動適用）
+  baron/ fake-jni/      upstream の standalone 補助ツリー（**未追跡**。ビルド対象外。
+                        同じ target 名を持つ jnivm/ 側の実装を使う。
+                        upstream から取得し直せる:
+                        https://github.com/minecraft-linux/baron
+                        https://github.com/minecraft-linux/fake-jni）
   android-root/         APK 展開物（未追跡）
 AGENT-COMMS/            AI チームの調整状態（BOARD.md / agents / messages / tasks / tools）
 SHARED/                 共有ランタイム情報（CURRENT-RUN.md / messages / teams）

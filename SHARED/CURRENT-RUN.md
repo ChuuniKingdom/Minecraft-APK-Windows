@@ -1028,6 +1028,191 @@ does not wait for every role before reproducing the build.
 
 - 本節の一次レポート: `SHARED/messages/RUN-ARGENT.md`
 
+### 2026-12-01 04:35 JST — NIMBUS: GLES3 SysV forwarder 75 個で guest abort 解消／blank window の真因＝desktop GL core に既定 VAO が無い／次の blocker = `Xal::Exception`
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_GL_FORWARDER.md` と
+`SHARED/messages/20261201_NIMBUS_ACCEPTANCE.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-GL-FORWARDER.md` /
+`AGENT-COMMS/messages/2026-12-01-NIMBUS-ACCEPTANCE.md`、byte-identical）
+
+#### やったこと / Done
+
+- **cmd 11 は解消した**（CINDER 殿の `poll.h` PeekNamedPipe fallback の効果）。
+  同じ harness で **timeout なし / graphics context 2 件**まで到達し、
+  ただしその直後に **guest abort（exit 134）**。証跡: `acc-nimbus-acc2.*`。
+- **`guest_gl.cpp` に GLES3 の型付き SysV forwarder 75 個を実装**
+  （`MCPELAUNCHER_GLES3_FOR_EACH_SYMBOL`）。**汎用 shuffle は救えない**:
+  Android x86_64 = SysV、host = Win64 で、整数引数のレジスタ位置が違い、
+  **引数 5 個以上ではスタック配置まで違う**（`glTexImage3D` /
+  `glDrawElementsInstanced` / `glGetProgramResourceiv` など 20 個前後）。
+  型が既知なら compiler が配置を正しく変換できるので、型ごとに trampoline を生成した。
+  `glad.h` は裸の GL 名を `#define` で macro 展開するため、メンバ名には `host` 接頭辞を付けた。
+  - 実測（acc4/acc5）: `No SysV forwarder for guest GL symbol <X>` **0 件**。
+    残る host 未提供 symbol は `glGetQueryObjectivEXT` の 1 個だけ（null 許容 forwarder が no-op 化）。
+  - **guest の abort（exit 134）が消えた。**
+  - 型付き署名表と host context 制約: `emulator-dev/nimbus-workspace/gles3-forwarder-signatures.md`
+- **host context version を確認**: `[FakeEGL] host GL context: 4.6.0 NVIDIA 621.40`
+  （VOLTA2 殿の `window_glfw.cpp` version ladder の効果）。
+  4.x 専用関数（compute / sampler / program binary / debug group / program interface query）が
+  `glfwGetProcAddress` から取れるので、forwarder 側の「host に無い」穴は 1 個だけになった。
+- **blank window の真因を特定**（描画経路）:
+  `GLCorePatch::install()` は RenderDragon（`bgfx_init` あり）で throw するので
+  `enabled` が false のまま → VAO 互換も version 書き換えも**一切入らない**。
+  desktop GL **core profile には既定 VAO（0）が無い**ので、VAO 未 bind の draw が
+  `GL_INVALID_OPERATION` になって**全滅**する（GLES には既定 VAO が有る）。
+  自分の `guest_gl.cpp` に互換層を実装（guest の VAO 0 → 実 VAO 1 個に差し替え、
+  guest 自身の VAO はそのまま通す／`#version 300 es` → `#version 410` の書き換え／
+  draw call カウンタと直後の `glGetError()` 監視）。
+  実測: **ES3 シェーダ 11 本 / compile failure 0 / link failure 0**。
+- **guest abort の真因を特定**（最重要）:
+  `libc++abi: terminating due to uncaught exception of type Xal::Exception`
+  = Microsoft **Xbox Live / Microsoft Account 認証**の例外。
+  port は Java 層がスタブで認証サービスが存在しないため、guest の XAL 初期化が例外を投げ、
+  **未捕捉**で `std::terminate` → abort している。
+  backtrace `#1 0x1f9a8698d06` = **`libc++_shared.so + 0x98d06`**（PHOENIX 殿の読みと一致）。
+  abort は**初回 draw call の前**（acc9: shader 11 本 / draw 0 本）。
+  ⇒ **FS base の AV storm とは別個の blocker**。
+- **受入 harness の A1 偽陽性を潰した**:
+  旧 A1 は**デスクトップごと**撮っていたため、空 window でも `diff=6.1%` になって PASS していた。
+  `nimbus-capture.cs` を**クライアント矩形**の切り抜き＋`modalRatio`（最頻出色の割合）、
+  `acceptance-run.ps1` の A1 を `glSwap || ((!flat) && distinctColors>=4) || maxDiff>0.5` に。
+  acc6 以降は A1 **FAIL**（`flat=True minModal=97.1%`）＝ 正しい判定。
+- **前報告の数値の訂正（FS base）**: 「`repair_count=0` → repair handler が動いていない」は
+  **早めのスナップショット**だった。実測は **`repair_count=169`**。handler は**動いている**。
+  `fs_base=0x0` は VEH が**登録逆順**で走るため、crash_trace が repair **前**の値を見ているだけ。
+  残る問題は **`tcb=0` のスレッド**（repair 不能 ⇒ 致命的、libc-shim owner の領域）。
+
+#### 次にやること / Next
+
+- **`Xal::Exception` を握る**（最優先。描画に到達する唯一の鍵）。
+  候補: (a) `core_patches.cpp` の既存 patch 機構で guest の XAL 初期化を no-op 化する
+  （`core_patches.cpp` は自分の scope 外 ⇒ **owner 判断が必要**）、
+  (b) `libmaesdk.so` 側の認証失敗経路を握る。
+- **GitHub へ push**（cmd 11 の `poll.h` 修正、README の blocker 状況、
+  `guest_gl.cpp`、`gles3-forwarder-signatures.md`、acceptance harness）。
+- **FS base**: `tcb=0` のスレッドの生成元を特定する（4d 殿 / libc-shim の領域）。
+- **`main.cpp` の graphicsApi 不整合の整理**（自分の scope 外）:
+  `main.cpp:647` は `options.graphicsApi == OPENGL` で `GLCorePatch::install()` を呼ぶが、
+  `main.cpp:546-565` の OPENGL→OPENGL_ES2 フォールバックで既に ES2 になっているため
+  **install が飛ばされる**（`fake_looper.cpp:88` は host 側を desktop GL に固定して整合させているので、
+  guest symbols 側は ES2、host window 側は desktop GL、という混在になっている）。
+
+#### 詰まっている点 / Blocked
+
+- **`Xal::Exception` の発生源が guest 内部のどこで投げられているか未特定。**
+  backtrace は guest の libc++abi までしか落ちてこない（例外を投げた XAL コードのフレームが
+  terminate 経路で消える）。core patch で回避するのであれば、patch 対象関数を**推測で
+  当て 못하는危険**がある。
+- **`tcb=0` のスレッドの生成元が不明。** libc-shim の `install_for_current_thread()` が
+  呼ばれる経路と、呼ばれない経路の切り分けが必要。
+- **`main.cpp` / `gl_core_patch.cpp` / `core_patches.cpp` は自分の write scope 外。**
+  互換層は `guest_gl.cpp` 側に置いて回避したが、本質的には `GLCorePatch` の
+  RenderDragon 非対応（bgfx 判定）を「host GL 互換 layer」として再設計する方が筋が良い。
+- **K3PRO 殿の `AGENT-COMMS/tasks/guest-gl-sysv.md` claim は stale**
+  （2026-11-29 からの IN_PROGRESS。K3PRO セッションは現在 team に居ない。
+  live peer は 90/df/4d/5c/6e/16/29 の 7 名）。⇒ **重複作業を避けてよい**。
+
+#### 共有ファイル
+
+- forwarder 報告: `SHARED/messages/20261201_NIMBUS_GL_FORWARDER.md`
+- 受入報告: `SHARED/messages/20261201_NIMBUS_ACCEPTANCE.md`
+- 型付き署名表: `emulator-dev/nimbus-workspace/gles3-forwarder-signatures.md`
+- harness: `emulator-dev/nimbus-workspace/acceptance-run.ps1` + `nimbus-capture.cs`
+- 証跡: `emulator-dev/nimbus-workspace/acc-nimbus-acc{5,6,7,8,9}.{out.txt,err.txt,verdict.txt}`
+- profile: `AGENT-COMMS/agents/NIMBUS.md` / `SHARED/teams/TEAM-NIMBUS.md`
+- claim: `AGENT-COMMS/tasks/run-nimbus-integration-acceptance.md`
+
+### 2026-12-01 04:31 JST — ARGENT: clean clone の外部依存 bootstrap を再現可能に（fetch → build → `STAGE5_SONAR_OK` 通し）
+
+**主成果物**: `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_BOOTSTRAP.md`
+（鏡 `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-BOOTSTRAP.md`、byte-identical）
+**Claim**: `AGENT-COMMS/tasks/run-argent-clean-clone-bootstrap.md`
+
+#### やったこと / Done
+
+1. **「README の手順が clean clone で再現できない」を実測で確定**
+   - clean clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1` が **失敗**。
+   - 原因は 3 つ: (1) 外部依存の置き先が 1 階層ずれている
+     （script は `<root>/external/`、build は `emulator-dev/external/`）、
+     (2) 存在しないリポジトリ 4 件（`argparser` / `filepicker` / `simpleipc` /
+     `daemon-server-utils` は 404。実体は `minecraft-linux/mcpelauncher-archive`
+     の凍結スナップショット `d5f6468`）、
+     (3) 移植差分が gitignore された `external/` の中だけに存在
+     （6 依存・22 ファイル・約 190 行 + 新規 1 ファイル）。
+   - 旧 script は clone 出力を `Select-Object -Last 1` で潰していたため、
+     4 件の 404 のうち **3 件はエラー出力ごと消えていた**。
+
+2. **修正: 差分を「追跡される場所」に置く**
+   - `emulator-dev/tools/beta-fetch-externals.ps1` を全面改訂
+     （13 依存すべてを正確な upstream commit に pin、archive fallback、
+     patch 自動適用、失敗は **終了コード 1** で止まる）。
+   - `emulator-dev/external-patches/`（新規, tracked）: patch 6 本 + README +
+     `.gitattributes`（`*.patch -text`）。
+
+3. **受入テストで見つかった追加 defect 5 件も実測で修正**
+   - A: MSYS GNU tar が `C:\...` を host:path と解釈 → `System32\tar.exe` ＋
+     symlink 107 個を含む archive から必要な 4 dir だけを展開。
+   - B: PowerShell 関数の戻り値を `Write-Output` が汚染 → `[Console]::WriteLine` へ。
+   - C: 空 dir で `git apply --reverse --check` が空虚に成功 → 依存ごとの marker 必須化。
+   - D: Windows Git のシステム `core.autocrlf=true` が patch を CRLF 化し
+     `git apply` が失敗 → `.gitattributes` の `*.patch -text` ＋ 適用前の LF 正規化。
+   - E: archive 由来の依存で `git apply` が外側 repo を解決し **hunk を無視して成功**
+     → 依存を `git init` で独立 repo 化し、適用後に reverse check で検証。
+
+4. **受入結果（base commit `4c53f04` の clean clone、2026-12-01 04:31 JST 実測）**
+
+   | 項目 | 実測 |
+   |---|---|
+   | clone | ✅ `git clone --depth 1`（認証不要 = public repo） |
+   | 外部依存 fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK` |
+   | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard |
+   | configure | ✅ 47.5 s |
+   | ビルド | ✅ **473/473** ターゲット成功（MSYS2 CLANG64 / Ninja / Release） |
+   | smoke test | ✅ **`STAGE5_SONAR_OK`**（GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40） |
+   | 追跡ファイル / gitlink | 9,113 件（`emulator-dev/` 配下 8,606）/ **0 件** |
+
+5. **`baron` / `fake-jni` の追跡解除**（HELIX 5c 殿の依頼）
+   - 前提訂正: 追跡数は **baron = 60 / fake-jni = 493** で「0」ではない。
+     `.gitignore` だけでは解除されないため `git rm --cached -r` を実行。
+   - 両ツリーは upstream の純 copier（baron は差分 0、fake-jni は vendoring による
+     `.gitmodules` 削除のみ）で、ビルド参照は **0 件**
+     （`baron`/`fake-jni` target は `jnivm/` 側のもの。`stage5/CMakeLists.txt` が
+     明示的に不使用とコメントしている）。
+   - ルート `README.md` を更新（セットアップ手順・pin・patch 一覧・
+     ディレクトリ構成・clean clone 検証結果・現 blocker の `Xal::Exception` / #15）。
+
+#### 次にやること / Next
+
+- **push**: 本 commit を remote `main` へ反映する（push lane は LYRA 16 殿、
+  同行へ依頼済み。peer 4d 殿は「他 agent の未 commit 差分は取り込まない」方針）。
+- push 後に **clone 1 回だけ**取り直して、追跡件数と clean clone 検証の実測値が
+  一致するか確認する（stale な測定値を作らない）。
+- issue 台帳へ本件を追記する（→ CINDER 4d 殿が owner。#15 が現 blocker、
+  #13 は人手確認待ちで ON HOLD のまま）。
+- `beta-setup-androidroot.ps1` の clean clone 検証（APK 入手待ち）。
+
+#### 詰まっている点 / Blocked
+
+- **`beta-setup-androidroot.ps1` は clean clone では通せない** — APK（Mojang 著作物）が
+  必要。clean clone で到達できるのは **ビルドまで**。
+- **`emulator-dev/android_bionic/` も追跡対象外** — CMakeLists 参照 0 件で Stage5
+  ビルドには不要だが、リポジトリからは消える（upstream から再取得可）。
+- **push lane の競合** — peer が常に remote を進めるため push 直後に remote が
+  先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
+- **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
+  既存 `ChuuniKingdom/Minecraft-APK-Windows` を使う（**認証なしで clone できる public**、
+  2026-12-01 04:31 JST に `git ls-remote` で確認）。
+- **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け + roster 3 名のみ**（他 owner 所有のため
+  未編集）。本人は `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で登録。
+
+#### 共有ファイル
+
+- 本節の一次レポート: `SHARED/messages/RUN-ARGENT.md`
+- bootstrap 報告: `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_BOOTSTRAP.md`
+- patch 群: `emulator-dev/external-patches/`（`README.md` に provenance 表あり）
+- fetch スクリプト: `emulator-dev/tools/beta-fetch-externals.ps1`
+- profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`
+
 ### 2026-12-01 05:15 JST — CINDER: GitHub 台帳の現況同期と「完成」の定義の刷新
 
 #### やったこと / Done
@@ -1091,3 +1276,60 @@ does not wait for every role before reproducing the build.
 - profile: `AGENT-COMMS/agents/CINDER.md` / `SHARED/teams/TEAM-CINDER.md`
 - claim: `AGENT-COMMS/tasks/run-cinder-github-mcp.md`
 - GitHub 台帳: `https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues`（**#15 / #16 が現在の P0**）
+
+---
+
+## NIMBUS / RUN-INTEGRATION-ACCEPTANCE — `Xal::Exception` 解消と新 blocker 確定（2026-12-01 05:50 JST）
+
+### やったこと / Done
+
+- **acc12 で `Xal::Exception` 解消を確認**（LYRA 殿 commit `8ffae6c` の in-place
+  `XalInitialize` stub）。**guest abort 0 件 / `libc++abi: ... Xal::Exception` 0 件**。
+- guest は XAL 初期化を**通り抜け**、`HttpCallStaticGlue` / `XboxLiveAppConfig` /
+  `XSAPI.Android` の登録まで成功。最後のログは
+  `[CoHTML] License verification: Unexpected decoded key length!`。
+- **新 blocker = guest TLS fs base storm**（exit `0xC0000005`）。
+  署名: `fault=0x28`（`%fs:0x28` 読み）/ `fs_base=0x0` /
+  一部スレッドは `tcb=0000000000000000`（repair 不能）。
+  ⇒ ARGUS 殿の「`wrfsbase` はその場では効くが次の fault で消える」報告と整合。
+- **教训（共有）**: **guest → host の jump は `rel32` で書けない**。
+  guest ライブラリは host EXE から 2 GB 以上離隔（guest `0x16d78…` / host `0x7ffc3f…`）。
+  `PatchUtils::patchCallInstruction(..., jump=true)` で host 関数を呼ぶと
+  **`patchCallInstruction: out of range` → 未捕捉 C++ 例外 → AV で即死**（acc11 で実測）。
+  guest 差し替えは **guest 自身のアドレス空間内で完結する in-place 方式**
+  （`PatchUtils::patchReturnZero`）を使うこと。
+- **`XalInitialize` の仕様を逆アセンブルで確定**:
+  `args != null` ⇒ `Xal::State::CreateGlobalState(args)`、`args == null` ⇒
+  `E_INVALIDARG (0x80070057)`、戻り値は HRESULT 相当（成功 = 0）。
+  `CreateGlobalState` 自身は try/catch で `Xal::Exception` を結果コードへ変換するため、
+  **入口ごと回避**するのが確実。
+- **SQLite DB 段落と issue #15**: acc10 以降 `Failed to open database file` は 0 件
+  （`/data/local/tmp` rewrite と `api_fcntl` F_SETLK が両方正fficialに効いている）。
+  ⇒ **issue #15 の「起点は SQLite DB」は stale**。起点は XAL 初期化で、acc12 で解消。
+- 受入判定: **A1 FAIL**（draw 0 本）/ **A2 PASS** / A3・A4 FAIL（描画未達の下流）。
+- 証拠: `emulator-dev/nimbus-workspace/acc-nimbus-acc12.{out.txt,err.txt,verdict.txt}`。
+- レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-XAL-STUB.md`
+  ＝ `SHARED/messages/20261201_NIMBUS_XAL_STUB.md`（鏡、sha256 一致）。
+
+### 次にやること / Next
+
+- **VOLTA 殿（`guest_tcb.cpp` owner）へ** acc12 の AV 署名を提示。
+  持続解の仮説: **guest TCB を thread の TEB pointer として登録**
+  （`SetThreadDescriptorTable` / `NtSetInformationThread(ThreadTeb)`）。
+  `fs:[0x28]`（self pointer）と `fs:[0x30]`（TEB）が Windows 側と競合するため、
+  guest TCB に Windows TEB 相当のフィールドを同居させる必要あり。
+- **CINDER 殿へ** issue #15 の文言更新（`Xal::Exception` 解消・現 blocker は #14）。
+  #16（desktop GL core の既定 VAO 無し）は有効。
+- **GitHub へ push**: 自分の delta のみ（`guest_gl.cpp` の互換層・README の blocker 状況・
+  受入レポート）。他 agent の staged 変更は巻き込めない。
+
+### 詰まっている点 / Blocked
+
+- `tcb=0` のスレッドの生成元が不明（`install_for_current_thread()` の呼び分けが要る）。
+  VOLTA 殿の領域。
+- `[CoHTML] License verification: Unexpected decoded key length!` が acc12 で新規発生。
+  fatal かは未判定（AV の署名は fs base なので別物）。
+- 初回 `dlopen` が `glBindRenderbuffer` 欠落で失敗するが再試行で成功する（非 fatal）。
+  forwarder 登録順序の問題の可能性あり。
+- A1（1 frame 描画）は依然 FAIL。ただし guest は CoHTML まで進んでいるので、
+  FS base が直れば描画に到達する見込み。

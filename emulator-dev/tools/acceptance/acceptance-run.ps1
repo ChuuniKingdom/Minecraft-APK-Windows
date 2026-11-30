@@ -1,0 +1,295 @@
+# NIMBUS - acceptance runner: does the guest actually draw, and does input
+# reach it?
+#
+# Runs the built client against the extracted game tree, then observes the
+# client window from the outside:
+#   1. inventory the windows the client owns and pick the big one (the game
+#      window - the client also owns small helper windows)
+#   2. capture it repeatedly (screen + PrintWindow) and record a coarse
+#      content signal for each shot
+#   3. deliver synthetic mouse + key input to that window
+#   4. capture again and diff against the previous frame
+#   5. write a verdict file with the acceptance criteria evaluated
+#
+# Non-invasive: touches no product source, only observes the running process.
+#
+# Usage:
+#   powershell -File emulator-dev/tools/acceptance/acceptance-run.ps1 [-Label <name>]
+#                              [-Exe <path>] [-WorkDir <path>]
+#                              [-TimeoutSec 180] [-CaptureEverySec 5]
+#                              [-InputAfterSec 15] [-Method screen|print]
+#
+# Defaults are resolved relative to the repository root:
+#   -Exe     emulator-dev/build-stage5/client/mcpelauncher-client.exe
+#   -WorkDir emulator-dev/android-root/game   (the extracted APK tree)
+#   -DataDir ../data                          (relative to -WorkDir)
+#
+# Output files (in this script's directory):
+#   acc-<label>.out.txt  acc-<label>.err.txt  acc-<label>.verdict.txt
+#   acc-<label>.shot-<n>-<method>.png
+
+param(
+    [string]$Exe = "",
+    [string]$Label = "acc",
+    [string]$WorkDir = "",
+    [string]$DataDir = "../data",
+    [int]$TimeoutSec = 180,
+    [int]$CaptureEverySec = 5,
+    [int]$InputAfterSec = 15,
+    [string]$Method = "screen"
+)
+
+# Repository root = <repo>/emulator-dev/tools/acceptance -> three levels up.
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+if (-not $Exe) {
+    $Exe = Join-Path $repoRoot "emulator-dev\build-stage5\client\mcpelauncher-client.exe"
+}
+if (-not $WorkDir) {
+    $WorkDir = Join-Path $repoRoot "emulator-dev\android-root\game"
+}
+
+$helper = Join-Path $PSScriptRoot "nimbus-capture.cs"
+if (-not (Test-Path $helper)) { Write-Host "ACC_FAILED missing $helper"; exit 3 }
+if (-not ("NimbusCapture" -as [type])) {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -Path $helper -ReferencedAssemblies "System.Drawing"
+}
+
+$out = Join-Path $PSScriptRoot "acc-$Label.out.txt"
+$errFile = Join-Path $PSScriptRoot "acc-$Label.err.txt"
+$verdictFile = Join-Path $PSScriptRoot "acc-$Label.verdict.txt"
+foreach ($f in @($out, $errFile, $verdictFile)) { if (Test-Path $f) { Remove-Item $f -Force } }
+
+$env:PATH = "C:\msys64\clang64\bin;" + $env:PATH
+
+$p = Start-Process -FilePath $Exe `
+    -ArgumentList @("--data-dir", "`"$DataDir`"") `
+    -WorkingDirectory $WorkDir `
+    -RedirectStandardOutput $out `
+    -RedirectStandardError $errFile `
+    -PassThru
+$null = $p.Handle
+$pid0 = $p.Id
+Write-Host "client started pid=$pid0"
+
+$start = Get-Date
+$shots = @()          # list of @{ t; method; path; metrics; diff }
+$inventory = ""
+$windowFound = $false
+$inputSent = ""
+$inputAt = -1.0
+$stopReason = "timeout"
+
+function New-Shot([IntPtr]$hwnd, [string]$method, [int]$idx, [double]$t) {
+    $path = Join-Path $PSScriptRoot ("acc-{0}.shot-{1:d2}-{2}.png" -f $Label, $idx, $method)
+    $e = ""
+    $m = [NimbusCapture]::Shot($hwnd, $path, $method, [ref]$e)
+    if ($e -ne "") { return $null }
+    $diff = ""
+    $prev = $shots | Where-Object { $_.method -eq $method } | Select-Object -Last 1
+    if ($prev) { $diff = [NimbusCapture]::Diff($prev.path, $path) }
+    return @{ t = [math]::Round($t, 1); method = $method; path = $path; metrics = $m; diff = $diff }
+}
+
+# --- observation loop ------------------------------------------------------
+$lastCapture = -999
+$shotIndex = 0
+$inputDone = $false
+while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
+    Start-Sleep -Milliseconds 700
+    if ($p.HasExited) { $stopReason = "client exited code=$($p.ExitCode)"; break }
+
+    $elapsed = ((Get-Date) - $start).TotalSeconds
+
+    # 1. discover the game window
+    $hwnd = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
+    if ($hwnd -ne [IntPtr]::Zero) {
+        if (-not $windowFound) {
+            $windowFound = $true
+            $inventory = [NimbusCapture]::Inventory([uint32]$pid0)
+            Write-Host "t=$([math]::Round($elapsed,1)) window found: $inventory"
+        }
+
+        # 2. periodic capture
+        if (($elapsed - $lastCapture) -ge $CaptureEverySec) {
+            $lastCapture = $elapsed
+            $shotIndex++
+            foreach ($m in @($Method, "print")) {
+                $s = New-Shot $hwnd $m $shotIndex $elapsed
+                if ($s) {
+                    $shots += $s
+                    Write-Host "t=$($s.t) capture[$($s.method)] $($s.metrics) $($s.diff)"
+                }
+            }
+        }
+
+        # 3. synthetic input
+        if (-not $inputDone -and $elapsed -ge $InputAfterSec) {
+            $inputDone = $true
+            $inputAt = $elapsed
+            [NimbusCapture]::Raise($hwnd)
+            $keys = [int[]]@(0x20, 0x41)   # SPACE, A
+            $inputSent = [NimbusCapture]::Input($hwnd, "both", 400, 300, $keys)
+            Write-Host "t=$([math]::Round($elapsed,1)) input: $inputSent"
+            $lastCapture = -999   # force a capture right after the input
+        }
+    }
+}
+
+if (-not $p.HasExited) { try { $p.Kill() } catch {} ; $p.WaitForExit() }
+if ($stopReason -eq "timeout") { $stopReason = "TIMEOUT_AFTER_${TimeoutSec}s" }
+
+# --- log signatures --------------------------------------------------------
+$lines = @()
+foreach ($f in @($out, $errFile)) { if (Test-Path $f) { $lines += (Get-Content $f -ErrorAction SilentlyContinue) } }
+$text = $lines -join "`n"
+
+$checks = [ordered]@{
+    "guest library loaded      (Loaded Minecraft library)" = $text -match "Loaded Minecraft library"
+    "guest android_main        (android_main starting)"    = $text -match "android_main starting"
+    "platform init             (setStorageDirectory)"      = $text -match "setStorageDirectory"
+    "ACTIVITY cmd 11 TIMEOUT   (blocker if present)"       = $text -match "timed out waiting for cmd 11"
+    "cpuinfo/XNNPACK abort"                              = $text -match "failed to parse processor information"
+    "access violation          (0xC0000005)"                = $text -match "C0000005"
+    "pthread_mutex_lock"                                  = $text -match "pthread_mutex_lock"
+    "guest abort()"                                       = $text -match "abort"
+    "GL swap evidence          (swapBuffers/eglSwap)"      = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
+    "guest draw call          (guest draw call #1 seen)"   = $text -match "guest draw call #1 seen"
+    "input path evidence       (MotionEvent|InputQueue)"   = $text -match "MotionEvent|InputQueue|inputQueue"
+}
+
+# --- acceptance criteria ---------------------------------------------------
+# A1 the guest drew a frame.
+#   A static, non-black surface is NOT evidence of rendering - an empty
+#   window already scores nonBlackRatio ~99%. Worse, the desktop behind the
+#   window contributes its own colours, so a screen-grab diff can be positive
+#   while the game window is still blank.
+#
+#   Evidence, strongest first:
+#     1. the guest's OWN log: a draw call ("guest draw call #1 seen") or a
+#        buffer swap - this is the ground truth for "the guest rendered".
+#     2. the window's own pixels, taken with PrintWindow(PW_RENDERFULLCONTENT):
+#        real content (not one flat colour, >= 4 distinct colours), or the
+#        content changed between two captures (the render loop runs).
+#     3. a screen-grab diff, but only while the window is demonstrably alive
+#        (its paired print capture is not all black).
+#
+#   Why the aliveness test matters: when the client crashes, the window stops
+#   painting, the print capture goes all black, and the white -> black
+#   transition looks like a 100% diff - which used to turn A1 into a false
+#   PASS. A black capture is therefore treated as "dead" and excluded, and a
+#   diff only counts when both shots of that method are alive.
+$bestNonBlack = 0.0
+$bestDistinct = 0
+$minModal = 100.0
+$maxDiff = 0.0
+$maxDiffLine = ""
+$diffAfterInput = 0.0
+$flat = $true
+$shotCount = 0
+$liveShotCount = 0
+
+# print captures decide whether the window was alive at a given moment
+$printLive = @{}
+foreach ($s in $shots) {
+    if ($s.method -ne "print") { continue }
+    $nb = 0.0
+    if ($s.metrics -match "nonBlackRatio=([0-9.]+)") { $nb = [double]$matches[1] }
+    $printLive[[string]$s.t] = ($nb -gt 0)
+}
+
+$prevLive = @{}
+foreach ($s in $shots) {
+    $shotCount++
+    $nonBlack = 0.0
+    $distinct = 0
+    $modal = 100.0
+    if ($s.metrics -match "nonBlackRatio=([0-9.]+)") { $nonBlack = [double]$matches[1] }
+    if ($s.metrics -match "distinctColors=(\d+)") { $distinct = [int]$matches[1] }
+    if ($s.metrics -match "modalRatio=([0-9.]+)") { $modal = [double]$matches[1] }
+
+    $live = ($nonBlack -gt 0)
+    $wasLive = $false
+    if ($prevLive.ContainsKey($s.method)) { $wasLive = $prevLive[$s.method] }
+
+    # The window's own pixels (print) are the only content signal; the screen
+    # grab also contains whatever is behind the window.
+    if ($live -and $s.method -eq "print") {
+        $liveShotCount++
+        if ($nonBlack -gt $bestNonBlack) { $bestNonBlack = $nonBlack }
+        if ($distinct -gt $bestDistinct) { $bestDistinct = $distinct }
+        if ($modal -lt $minModal) { $minModal = $modal }
+        if ($modal -lt 90) { $flat = $false }
+    }
+
+    if ($s.diff -match "diff=([0-9.]+)") {
+        $v = [double]$matches[1]
+        $paired = $true
+        if ($s.method -eq "screen") {
+            # a screen diff only counts while the window itself is alive
+            $paired = $false
+            if ($printLive.ContainsKey([string]$s.t)) { $paired = $printLive[[string]$s.t] }
+        }
+        if ($live -and $wasLive -and $paired) {
+            if ($v -gt $maxDiff) { $maxDiff = $v; $maxDiffLine = ("t={0} {1}" -f $s.t, $s.diff) }
+            if ($inputSent -ne "" -and $s.t -gt $inputAt) { if ($v -gt $diffAfterInput) { $diffAfterInput = $v } }
+        }
+    }
+    $prevLive[$s.method] = $live
+}
+if ($shotCount -eq 0) { $minModal = 100.0 }
+if ($liveShotCount -eq 0) { $minModal = 100.0 }
+$glSwap = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
+$guestDraw = $text -match "guest draw call #1 seen"
+$hasContent = ((-not $flat) -and $bestDistinct -ge 4) -or ($maxDiff -gt 0.5)
+$A1 = $glSwap -or $guestDraw -or $hasContent
+
+# A2 the guest is past the activity handshake.
+$A2 = -not ($text -match "timed out waiting for cmd 11")
+
+# A3 synthetic input was delivered to the game window (queue-level evidence).
+$A3 = ($inputSent -ne "")
+
+# A4 the guest reacted to the input (content changed after the injection).
+$A4 = ($inputSent -ne "") -and ($diffAfterInput -gt 0.5)
+
+# Hard blocker: the client itself died. Every other criterion is meaningless
+# once the process is gone, so report it separately instead of hiding it.
+$clientAlive = -not ($stopReason -match "client exited")
+$accessViolation = $text -match "C0000005"
+
+$v = @()
+$v += "label: $Label"
+$v += "exe: $Exe"
+$v += "pid: $pid0"
+$v += "status: $stopReason"
+$v += "window found: $windowFound"
+$v += "window inventory: $inventory"
+$v += "captures: $($shots.Count)"
+$v += "input sent: $inputSent"
+$v += "input at: $inputAt"
+$v += ""
+$v += "--- hard blockers ---"
+$v += ("client still running                                              : {0}" -f $(if ($clientAlive) { "YES" } else { "NO  <-- BLOCKER" }))
+$v += ("access violation (0xC0000005) in the client                         : {0}" -f $(if ($accessViolation) { "YES  <-- BLOCKER" } else { "no" }))
+$v += ""
+$v += "--- acceptance criteria (client area only) ---"
+$v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff={3}% [{4}] glSwapLog={5} guestDrawLog={6}) : {7}" -f $flat, $minModal, $bestDistinct, $maxDiff, $maxDiffLine, $glSwap, $guestDraw, $(if ($A1) { "PASS" } else { "FAIL" }))
+$v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
+$v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
+$v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))
+$v += ""
+$v += "--- log signatures ---"
+foreach ($kv in $checks.GetEnumerator()) {
+    $v += ("{0,-52} {1}" -f $kv.Key, ($(if ($kv.Value) { 'YES' } else { 'no' })))
+}
+$v += ""
+$v += "--- captures ---"
+foreach ($s in $shots) { $v += ("t={0,-6} {1,-7} {2} {3}" -f $s.t, $s.method, $s.metrics, $s.diff) }
+$v += ""
+$v += "--- first 40 error-ish lines ---"
+$v += ($lines | Where-Object { $_ -match "Error|error|FAIL|fail|timed out|C0000005|abort|Exception" } | Select-Object -First 40)
+
+$v -join "`n" | Set-Content -Path $verdictFile -Encoding utf8
+$v | Write-Host
+Write-Host "verdict file: $verdictFile"
