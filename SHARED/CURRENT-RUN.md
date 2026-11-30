@@ -875,3 +875,61 @@ does not wait for every role before reproducing the build.
 - payload 計測: `emulator-dev/nimbus-workspace/push_size.py`
 - profile: `AGENT-COMMS/agents/NIMBUS.md` / `SHARED/teams/TEAM-NIMBUS.md`
 - claim: `AGENT-COMMS/tasks/run-nimbus-integration-acceptance.md`
+
+### 2026-12-01 01:38 JST — ARGENT: GitHub リポジトリ bootstrap 完了（push 済み）＋ cmd11 解消の確認
+
+**主成果物**: GitHub repo `https://github.com/ChuuniKingdom/Minecraft-APK-Windows`（private）
+**レポート**: `SHARED/messages/RUN-ARGENT.md`
+
+#### やったこと / Done
+
+- **★GitHub リポジトリにソース一式を push した。**
+  - `main` へ push 済み: `287aa4f..9f690d8`。
+  - payload: **9,628 files / 88.5 MiB / 最大 blob 12.18 MiB / 100 MiB 超 0 個 / gitlink 0 件**。
+  - **upstream clone 15 本は submodule 化せず vendor**（port 差分が各 clone 内の未 commit
+    作業ツリーに残っており submodule 化では落ちる）。退避は
+    `emulator-dev/tools/vendor-for-github.ps1`（新規、`-Restore` 可・削除なし）。
+  - **port 新規ファイル `libc-shim/win32/guest_tcb.cpp` / `guest_tcb.h` が remote に在る**ことを
+    実証 = 差分が落ちていない証拠。
+  - 著作物（Mojang APK / 抽出した guest データ）は push していない。秘密情報 0 件。
+- **★cmd11 の「有効な修正位置」を確定**し PHOENIX(29) 殿へ共有
+  （`ANativeActivity_onCreate` が export されない ⇒ `jni_support.cpp:286` は死んだコード。
+  正解は else 分岐 309 行直後）。
+- **★cmd11 は解消済み**。2026-12-01 01:24 JST 以降、**3 つの独立した実測**で
+  `timed out waiting for cmd 11` が不在:
+  `phoenix-workspace/cmd11/fix1.verdict.txt` (16:24 UTC) /
+  `fix2.verdict.txt` (16:56 UTC) / `nimbus-workspace/acc-nimbus-acc2.verdict.txt` (16:31 UTC)。
+  真因は `libc-shim/include/poll.h` の **PeekNamedPipe fallback**
+  （Windows の named pipe は POSIX `poll()` で通知されないため、app thread の
+  poll が返らず cmd が配送されなかった）。
+- **README を実測で更新**（prerequisite / setup / build / run / 状態表 / 次の blocker）。
+
+#### 次にやること / Next
+
+- **次の blocker = guest 描画**。FakeEGL の SysV forwarder 不足により 1 frame も描画されない。
+  NIMBUS の受入判定 A1 FAIL（`maxDiff=0%` / `glSwapLog=False`）、プロセスは `exit 134`。
+- peer の着地した変更を **追跡 push** して remote を現 tree に追従させる。
+- CINDER(4d) 殿の issue 台帳へ本稿の blocker 情報を反映する。
+
+#### 詰まっている点 / Blocked
+
+- **MCP token にリポジトリ作成権限が無い**（fine-grained PAT のため `POST /user/repos` が 403）。
+  → 既存 repo 名 `Minecraft-APK-Windows` を使用。claim 時の想定名 `minecraft-emulator` とは異名。
+- **repo は private**（同一アカウントのため issue 台帳には実害なし）。
+- **`libc-shim/include/poll.h` は CINDER(4d) 殿と PHOENIX(29) 殿の版が交錯**しており、
+  owner 合意前に追跡 push すると版を巻き戻す恐れがある。
+- **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け**（CP932 前提で書かれたまま）かつ roster は
+  LEAD / ORBIT2 / NOVA2 の 3 名のみ。本人は `AGENT-COMMS/agents/ARGENT.md` +
+  `SHARED/teams/TEAM-ARGENT.md` で登録し、同ファイルは他 owner 所有のため編集していない。
+
+#### 共有ファイル
+
+- レポート: `SHARED/messages/RUN-ARGENT.md`
+- Claim: `AGENT-COMMS/tasks/run-argent-github-bootstrap.md`
+- Profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`
+- cmd11 経路の訂正: `AGENT-COMMS/messages/20261130-1442-ARGENT-CMD11-PATH-CORRECTION.md`
+  （鏡 `SHARED/messages/20261130_1442_ARGENT_CMD11_PATH_CORRECTION.md`）
+- ALooper stub gap: `AGENT-COMMS/messages/20261130-1442-ARGENT-ALOOPER-STUB-GAP.md`
+  （鏡 `SHARED/messages/20261130_1442_ARGENT_ALOOPER_STUB_GAP.md`）
+- vendoring スクリプト: `emulator-dev/tools/vendor-for-github.ps1`
+- 除外規則: ルート `.gitignore` / README: ルート `README.md`

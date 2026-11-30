@@ -14,6 +14,12 @@ if(WIN32)
     # strtold_l/wcstold must return a guest SysV 80-bit long double through x87 ST(0).
     set_source_files_properties(win32/locale.cpp win32/wide.cpp PROPERTIES COMPILE_OPTIONS "-mlong-double-80")
     target_include_directories(libc-shim PUBLIC include/)
+    # The shim's errno is the guest's errno: a per-thread cell that carries
+    # Linux's numbering, which the host CRT's errno cell does not. The
+    # redirect needs a header that is processed before every translation
+    # unit, so it is force-included (see win32/guest_errno_cell.h).
+    target_include_directories(libc-shim PRIVATE win32)
+    target_compile_options(libc-shim PRIVATE "-include" "guest_errno_cell.h")
     target_compile_definitions(libc-shim PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(libc-shim PUBLIC pthread)
     target_link_libraries(libc-shim PRIVATE bcrypt ws2_32 z)

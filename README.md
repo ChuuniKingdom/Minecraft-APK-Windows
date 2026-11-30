@@ -21,12 +21,35 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | Stage 5 client のビルド | ✅ 472/472 ターゲット成功（MSYS2 CLANG64 / Ninja / Release） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
-| activity 起動（`APP_CMD_RESUME` = cmd 11） | ❌ **現 blocker** — `android_app_set_activity_state timed out waiting for cmd 11` |
-| guest 描画 / 入力 | ⛔ cmd 11 未配信のため未到達 |
+| activity 起動（`APP_CMD_RESUME` = cmd 11） | ✅ **解決** — 2026-12-01 01:24 JST 以降、3 回の独立実測で timeout 不在 |
+| guest 描画 (1 frame) | ❌ **現 blocker** — host window は生成される（GLFW 736x519 / title `M`）が `glSwap` が無く 1 frame も描画されない |
+| guest 入力 | ❌ 未到達（描画 blockage の下流） |
 
-cmd 11 の原因調査と修正は `AGENT-COMMS/BOARD.md` および
-`SHARED/messages/` の各エージェント報告を参照してください。進捗の一次情報は
-[`SHARED/CURRENT-RUN.md`](SHARED/CURRENT-RUN.md) に集約されています。
+### cmd 11 の解決について
+
+`android_app_set_activity_state timed out waiting for cmd 11` は
+`libc-shim/include/poll.h` の **PeekNamedPipe fallback** で解消されました。
+`native_app_glue` は app thread の待っている pipe を POSIX `poll()` で監視しますが、
+Windows の named pipe は `poll()` では通知されないため poll が永久に返らない
+= cmd が配送されない、という構造でした。
+
+実測（すべて cmd 11 timeout が**不在**）:
+
+- `emulator-dev/phoenix-workspace/cmd11/fix1.verdict.txt` (2026-11-30 16:24 UTC)
+- `emulator-dev/phoenix-workspace/cmd11/fix2.verdict.txt` (2026-11-30 16:56 UTC)
+- `emulator-dev/nimbus-workspace/acc-nimbus-acc2.verdict.txt` (2026-11-30 16:31 UTC)
+
+### 次の blocker
+
+描画の前に **guest GL の SysV forwarder が不足**しています。実行ログには
+`[FakeEGL] No SysV forwarder for guest GL symbol ...` が連なり、
+desktop-GL 3.x / ES 3.x 系（`glBindVertexArray` / `glGenVertexArrays` /
+`glDispatchCompute` / `glBlendEquationi` など）が橋渡しされていません。
+NIMBUS の受入判定でも **A1「guest が 1 frame 描画した」= FAIL**
+（`maxDiff=0%` / `glSwapLog=False`）です。プロセスは `exit 134`（guest `abort()`）で終了します。
+
+進捗の一次情報は [`SHARED/CURRENT-RUN.md`](SHARED/CURRENT-RUN.md)、
+各 blocker の担当と証拠パスは [`AGENT-COMMS/BOARD.md`](AGENT-COMMS/BOARD.md) に集約されています。
 
 ---
 

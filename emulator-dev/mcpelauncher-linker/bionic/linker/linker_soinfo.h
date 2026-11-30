@@ -71,8 +71,32 @@
 
 ElfW(Addr) call_ifunc_resolver(ElfW(Addr) resolver_addr);
 
-typedef void (*linker_dtor_function_t)();
-typedef void (*linker_ctor_function_t)(int, char**, char**);
+// MCEmulator Windows port: the guest libraries are Android/System V AMD64
+// ELF objects, but this linker runs on Windows and is compiled for Microsoft
+// x64. The two ABIs disagree about the vector registers:
+//
+//   Microsoft x64 : xmm0-xmm5 volatile, xmm6-xmm15 NON-VOLATILE (callee-saved)
+//   System V AMD64: xmm0-xmm15 ALL volatile. SysV has no callee-saved xmm.
+//
+// A guest function is therefore free to destroy xmm6-xmm15, while a Win64
+// caller was compiled on the assumption that they survive. If the guest
+// pointer is typed with the host ABI, the compiler keeps live values in
+// xmm6-xmm15 across the call and the guest silently destroys them.
+//
+// Typing the guest pointers with the guest's real ABI fixes both problems:
+// the compiler spills xmm6-xmm15 across the call, and the integer arguments
+// are passed in RDI/RSI/RDX/RCX (SysV) instead of RCX/RDX/R8/R9 (Win64).
+//
+// See emulator-dev/helix-workspace/sse_guard/ for the measurement, and
+// AGENT-COMMS/messages/20261201-HELIX-SSE-ABI-BOUNDARY.md for the report.
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#define LINKER_GUEST_ABI __attribute__((sysv_abi))
+#else
+#define LINKER_GUEST_ABI
+#endif
+
+typedef void (LINKER_GUEST_ABI *linker_dtor_function_t)();
+typedef void (LINKER_GUEST_ABI *linker_ctor_function_t)(int, char**, char**);
 
 // An entry within a SymbolLookupList.
 struct SymbolLookupLib {

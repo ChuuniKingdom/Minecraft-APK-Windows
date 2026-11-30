@@ -298,24 +298,6 @@ void JniSupport::startGame(ANativeActivity_createFunc* activityOnCreate, void* g
         gameActivity = (GameActivity *) initNative(&frame.getJniEnv(), (jobject)(jnivm::Object*)activity.get(), frame.getJniEnv().NewStringUTF("/internal"), frame.getJniEnv().NewStringUTF("/obb"), frame.getJniEnv().NewStringUTF("/external"), (jobject)(jnivm::Object*)assetManager.get(), frame.getJniEnv().NewByteArray(0), frame.getJniEnv().NewObject(c, ctr));
         gameActivityCallbacks = gameActivity->callbacks;
 
-        // PHX-CMD11 diagnostic: dump the guest callback table so the onResume
-        // entry can be identified in libminecraftpe.so by its guest offset.
-        {
-            auto regSym = (void *) linker::dlsym(game, "GameActivity_register");
-            Log::info("JniSupport", "PHX: GameActivity_register runtime=%p (guest vaddr 0x885a9f0)", regSym);
-            Log::info("JniSupport", "PHX: gameActivity=%p callbacks=%p", (void *) gameActivity, (void *) gameActivityCallbacks);
-            if(gameActivityCallbacks) {
-                Log::info("JniSupport", "PHX:   onStart              = %p", (void *) gameActivityCallbacks->onStart);
-                Log::info("JniSupport", "PHX:   onResume             = %p", (void *) gameActivityCallbacks->onResume);
-                Log::info("JniSupport", "PHX:   onSaveInstanceState  = %p", (void *) gameActivityCallbacks->onSaveInstanceState);
-                Log::info("JniSupport", "PHX:   onPause              = %p", (void *) gameActivityCallbacks->onPause);
-                Log::info("JniSupport", "PHX:   onStop               = %p", (void *) gameActivityCallbacks->onStop);
-                Log::info("JniSupport", "PHX:   onDestroy            = %p", (void *) gameActivityCallbacks->onDestroy);
-                Log::info("JniSupport", "PHX:   onWindowFocusChanged = %p", (void *) gameActivityCallbacks->onWindowFocusChanged);
-                Log::info("JniSupport", "PHX:   onNativeWindowCreated= %p", (void *) gameActivityCallbacks->onNativeWindowCreated);
-            }
-        }
-
         auto gc = vm.findClass("com/google/androidgamesdk/GameActivity");
         auto ic = vm.findClass("com/google/androidgamesdk/gametextinput/InputConnection");
         ctr = frame.getJniEnv().GetMethodID((jclass)(jnivm::Object*)ic.get(), "<init>", "()V");

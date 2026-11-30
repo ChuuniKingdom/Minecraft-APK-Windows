@@ -1,5 +1,6 @@
 #include <libc_shim.h>
 #include "abi.h"
+#include "errno_shim.h"
 
 #include <cerrno>
 #include <cstdarg>
@@ -48,7 +49,7 @@ SHIM_SYSV char* api_strcat(char* dst, const char* src) { return std::strcat(dst,
 SHIM_SYSV char* api_strchr(const char* text, int c) { return const_cast<char*>(std::strchr(text, c)); }
 SHIM_SYSV char* api_strrchr(const char* text, int c) { return const_cast<char*>(std::strrchr(text, c)); }
 SHIM_SYSV char* api_strstr(const char* text, const char* needle) { return const_cast<char*>(std::strstr(text, needle)); }
-SHIM_SYSV int* api_errno() { return &errno; }
+SHIM_SYSV int* api_errno() { return guest_errno::cell(); }
 SHIM_SYSV int api_getpid() { return static_cast<int>(GetCurrentProcessId()); }
 SHIM_SYSV int api_gettid() { return static_cast<int>(GetCurrentThreadId()); }
 

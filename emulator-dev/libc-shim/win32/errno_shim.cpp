@@ -4,6 +4,21 @@
 
 namespace shim::win32::guest_errno {
 
+namespace {
+
+// The guest's errno, one cell per thread. Linux numbers only - the guest
+// writes into it directly and the host CRT must never be allowed to
+// overwrite it, which is what the host's own errno cell allowed.
+thread_local int g_guest_errno = 0;
+
+}  // namespace
+
+int* cell() { return &g_guest_errno; }
+
+void set(int guest_value) { g_guest_errno = guest_value; }
+
+int get() { return g_guest_errno; }
+
 // The guest's numbering is Linux's, so the guest's numbers are written out
 // here as plain integers. The host's numbering is never written out: the
 // host side of every rule uses the toolchain's symbolic name, which keeps
@@ -109,6 +124,10 @@ int from_host(int host_value) {
 
 int to_host(int guest_value) {
     switch (guest_value) {
+        // Zero means "no error" and has to survive the translation unchanged,
+        // the same way from_host() keeps it. Otherwise strerror(0) would
+        // report "Invalid argument" instead of "Success".
+        case 0: return 0;
         case 1: return EPERM;
         case 2: return ENOENT;
         case 3: return ESRCH;

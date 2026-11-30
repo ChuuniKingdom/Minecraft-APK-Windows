@@ -7,7 +7,6 @@
 #include "fake_egl.h"
 
 #include <sys/poll.h>
-#include <thread>
 
 #include <game_window_manager.h>
 #include <log.h>
@@ -17,11 +16,6 @@
 
 JniSupport *FakeLooper::jniSupport;
 thread_local std::unique_ptr<FakeLooper> FakeLooper::currentLooper;
-
-// PHX-CMD11 diagnostic: identify which host thread runs each guest looper call.
-static unsigned long fakeLooperThreadId() {
-    return (unsigned long) std::hash<std::thread::id>{}(std::this_thread::get_id());
-}
 
 void FakeLooper::initWindow() {
     if(!currentLooper) {
@@ -39,7 +33,6 @@ void FakeLooper::initHybrisHooks(std::unordered_map<std::string, void *> &syms) 
         }
         currentLooper->prepared = true;
 
-        Log::info("FakeLooper", "PHX: ALooper_prepare thread=%lu", fakeLooperThreadId());
         currentLooper->prepare();
         return (ALooper *)(void *)currentLooper.get();
     };
@@ -122,8 +115,6 @@ FakeLooper::~FakeLooper() {
 }
 
 int FakeLooper::addFd(int fd, int ident, int events, ALooper_callbackFunc callback, void *data) {
-    Log::info("FakeLooper", "PHX: ALooper_addFd thread=%lu fd=%d ident=%d events=0x%x cb=%p",
-              fakeLooperThreadId(), fd, ident, events, (void *) callback);
     androidEvents.emplace_back(fd, ident, events, data, callback);
     return 1;
 }
@@ -137,15 +128,6 @@ void FakeLooper::attachInputQueue(int ident, ALooper_callbackFunc callback, void
 }
 
 int FakeLooper::pollAll(int timeoutMillis, int *outFd, int *outEvents, void **outData) {
-    // PHX-CMD11 diagnostic: the guest's app thread may be spinning here without
-    // ever registering its command pipe. Log the first few polls and then
-    // periodically, so a busy loop does not flood the log.
-    static unsigned long pollCount = 0;
-    unsigned long n = pollCount++;
-    if (n < 3 || (n % 2000) == 0) {
-        Log::info("FakeLooper", "PHX: ALooper_pollAll thread=%lu n=%lu timeout=%d fds=%zu",
-                  fakeLooperThreadId(), n, timeoutMillis, androidEvents.size());
-    }
     if(associatedWindowCallbacks != nullptr) {
         associatedWindowCallbacks->startSendEvents();
         if(textInput != jniSupport->getTextInputHandler().isEnabled()) {
@@ -165,8 +147,6 @@ int FakeLooper::pollAll(int timeoutMillis, int *outFd, int *outEvents, void **ou
         f.fd = androidEvent.fd;
         f.events = androidEvent.events;
         if(poll(&f, 1, 0) > 0) {
-            Log::info("FakeLooper", "PHX: ALooper_pollAll fd=%d ident=%d revents=0x%x cb=%p",
-                      androidEvent.fd, androidEvent.ident, f.revents, (void *) androidEvent.callback);
             if(androidEvent.callback) {
                 hasCallback = true;
                 androidEvent.callback(androidEvent.fd, androidEvent.events, androidEvent.data);

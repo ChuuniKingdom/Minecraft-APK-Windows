@@ -30,6 +30,32 @@
 
 namespace shim::win32::guest_errno {
 
+// The guest's own errno cell.
+//
+// The guest is a Linux program, so its errno has to carry Linux's numbering
+// and its value has to survive the host's own libc calls. MinGW's errno
+// satisfies neither: it is the host CRT's cell, so a failing host call
+// (or any host code that touches errno) overwrites the value the guest
+// stored, and it carries Windows' numbering.
+//
+// The cell below is per thread and holds Linux numbers only. Two sides
+// reach it:
+//   * the guest, through the `__errno` symbol (api_errno in
+//     win32/runtime.cpp) - the guest writes Linux numbers into it directly;
+//   * the shim itself, because its `errno` is redirected onto it (see
+//     win32/guest_errno_cell.h, which is force-included into every
+//     translation unit of the shim).
+//
+// Because the shim's `errno` and the guest's `__errno` are the same cell,
+// the shim has to write Linux numbers only. The codes Windows and Linux
+// number differently therefore have to go through from_host() below; the
+// codes both platforms agree on can be assigned directly.
+int* cell();
+
+// Store/read a Linux errno number in the cell.
+void set(int guest_value);
+int get();
+
 // Windows (host) errno -> Linux (guest) errno.
 int from_host(int host_value);
 
