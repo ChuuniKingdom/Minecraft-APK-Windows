@@ -15,6 +15,7 @@
 #include "path_rewrite.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -47,16 +48,52 @@ struct ShimFILE {
 
 static_assert(sizeof(ShimFILE) == 16, "private ShimFILE layout");
 
-// bionic stdin/stdout/stderr are pointers INTO __sF[3]; publish the pointer
-// variables' addresses so guest loads of "stdout" yield &g_sF[1].
-ShimFILE g_sF[3] = {
-    {kReadable, 0, -1, kGuestWEOF},
-    {kReadable | kWritable, 1, -1, kGuestWEOF},
-    {kReadable | kWritable, 2, -1, kGuestWEOF},
+// Bionic's FILE is opaque to the guest, but its SIZE and ORDER are part of the
+// ABI the guest links against. Bionic's <stdio.h> declares
+//
+//     extern FILE __sF[3];
+//     #define stdin  (&__sF[0])
+//     #define stdout (&__sF[1])
+//     #define stderr (&__sF[2])
+//
+// so guest code built against bionic's headers reaches the standard streams by
+// POINTER ARITHMETIC on __sF instead of loading a "stdout" symbol. Bionic's
+// public struct is `char __private[152]` on LP64, so the stride is 152 (0x98)
+// bytes:
+//
+//     emulator-dev/android_bionic/libc/include/bits/struct_file.h
+//     emulator-dev/android_bionic/libc/stdio/stdio.cpp  (__sF[3], stdin..stderr)
+//
+// The guest's libc++abi does exactly this: its verbose terminate handler
+// computes __sF + 0x130 (= __sF[2] = stderr) and hands that to fwrite().
+//
+// The shim's __sF used to be three 16-byte ShimFILEs in a row, so the guest's
+// arithmetic ran off the end of the array and produced a garbage FILE*; every
+// guest-side diagnostic (the terminate message, for one) was written to that
+// garbage handle and silently dropped.
+//
+// Each slot is therefore padded out to bionic's stride and keeps the shim's
+// ShimFILE-compatible prefix at offset 0, so BOTH the guest's pointer
+// arithmetic (__sF + 0x98 == stdout) and the shim's own handle handling
+// (flags at 0, fd at 4) land on the same bytes.
+constexpr size_t kBionicFileSize = 0x98;
+struct ShimFileSlot {
+    ShimFILE file;
+    uint8_t pad[kBionicFileSize - sizeof(ShimFILE)];
 };
-ShimFILE* g_stdin_ptr = &g_sF[0];
-ShimFILE* g_stdout_ptr = &g_sF[1];
-ShimFILE* g_stderr_ptr = &g_sF[2];
+static_assert(sizeof(ShimFileSlot) == kBionicFileSize, "bionic FILE stride");
+static_assert(offsetof(ShimFileSlot, file) == 0, "ShimFILE prefix must stay at offset 0");
+
+// bionic stdin/stdout/stderr are pointers INTO __sF[3]; publish the pointer
+// variables' addresses so guest loads of "stdout" yield &g_sF[1].file.
+ShimFileSlot g_sF[3] = {
+    {{kReadable, 0, -1, kGuestWEOF}, {}},
+    {{kReadable | kWritable, 1, -1, kGuestWEOF}, {}},
+    {{kReadable | kWritable, 2, -1, kGuestWEOF}, {}},
+};
+ShimFILE* g_stdin_ptr = &g_sF[0].file;
+ShimFILE* g_stdout_ptr = &g_sF[1].file;
+ShimFILE* g_stderr_ptr = &g_sF[2].file;
 
 bool parse_open_mode(const char* mode, int& flags, bool& truncate, bool& append) {
     if (!mode || !*mode) return false;
@@ -118,7 +155,7 @@ uint32_t stream_flags_for(int open_flags) {
 }
 
 bool is_standard_stream(const ShimFILE* file) {
-    return file == &g_sF[0] || file == &g_sF[1] || file == &g_sF[2];
+    return file == &g_sF[0].file || file == &g_sF[1].file || file == &g_sF[2].file;
 }
 
 std::wstring utf8_wide(const char* path) {
@@ -1034,7 +1071,7 @@ void add_stdio_symbols(std::vector<shimmed_symbol>& list) {
         {"stdin", (void*)&g_stdin_ptr},
         {"stdout", (void*)&g_stdout_ptr},
         {"stderr", (void*)&g_stderr_ptr},
-        {"__sF", (void*)g_sF},
+        {"__sF", (void*)&g_sF[0]},
     });
 }
 
