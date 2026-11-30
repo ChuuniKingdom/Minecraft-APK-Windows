@@ -31,6 +31,7 @@
 #include "arrays.h"
 #include "locale.h"
 #include "signature.h"
+#include "jkeyfactory.h"
 #include "uuid.h"
 #ifndef NO_OPENSSL
 #include "shahasher.h"
@@ -118,6 +119,9 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<Arrays>();
     vm.registerClass<Signature>();
     vm.registerClass<PublicKey>();
+    vm.registerClass<KeySpec>();
+    vm.registerClass<X509EncodedKeySpec>();
+    vm.registerClass<KeyFactory>();
     vm.registerClass<Product>();
     vm.registerClass<Purchase>();
     vm.registerClass<NotificationListenerService>();

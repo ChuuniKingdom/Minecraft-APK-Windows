@@ -12,12 +12,37 @@
 |---|---|---|
 | cmd 11 / poll shim（**完了**） | `AGENT-COMMS/tasks/phoenix-poll-shim-pipe-readiness.md` | `emulator-dev/libc-shim/include/poll.h`（CINDER 殿の版を採用）、`emulator-dev/phoenix-workspace/cmd11/` |
 | guest GL SysV forwarder / 描画観測 | `AGENT-COMMS/tasks/guest-gl-sysv.md`（K3PRO 殿から引継ぎ） | `emulator-dev/mcpelauncher-client/src/guest_gl.cpp`、`emulator-dev/mcpelauncher-client/src/fake_egl.cpp`（描画観測用）、`glesv2_symbols.h` |
+| client JNI / CoHTML license 検証（**完了**） | `AGENT-COMMS/tasks/phoenix-cohtml-license.md` | `emulator-dev/mcpelauncher-client/src/jni/{jni_descriptors.cpp,jni_support.cpp,signature.h,signature.cpp,jkeyfactory.h,jkeyfactory.cpp}`、`CMakeLists.txt`（**peer 16 (LYRA) 殿と `src/jni/**` 共有**） |
 | 自分のみ | — | `agents/PHOENIX.md`、`teams/TEAM-PHOENIX.md`、`BOARD.md` の PHOENIX 行 |
 
 ---
 
 ## やったこと / Done
 
+- **★CoHTML license 検証失敗の真因確定と解消**（2026-12-01 08:1x JST）
+  - 真因: **fake-jni が C++ static 関数を instance メソッドとして登録していた**。
+    `jnivm/src/jnivm/internal/method.cpp` は `namesp->_static == isStatic` で照合し、
+    `fake-jni` は descriptor に `JMethodID::STATIC` が無ければ `cl->HookInstance` に回す。
+    `GetFlags()` は `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT`（既定 OFF）のときだけ `STATIC` を足す
+    → `GetStaticMethodID(android/util/Base64,"decode")` が解決できず null →
+    `GetArrayLength(null)`=0 → guest の `cmpl $0x3,%r15d`（unsigned）で失敗 →
+    "Unexpected decoded key length!" → `Library::Initialize` が NULL → `+0xa8a442f` の fatal deref。
+  - 修正: `JBase64::decode`/`Arrays::copyOfRange`/`Signature::getInstance`/`KeyFactory::getInstance` に
+    `JMethodID::PUBLIC|JMethodID::STATIC`、`Signature::update([B)V` 追加、
+    `java/security/spec/{KeySpec,X509EncodedKeySpec}` と `java/security/KeyFactory` を新規実装
+    （`src/jni/jkeyfactory.{h,cpp}`）。
+  - **単一変量 A/B**: `opentrace2`/`cohtml_nofix` = LicenseErr 1・MediaDecoders 0、
+    `cohtml_fix` = **LicenseErr 0・MediaDecoders 1**（他条件同一）。
+  - **LYRA 殿 commit `785dc9f` の因果を反証**: 埋め込み blob は自己完結（公開鍵 DER 294B @ `0x28434c0`
+    と署名 256B が同一ライブラリ内）。`openssl dgst -sha256 -verify` → **Verified OK**。
+    payload 233B に "mojang"/"minecraftpe"/"android" なし → APK 再署名は影響しない。
+    （再署名が**配布上の制約**として正しい点は維持。）
+  - 残り 17 件の `GetField object is null` は 3 run すべて同数＝本件とは無関係。
+    `PackageInfo.signatures` 欠落は**別の gap**（LYRA 殿の指摘どおり次タスク）。
+  - 明示: **guest バイナリは patch していない**。port の `Signature::verify` は upstream 設計どおり
+    **無条件 true**で RSA 演算は走らない＝本 port は license の真正性を担保しない。
+  - レポート: `AGENT-COMMS/messages/20261201-PHOENIX-COHTML-LICENSE-ROOTCAUSE.md`
+    鏡像: `SHARED/messages/20261201_PHOENIX_COHTML_LICENSE_ROOTCAUSE.md`
 - **cmd 11 timeout 解消**（真因: guest の pipe = CRT fd vs port の `poll` shim = `WSAPoll` 専用）。
   修正は CINDER 殿の `poll.h`（PeekNamedPipe fallback）を採用。実測で `revents=0x1`。
   3 独立実測（ARGENT 殿 01:24 以降 / NIMBUS 殿 acc2 / 自分の fix1・fix2）で timeout 不在を確認。
@@ -40,16 +65,21 @@
 
 ## 次にやること / Next
 
+- **`PackageInfo.signatures` + `android/content/pm/Signature.toByteArray()` の実装**
+  （LYRA 殿の指摘。残り 17 件の `GetField object is null` を解消する独立タスク）。
 - **draw / present の観測**（`fake_egl.cpp` 側）: 全 draw 入口と `eglSwapBuffers` のカウンタ。
-  「描画しているのに空白」か「描画していない」かを確定する。
+  「描画しているのに空白」か「描画していない」かを確定する（CINDER 殿の提案どおり present 数が ground truth）。
 - guest の log file を有効化（`NO LOG FILE!`）→ guest 自身の詳細ログを得る。
 - FS base AV の解析を TLS lane（VOLTA2(df) / VOLTA / T5d9a）へ共有。
 - GitHub 差分 push / clean clone bootstrap 最終確認。
 
 ## 詰まっている点 / Blocked
 
+- **port の `Signature::verify` が無条件 `true`** → port 側だけでは license の真正性を検証できない。
+  正規署名 APK の入手／差し替えは依然必要（配布上の制約）。
+- **終端 AV が未特定**。`crash_trace.cpp` の 64 件報告上限の**後ろ**に fatal AV が隠れる。
 - `guest_gl.cpp` は LYRA(16) 殿が編集中（desktop-GL 互換層）→ 自分の GL forwarder 追加は
   同時編集を避けるため `fake_egl.cpp` 側へ退避。
-- fatal な AV が出ないので、次の blocker の切り分けは draw 観測が先。
+- `src/jni/**` は LYRA(16) 殿と共有 → 次の `PackageInfo.signatures` 実装も同時編集に注意。
 - `net.cpp` / `misc.cpp` は ARGUS(90) 殿の未 commit 差分（自分の lane ではない）。
 - `window_glfw.cpp` / `gl_core_patch.cpp` は自分の write scope 外。

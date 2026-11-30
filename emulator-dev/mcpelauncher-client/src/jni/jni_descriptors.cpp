@@ -24,6 +24,7 @@
 #include "locale.h"
 #include "playfab.h"
 #include "signature.h"
+#include "jkeyfactory.h"
 #include "uuid.h"
 #ifndef NO_OPENSSL
 #include "shahasher.h"
@@ -387,10 +388,15 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
     {Function<&BrowserLaunchActivity::showUrl2>{}, "showUrl"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(JBase64){Function<&JBase64::decode>{}, "decode"},
+    // The guest calls these statically (android.util.Base64.decode,
+    // java.util.Arrays.copyOfRange, java.security.Signature.getInstance).
+    // Without the STATIC modifier fake-jni registers them as instance
+    // methods, GetStaticMethodID then cannot resolve them and the call
+    // silently returns null.
+    BEGIN_NATIVE_DESCRIPTOR(JBase64){Function<&JBase64::decode>{}, "decode", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(Arrays){Function<&Arrays::copyOfRange>{}, "copyOfRange"},
+    BEGIN_NATIVE_DESCRIPTOR(Arrays){Function<&Arrays::copyOfRange>{}, "copyOfRange", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(PublicKey)
@@ -398,7 +404,18 @@ END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(Signature){Function<&Signature::initVerify>{}, "initVerify"},
     {Function<&Signature::verify>{}, "verify"},
-    {Function<&Signature::getInstance>{}, "getInstance"},
+    {Function<&Signature::update>{}, "update"},
+    {Function<&Signature::getInstance>{}, "getInstance", JMethodID::PUBLIC | JMethodID::STATIC},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(KeySpec)
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(X509EncodedKeySpec){Constructor<X509EncodedKeySpec, std::shared_ptr<FakeJni::JByteArray>>{}},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(KeyFactory){Function<&KeyFactory::getInstance>{}, "getInstance", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&KeyFactory::generatePublic>{}, "generatePublic"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(FMOD){Function<&FMOD::checkInit>{}, "checkInit"},
