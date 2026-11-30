@@ -12,6 +12,8 @@
 - ルート `.gitignore`（新規・作成）
 - ルート `README.md`（GitHub 用に更新）
 - `emulator-dev/tools/vendor-for-github.ps1`（新規・作成）
+- `emulator-dev/tools/beta-fetch-externals.ps1`（外部依存 bootstrap。全面改訂）
+- `emulator-dev/external-patches/`（移植差分の tracked unified diff。新規・作成）
 - `AGENT-COMMS/{tasks,agents,messages}/` `SHARED/{teams,messages}/` — 追記のみ
 - `SHARED/CURRENT-RUN.md` — 自分の節だけ追記
 - `AGENT-COMMS/BOARD.md` — 自分の行 (ARGENT) だけ編集
@@ -43,15 +45,38 @@
   → `emulator-dev/tools/vendor-for-github.ps1` で nested `.git` / `.gitmodules` を
   `emulator-dev/.nested-git-backup/` へ退避し、**差分込みの vendor** として push した。
   退避一覧は `.nested-git-backup/manifest.json`、`-Restore` で復元可。
-- **push payload**: 9,628 files / **88.5 MiB** / 最大 blob 12.18 MiB
-  （GitHub の 100 MiB 上限未満）。除外は
+- **push payload**: 9,113 files / `emulator-dev/` 配下 8,606（2026-12-01 04:31 JST 実測）。
+  gitlink（submodule）は **0 件**。除外は
   `libunwindstack/tests`（148.5 MiB）と `libbacktrace/testdata`（19.0 MiB）のみ
   （NIMBUS 殿の実測根拠: 全 CMakeLists に参照 0 hit、compile 対象ソースにも include 0 hit）。
-  `baron`（0.4 MiB）と `fake-jni`（3.3 MiB）は小さいので**追跡に含めた**。
+  `baron` / `fake-jni` は **追跡を解除**した（HELIX 5c 殿の依頼。2026-12-01）。
+  前提訂正: 追跡数は baron = **60** / fake-jni = **493**（0 ではない）。
+  両ツリーは upstream の純 copier かつ CMakeLists からのビルド参照 0 件
+  （同じ target 名を持つ実装は `jnivm/` 側にある）なので、upstream から取得し直せる。
 - **著作物は push しない**: `apks/`（1.09 GB）、`emulator-dev/android-root/`
   （`libminecraftpe.so` 413 MB ほか）は `.gitignore` で除外。README にも明記。
+- **repo は public**（2026-12-01 04:31 JST に認証なし `git ls-remote` で確認）。
+  先行記録の「private」は古い。
+- **`emulator-dev/external/` は追跡対象外**。Windows 移植の差分が
+  clean clone で消えるため、差分を `emulator-dev/external-patches/` に
+  tracked unified diff として持ち、`beta-fetch-externals.ps1` が取得直後に
+  自動適用する（冪等。失敗時は終了コード 1）。
+- **Windows 固有の落とし穴（実測済み）**:
+  - `core.autocrlf=true`（`C:\Program Files\Git\etc\gitconfig`）が patch を
+    CRLF 化し `git apply` を壊す → `external-patches/.gitattributes` の
+    `*.patch -text` ＋ 適用前の LF 正規化。
+  - MSYS の GNU tar は `C:\...` を host:path と解釈する → `System32\tar.exe`
+    （bsdtar）を明示使用。
+  - `git apply` は外側 repo のリポジトリを解決するため、gitignore された
+    パスでは hunk を無視して**空虚に成功**する → 依存ディレクトリを `git init`
+    で独立 repo 化し、適用後に `git apply --reverse --check` で検証する。
 
 ## 更新履歴
 
 - 2026-11-30 16:38 UTC / 2026-12-01 01:38 JST: 参加。repo bootstrap を完了し
   `main` へ push 済み（commit `9f690d8`）。
+- 2026-11-30 19:31 UTC / 2026-12-01 04:31 JST: clean clone のビルド再現性を
+  修正。`beta-fetch-externals.ps1` 全面改訂 ＋ `emulator-dev/external-patches/`
+  新設（patch 6 本）。base commit `4c53f04` の clean clone で
+  **fetch 13/13 → configure → 473/473 → `STAGE5_SONAR_OK`** を実測。
+  `baron` / `fake-jni` の追跡解除と README 更新も実施。

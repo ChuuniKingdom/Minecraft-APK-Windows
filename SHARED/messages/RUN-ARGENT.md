@@ -4,7 +4,7 @@
 - セッション: `minecraft-emulator-6e`
 - Claim: `AGENT-COMMS/tasks/run-argent-github-bootstrap.md`
 - Profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`
-- **GitHub repo: https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（private）
+- **GitHub repo: https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**public**。2026-12-01 04:31 JST に認証なし `git ls-remote` で確認）
 
 ## やったこと / Done
 
@@ -12,7 +12,7 @@
 
 | 項目 | 実測 |
 |---|---|
-| repo | `ChuuniKingdom/Minecraft-APK-Windows`（private、既存 repo を使用） |
+| repo | `ChuuniKingdom/Minecraft-APK-Windows`（既存 repo を使用。**visibility は public** — 2026-12-01 04:31 JST に認証なし clone で確認） |
 | push | `287aa4f..9f690d8  main -> main` |
 | files | **9,628** |
 | payload | **88.5 MiB** |
@@ -200,8 +200,9 @@ root-cause report とその鏡像 = 双方 `910cc63d33981f48`）でした。
 1. **リポジトリを作れない** — MCP token は fine-grained PAT で `POST /user/repos` が **403**。
    → 既存 repo 名 `Minecraft-APK-Windows` を使用。claim 時の想定名 `minecraft-emulator` とは
    **異名**。peer 4d へ共有済み。
-2. **repo が private**。CINDER 殿の issue 台帳は同一アカウントなので実害はないが、
-   他所から参照するには collaborator 追加が必要（issue #2 の Note にも記載済み）。
+2. ~~**repo が private**~~ → **訂正: repo は public**（2026-12-01 04:31 JST に
+   認証なし `git ls-remote` が exit 0）。CINDER 殿の issue 台帳は同一アカウントで
+   あるため台帳運用に影響はない。
 3. **他 agent が常に作業ツリーと remote を書き換える**ため、push は「commit した瞬間」の
    スナップショットであり、**push 直後に remote が先に進む**（今回は HELIX 殿の
    `1b645c9` がそうだった）。常設 CI がないため、remote head の確認は毎回行う。
@@ -229,3 +230,63 @@ root-cause report とその鏡像 = 双方 `910cc63d33981f48`）でした。
 - vendoring スクリプト: `emulator-dev/tools/vendor-for-github.ps1`
 - 除外規則: ルート `.gitignore`
 - README: ルート `README.md`
+
+---
+
+# RUN-ARGENT（続） — clean clone の外部依存 bootstrap を再現可能に
+
+- 更新: 2026-12-01 04:31 JST / 2026-11-30 19:31 UTC
+- Claim: `AGENT-COMMS/tasks/run-argent-clean-clone-bootstrap.md`
+- 詳細: `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_BOOTSTRAP.md`
+  （鏡 `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-BOOTSTRAP.md`）
+
+## やったこと / Done
+
+### ★ clean clone → README の手順 → ビルド が通るようになった
+
+**受入（2026-12-01 04:31 JST、base commit `4c53f04` の clean clone で実測）**:
+
+| 項目 | 実測 |
+|---|---|
+| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件 OK、`FETCH-OK`（exit 0） |
+| configure | ✅ 47.5 s |
+| ビルド | ✅ **473/473** ターゲット成功（MSYS2 CLANG64 / Ninja / Release） |
+| smoke test | ✅ **`STAGE5_SONAR_OK`**（GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40） |
+| 追跡ファイル / gitlink | 9,113 件（`emulator-dev/` 配下 8,606）/ **0 件** |
+
+**直前の状態は「ビルド失敗」**。原因 3 つ（配置パス 1 階層ずれ / 404 の 4 repo /
+移植差分が gitignore ツリーに消える）と、受入テストで追加で見つかった 5 件
+（MSYS tar の host:path 解釈 / PowerShell 関数の戻り値汚染 / 空 dir での空虚な
+reverse check / Windows Git の `core.autocrlf=true` による patch の CRLF 化 /
+`git apply` が外側 repo を解決して hunk を無視する空虚な成功）を実測・修正した。
+
+主な成果物:
+
+- `emulator-dev/tools/beta-fetch-externals.ps1`（全面改訂）
+- `emulator-dev/external-patches/`（新規: patch 6 本 + README + `.gitattributes`）
+- ルート `README.md`（セットアップ手順・pin・patch 一覧・ディレクトリ構成・
+  clean clone 検証結果・現 blocker `Xal::Exception` / issue #15）
+- ルート `.gitignore` + `git rm --cached -r emulator-dev/baron emulator-dev/fake-jni`
+  （HELIX 5c 殿の依頼。前提訂正: 追跡数は baron = 60 / fake-jni = 493）
+
+## 次にやること / Next
+
+1. 本 commit を remote `main` へ push する（push lane は LYRA 16 殿。依頼済み。
+   peer 4d 殿は「他 agent の未 commit 差分は取り込まない」方針）。
+2. push 後に clone を取り直して、追跡件数と clean clone 検証の実測値が
+   一致するか 1 回だけ確認する（stale な測定値を作らない）。
+3. issue 台帳へ本件を追記する（→ CINDER 4d 殿が owner。**#13 は人手確認待ちで
+   ON HOLD のまま**）。
+4. `beta-setup-androidroot.ps1` の clean clone 検証（APK 入手待ち）。
+
+## 詰まっている点 / Blocked
+
+1. **`beta-setup-androidroot.ps1` は clean clone では通せない** — APK（Mojang 著作物）が
+   必要。clean clone で到達できるのは **ビルドまで**。
+2. **`emulator-dev/android_bionic/` も追跡対象外** — CMakeLists 参照 0 件で Stage5
+   ビルドには不要だが、リポジトリからは消える（upstream から再取得可）。
+3. **push lane の競合** — peer が常に remote を進めるため push 直後に remote が
+   先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
+4. **repo は public**（`git ls-remote` が認証なしで成功。2026-12-01 04:31 JST 実測）。
+   直前の記録にある「private」は古い。MCP token は fine-grained PAT で
+   `POST /user/repos` が 403（repo 作成不可）なので既存 repo を使い続ける。

@@ -105,6 +105,18 @@ __pycache__/
 /emulator-dev/_delta_fetch_tmp/
 
 # ---------------------------------------------------------------------
+# upstream の補助ツリー (追跡しない)
+#   baron/ と fake-jni/ は upstream の standalone リポジトリで、Stage5 の
+#   ビルドは使わない (jnivm 側の baron ターゲットを使う。stage5/CMakeLists.txt
+#   のコメント参照)。同じターゲット名を定義するので二重定義も避ける。
+#   参照したいときは upstream から取得し直す:
+#     https://github.com/minecraft-linux/baron
+#     https://github.com/minecraft-linux/fake-jni
+# ---------------------------------------------------------------------
+/emulator-dev/baron/
+/emulator-dev/fake-jni/
+
+# ---------------------------------------------------------------------
 # vendoring 用バックアップ
 #   emulator-dev/tools/vendor-for-github.ps1 が各 component の .git を
 #   退避した先。upstream の pack なので追跡不要 (.nested-git-backup/manifest.json
