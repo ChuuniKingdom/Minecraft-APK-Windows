@@ -750,7 +750,27 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
             Log::error("MinecraftUtils", "TelemetrySystemBase::start");
         }});
     } else if(pairipcore) {
-        auto sqlite3 = linker::dlopen(PathHelper::findDataFile("lib/" + std::string(PathHelper::getAbiDir()) + "/libsqliteX.so").c_str(), 0);
+        // HELIX 2026-12-01: libsqliteX.so is not part of this APK.
+        //
+        // PathHelper::findDataFile() throws when the file does not exist, and
+        // that exception used to escape as an unhandled C++ exception (the
+        // client aborted with "Failed to find data file:
+        // lib/x86_64/libsqliteX.so"). It only stayed hidden while
+        // libpairipcore.so could not be loaded at all, because this branch is
+        // only reached once pairip is there.
+        //
+        // The lookup is therefore non-throwing now. Measured on this APK:
+        // there is no libsqliteX.so anywhere, libmaesdk.so imports no sqlite3
+        // symbol at all (the guest's SQLite is statically linked into it) and
+        // libminecraftpe.so imports none either, so the host's sqlite3 interop
+        // hooks are not needed here.
+        std::string sqlite3_path;
+        try {
+            sqlite3_path = PathHelper::findDataFile("lib/" + std::string(PathHelper::getAbiDir()) + "/libsqliteX.so");
+        } catch(const std::exception&) {
+            sqlite3_path.clear();
+        }
+        auto sqlite3 = sqlite3_path.empty() ? nullptr : linker::dlopen(sqlite3_path.c_str(), 0);
         const char* sqlite3_symbols[] = {
             "sqlite3_release_memory",
             "sqlite3_vtab_in_next",
@@ -1037,6 +1057,8 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
                     Log::error("MinecraftUtils", "Failed to find symbol %s in sqlite3", sym);
                 }
             }
+        } else if(sqlite3_path.empty()) {
+            Log::info("MinecraftUtils", "libsqliteX.so is not part of this port, continuing without the host sqlite3 hooks");
         } else {
             Log::error("MinecraftUtils", "Failed to load sqlite3");
         }
