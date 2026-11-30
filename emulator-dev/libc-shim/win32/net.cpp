@@ -501,14 +501,58 @@ constexpr int kGuestStatusMask = kGuestOAccmode | kGuestOAppend | kGuestONonbloc
 std::mutex g_fd_flags_mutex;
 std::map<int, int> g_fd_flags;
 
-SHIM_SYSV int api_fcntl(int fd, int command, int argument) {
+// The guest's struct flock, as bionic defines it for x86_64:
+//
+//   struct flock { short l_type; short l_whence; off_t l_start; off_t l_len;
+//                  int l_pid; };
+//
+// The two shorts are followed by two 8-byte off_t, so the natural alignment
+// puts l_start at offset 8. The layout has to be reproduced exactly here,
+// because the guest passes a pointer to its own struct and the shim reads
+// the fields in place.
+//
+// This mirrors bionic::flock in libc-shim/src/file_misc.h, which is the
+// canonical definition for the POSIX build of the shim.
+struct GuestFlock {
+    short l_type;
+    short l_whence;
+    int64_t l_start;
+    int64_t l_len;
+    int32_t l_pid;
+};
+
+// The lock types of POSIX fcntl.
+constexpr short kFRdLck = 0;
+constexpr short kFWrLck = 1;
+constexpr short kFUnLck = 2;
+
+// The whence values of POSIX fcntl.
+constexpr short kSeekSet = 0;
+constexpr short kSeekCur = 1;
+constexpr short kSeekEnd = 2;
+
+// fcntl is variadic in bionic, but only ever with one trailing argument, so
+// a fixed three-argument callee is ABI-compatible: SysV hands the argument
+// over in the same register the guest used.
+//
+// The trailing argument is typed as a 64-bit value, not as an int, because
+// the lock commands take a pointer to the guest's struct flock. Under the
+// SysV ABI the third argument arrives in RDX, so a pointer survives
+// intact; an int parameter would have truncated it to 32 bits and the
+// shim would have read the lock request from an unrelated address.
+SHIM_SYSV int api_fcntl(int fd, int command, uint64_t argument) {
     // The guest ABI uses bionic's command values.
     constexpr int kFDupFD = 0;
     constexpr int kFGetFD = 1;
     constexpr int kFSetFD = 2;
     constexpr int kFGetFL = 3;
     constexpr int kFSetFL = 4;
+    constexpr int kFGetLK = 5;
+    constexpr int kFSetLK = 6;
+    constexpr int kFSetLKW = 7;
     constexpr int kFDupFDCloExec = 1030;
+    // The commands that take an int in the third slot rather than a pointer.
+    const int intArgument = static_cast<int>(static_cast<int32_t>(argument));
     switch (command) {
     case kFDupFD:
     case kFDupFDCloExec: {
@@ -516,7 +560,7 @@ SHIM_SYSV int api_fcntl(int fd, int command, int argument) {
         // _dup always hands out the lowest free one, so duplicate until the
         // result is high enough and throw the intermediate ones away.
         int result = _dup(fd);
-        while (result >= 0 && result < argument) {
+        while (result >= 0 && result < intArgument) {
             _close(result);
             result = _dup(fd);
         }
@@ -544,10 +588,10 @@ SHIM_SYSV int api_fcntl(int fd, int command, int argument) {
         }
         int flags = guest_fd_flags(fd);
         flags &= ~(kGuestOAppend | kGuestONonblock);
-        flags |= argument & (kGuestOAppend | kGuestONonblock);
+        flags |= intArgument & (kGuestOAppend | kGuestONonblock);
         note_guest_fd_flags(fd, flags);
         if (fd_is_socket(fd)) {
-            u_long enabled = (argument & kGuestONonblock) ? 1 : 0;
+            u_long enabled = (intArgument & kGuestONonblock) ? 1 : 0;
             if (ioctlsocket(static_cast<SOCKET>(handle), FIONBIO, &enabled) != 0) {
                 errno = EINVAL;
                 return -1;
@@ -555,6 +599,75 @@ SHIM_SYSV int api_fcntl(int fd, int command, int argument) {
         }
         // Linux accepts O_NONBLOCK on regular files (it is a no-op there),
         // so nothing else has to happen for non-socket descriptors.
+        return 0;
+    }
+    case kFGetLK: {
+        // POSIX record locks are held per process, so a lock request from
+        // this process never conflicts with a lock this process already
+        // holds, and F_GETLK only ever reports a lock held by *another*
+        // process. This port runs a single guest process, so there is no
+        // other process and the answer is always "unlocked".
+        //
+        // F_GETLK writes the answer back into the guest's struct flock, so
+        // the request has to be validated before it is touched.
+        if (!argument) {
+            errno = EINVAL;
+            return -1;
+        }
+        auto *lock = reinterpret_cast<GuestFlock *>(argument);
+        if (lock->l_type != kFRdLck && lock->l_type != kFWrLck) {
+            errno = EINVAL;
+            return -1;
+        }
+        lock->l_type = kFUnLck;
+        lock->l_pid = 0;
+        return 0;
+    }
+    case kFSetLK:
+    case kFSetLKW: {
+        // SQLite takes a POSIX advisory lock (fcntl F_SETLK) on the database
+        // file and on the "-shm" file that backs its write-ahead log. The
+        // lock is what lets several processes share a WAL safely; it is
+        // taken even when there is only one process, and the request used
+        // to fail here with EINVAL, which surfaced in the guest as
+        // "SQLITE_IOERR_LOCK (3850)".
+        //
+        // The request is answered the way POSIX answers it for a
+        // single-process world: a lock taken by this process never
+        // conflicts with itself, so the lock always succeeds and F_UNLCK
+        // always succeeds too. No byte-range lock is taken on the host.
+        //
+        // The alternative -- mapping the range onto LockFileEx -- is not
+        // just more code, it is also wrong for this port: Windows byte-range
+        // locks conflict between two handles of the same process, while
+        // POSIX record locks do not, so two connections of the same guest to
+        // the same database would deadlock against each other. Within one
+        // process SQLite already serialises its own connections, so the
+        // host lock buys nothing and can only hurt.
+        //
+        // The request is still validated, so that a malformed request is
+        // reported the way the guest expects instead of being silently
+        // accepted.
+        if (!argument) {
+            errno = EINVAL;
+            return -1;
+        }
+        intptr_t handle = _get_osfhandle(fd);
+        if (handle == -1 || handle == -2) {
+            errno = EBADF;
+            return -1;
+        }
+        auto *lock = reinterpret_cast<GuestFlock *>(argument);
+        if (lock->l_type != kFRdLck && lock->l_type != kFWrLck &&
+            lock->l_type != kFUnLck) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (lock->l_whence != kSeekSet && lock->l_whence != kSeekCur &&
+            lock->l_whence != kSeekEnd) {
+            errno = EINVAL;
+            return -1;
+        }
         return 0;
     }
     default:
