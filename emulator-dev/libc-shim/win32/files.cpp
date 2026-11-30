@@ -1,0 +1,606 @@
+#include <libc_shim.h>
+#include "abi.h"
+#include "path_rewrite.h"
+
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <fcntl.h>
+#include <io.h>
+#include <string>
+#include <sys/stat.h>
+#include <vector>
+#include <windows.h>
+#include <winioctl.h>
+
+namespace shim::win32 {
+namespace {
+
+struct bionic_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+// Exact Android x86_64 struct stat layout (not the LLP64 Windows stat layout).
+struct bionic_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t pad0;
+    uint64_t st_rdev;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    bionic_timespec st_atim;
+    bionic_timespec st_mtim;
+    bionic_timespec st_ctim;
+    int64_t reserved[3];
+};
+static_assert(sizeof(bionic_stat) == 144, "Android x86_64 stat ABI changed");
+
+std::wstring utf8_to_wide(const char* text) {
+    if (!text) return {};
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring result(static_cast<size_t>(size - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, result.data(), size);
+    return result;
+}
+
+// A guest path first goes through the client's redirection table (see
+// path_rewrite.h) and only then becomes a Windows path. Without the
+// redirection "/proc/cpuinfo" would be looked up as "C:\proc\cpuinfo" and the
+// guest's cpuinfo parser would fail and abort the game.
+std::wstring path_to_wide(const char* path) {
+    if (!path) return {};
+    const std::string rewritten = rewrite_path(path);
+    return utf8_to_wide(rewritten.c_str());
+}
+
+void copy_stat(const struct _stat64& source, bionic_stat* target) {
+    *target = {};
+    target->st_dev = source.st_dev;
+    target->st_ino = source.st_ino;
+    target->st_nlink = source.st_nlink;
+    target->st_mode = source.st_mode;
+    target->st_uid = source.st_uid;
+    target->st_gid = source.st_gid;
+    target->st_rdev = source.st_rdev;
+    target->st_size = source.st_size;
+    target->st_blksize = 4096;
+    target->st_blocks = (source.st_size + 511) / 512;
+    target->st_atim = {source.st_atime, 0};
+    target->st_mtim = {source.st_mtime, 0};
+    target->st_ctim = {source.st_ctime, 0};
+}
+
+SHIM_SYSV int api_open(const char* path, int android_flags, int mode) {
+    int flags = _O_BINARY | _O_NOINHERIT;
+    switch (android_flags & 3) {
+        case 0: flags |= _O_RDONLY; break;
+        case 1: flags |= _O_WRONLY; break;
+        case 2: flags |= _O_RDWR; break;
+        default: errno = EINVAL; return -1;
+    }
+    if (android_flags & 0x40) flags |= _O_CREAT;
+    if (android_flags & 0x80) flags |= _O_EXCL;
+    if (android_flags & 0x200) flags |= _O_TRUNC;
+    if (android_flags & 0x400) flags |= _O_APPEND;
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = _wopen(wide.c_str(), flags, mode);
+    if (fd >= 0) {
+        // ALPHA (Stage 5): remember the guest's own view of the flags so that
+        // fcntl(F_GETFL) can report Linux values back.
+        note_guest_fd_flags(fd, android_flags);
+    }
+    return fd;
+}
+
+SHIM_SYSV int api_close(int fd) {
+    // ALPHA (Stage 5): drop the tracked status flags before the descriptor
+    // number can be handed out again.
+    forget_guest_fd_flags(fd);
+    return _close(fd);
+}
+
+SHIM_SYSV intptr_t api_read(int fd, void* data, size_t size) {
+    if (size > 0x7ffff000) size = 0x7ffff000;
+    return _read(fd, data, static_cast<unsigned>(size));
+}
+
+SHIM_SYSV intptr_t api_write(int fd, const void* data, size_t size) {
+    if (size > 0x7ffff000) size = 0x7ffff000;
+    return _write(fd, data, static_cast<unsigned>(size));
+}
+
+SHIM_SYSV int64_t api_lseek(int fd, int64_t offset, int whence) {
+    return _lseeki64(fd, offset, whence);
+}
+
+SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct _stat64 value {};
+    int result = _wstat64(wide.c_str(), &value);
+    if (!result) copy_stat(value, output);
+    return result;
+}
+
+SHIM_SYSV int api_fstat(int fd, bionic_stat* output) {
+    struct _stat64 value {};
+    int result = _fstat64(fd, &value);
+    if (!result) copy_stat(value, output);
+    return result;
+}
+
+SHIM_SYSV int api_unlink(const char* path) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return _wunlink(wide.c_str());
+}
+
+SHIM_SYSV int api_mkdir(const char* path, int) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return _wmkdir(wide.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// ALPHA (Stage 5): the POSIX file calls that libc++_shared.so and
+// libminecraftpe.so import but the base shim did not cover.
+//
+// Windows has neither POSIX permission bits nor a symlink-friendly API, so
+// the mapping is: mode -> read-only attribute, symlinks -> reparse points.
+// ---------------------------------------------------------------------------
+
+// Resolves the path behind a descriptor (needed by fchmod).
+bool path_of_fd(int fd, std::wstring& out) {
+    intptr_t handle = _get_osfhandle(fd);
+    if (handle == -1)
+        return false;
+    HANDLE file = reinterpret_cast<HANDLE>(handle);
+    DWORD needed = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed == 0)
+        return false;
+    std::wstring buffer(needed, L'\0');
+    DWORD written = GetFinalPathNameByHandleW(file, buffer.data(), needed,
+                                               FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (written == 0 || written >= needed)
+        return false;
+    buffer.resize(written);
+    // Strip the "\\?\" prefix so the result is a normal drive path.
+    if (buffer.size() > 4 && buffer.compare(0, 4, L"\\\\?\\") == 0)
+        buffer.erase(0, 4);
+    out = buffer;
+    return true;
+}
+
+// Windows only knows the read-only attribute.
+int set_readonly(const std::wstring& path, bool read_only) {
+    DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (read_only)
+        attributes |= FILE_ATTRIBUTE_READONLY;
+    else
+        attributes &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+    if (!SetFileAttributesW(path.c_str(), attributes)) {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+SHIM_SYSV int api_fchmod(int fd, int mode) {
+    std::wstring path;
+    if (!path_of_fd(fd, path)) {
+        errno = EBADF;
+        return -1;
+    }
+    return set_readonly(path, (mode & 0200) == 0);
+}
+
+SHIM_SYSV int api_fchmodat(int dirfd, const char* path, int mode, int flags) {
+    (void)dirfd;
+    (void)flags;
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return set_readonly(wide, (mode & 0200) == 0);
+}
+
+SHIM_SYSV int api_openat(int dirfd, const char* path, int android_flags, int mode) {
+    // Windows cannot resolve a directory-relative path from a descriptor, so
+    // relative paths fall back to the process working directory.
+    (void)dirfd;
+    return api_open(path, android_flags, mode);
+}
+
+SHIM_SYSV int api_unlinkat(int dirfd, const char* path, int flags) {
+    (void)dirfd;
+    (void)flags;
+    return api_unlink(path);
+}
+
+SHIM_SYSV int api_truncate(const char* path, int64_t length) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE file = CreateFileW(wide.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        errno = ENOENT;
+        return -1;
+    }
+    LARGE_INTEGER end;
+    end.QuadPart = length;
+    bool ok = SetFilePointerEx(file, end, nullptr, FILE_BEGIN) && SetEndOfFile(file);
+    CloseHandle(file);
+    if (!ok) {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+SHIM_SYSV int api_symlink(const char* target, const char* linkpath) {
+    std::wstring wide_target = path_to_wide(target);
+    std::wstring wide_link = path_to_wide(linkpath);
+    if (wide_target.empty() || wide_link.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    DWORD flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    if (CreateSymbolicLinkW(wide_link.c_str(), wide_target.c_str(), flags))
+        return 0;
+    // Retry as a directory link when the target is a directory.
+    if (CreateSymbolicLinkW(wide_link.c_str(), wide_target.c_str(), flags | SYMBOLIC_LINK_FLAG_DIRECTORY))
+        return 0;
+    errno = EACCES;
+    return -1;
+}
+
+SHIM_SYSV int api_link(const char* oldpath, const char* newpath) {
+    std::wstring wide_old = path_to_wide(oldpath);
+    std::wstring wide_new = path_to_wide(newpath);
+    if (wide_old.empty() || wide_new.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (CreateHardLinkW(wide_new.c_str(), wide_old.c_str(), nullptr))
+        return 0;
+    errno = EEXIST;
+    return -1;
+}
+
+SHIM_SYSV int api_readlink(const char* path, char* buffer, size_t size) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!buffer) {
+        errno = EINVAL;
+        return -1;
+    }
+    HANDLE file = CreateFileW(wide.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        errno = ENOENT;
+        return -1;
+    }
+    std::vector<unsigned char> data(16 * 1024);
+    DWORD returned = 0;
+    bool ok = DeviceIoControl(file, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
+                               static_cast<DWORD>(data.size()), &returned, nullptr);
+    CloseHandle(file);
+    if (!ok || returned < 8) {
+        errno = EINVAL;
+        return -1;
+    }
+    // clang's MinGW headers expose the generic GUID reparse structure but
+    // omit the older named symlink/mount-point structures. Decode the stable
+    // on-disk layout directly so this remains compatible with MSVC headers.
+    uint32_t tag = 0;
+    memcpy(&tag, data.data(), sizeof(tag));
+    size_t path_buffer_offset = 0;
+    if (tag == IO_REPARSE_TAG_SYMLINK) {
+        path_buffer_offset = 20;  // Flags + PathBuffer
+    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
+        path_buffer_offset = 16;  // PathBuffer
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+
+    uint16_t substitute_name_offset = 0;
+    uint16_t substitute_name_length = 0;
+    memcpy(&substitute_name_offset, data.data() + 8, sizeof(substitute_name_offset));
+    memcpy(&substitute_name_length, data.data() + 10, sizeof(substitute_name_length));
+    if ((substitute_name_length % sizeof(wchar_t)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t name_offset = path_buffer_offset + substitute_name_offset;
+    if (name_offset > returned || substitute_name_length > returned - name_offset) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    std::wstring name;
+    name.resize(substitute_name_length / sizeof(wchar_t));
+    if (!name.empty()) {
+        memcpy(name.data(), data.data() + name_offset, substitute_name_length);
+    }
+    std::string text;
+    if (!name.empty()) {
+        int needed = WideCharToMultiByte(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()),
+                                         nullptr, 0, nullptr, nullptr);
+        if (needed > 0) {
+            text.resize(static_cast<size_t>(needed));
+            WideCharToMultiByte(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()),
+                                text.data(), needed, nullptr, nullptr);
+        }
+    }
+    size_t copy = text.size() < size ? text.size() : size;
+    memcpy(buffer, text.data(), copy);
+    if (copy < size)
+        buffer[copy] = '\0';
+    return static_cast<int>(copy);
+}
+
+SHIM_SYSV void* api_realpath(const char* path, char* resolved) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    DWORD needed = GetFullPathNameW(wide.c_str(), 0, nullptr, nullptr);
+    if (needed == 0) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    std::wstring full(needed, L'\0');
+    DWORD written = GetFullPathNameW(wide.c_str(), needed, full.data(), nullptr);
+    if (written == 0) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    full.resize(written);
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    std::string text(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, text.data(), bytes, nullptr, nullptr);
+    text.resize(static_cast<size_t>(bytes - 1));
+    if (resolved) {
+        memcpy(resolved, text.c_str(), text.size() + 1);
+        return resolved;
+    }
+    char* out = static_cast<char*>(malloc(text.size() + 1));
+    if (!out) {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    memcpy(out, text.c_str(), text.size() + 1);
+    return out;
+}
+
+// bionic's struct statvfs (x86_64): 11 eight-byte members.
+struct bionic_statvfs {
+    uint64_t f_bsize;
+    uint64_t f_frsize;
+    uint64_t f_blocks;
+    uint64_t f_bfree;
+    uint64_t f_bavail;
+    uint64_t f_files;
+    uint64_t f_ffree;
+    uint64_t f_favail;
+    uint64_t f_fsid;
+    uint64_t f_flag;
+    uint64_t f_namemax;
+};
+static_assert(sizeof(bionic_statvfs) == 88, "statvfs ABI changed");
+
+SHIM_SYSV int api_statvfs(const char* path, void* output) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    auto* out = static_cast<bionic_statvfs*>(output);
+    if (!out) {
+        errno = EINVAL;
+        return -1;
+    }
+    ULARGE_INTEGER available, total, free_bytes;
+    if (!GetDiskFreeSpaceExW(wide.c_str(), &available, &total, &free_bytes)) {
+        errno = ENOENT;
+        return -1;
+    }
+    *out = {};
+    out->f_bsize = 4096;
+    out->f_frsize = 4096;
+    out->f_blocks = total.QuadPart / 4096;
+    out->f_bfree = free_bytes.QuadPart / 4096;
+    out->f_bavail = available.QuadPart / 4096;
+    out->f_namemax = 255;
+    return 0;
+}
+
+SHIM_SYSV long api_pathconf(const char* path, int name) {
+    (void)path;
+    switch (name) {
+    case 1: return 127;          // _PC_LINK_MAX
+    case 4: return 255;          // _PC_NAME_MAX
+    case 5: return 32767;        // _PC_PATH_MAX
+    case 9: return 64;           // _PC_FILESIZEBITS
+    case 17: return 2147483647;  // _PC_SSIZE_MAX
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+SHIM_SYSV int64_t api_sendfile(int out_fd, int in_fd, int64_t* offset, size_t count) {
+    if (count == 0)
+        return 0;
+    std::vector<char> buffer(count);
+    if (offset)
+        _lseeki64(in_fd, *offset, SEEK_SET);
+    int64_t total = 0;
+    while (static_cast<size_t>(total) < count) {
+        int got = _read(in_fd, buffer.data(), static_cast<unsigned>(count - static_cast<size_t>(total)));
+        if (got <= 0)
+            break;
+        int written = 0;
+        while (written < got) {
+            int put = _write(out_fd, buffer.data() + written, static_cast<unsigned>(got - written));
+            if (put <= 0)
+                return total;
+            written += put;
+        }
+        total += got;
+    }
+    if (offset)
+        *offset += total;
+    return total;
+}
+
+// Unix epoch (seconds) -> Windows FILETIME (100ns units since 1601).
+FILETIME unix_to_filetime(int64_t seconds, int64_t sub_100ns) {
+    FILETIME result;
+    ULARGE_INTEGER value;
+    value.QuadPart = (static_cast<ULONGLONG>(seconds + 11644473600LL) * 10000000ULL) +
+                     static_cast<ULONGLONG>(sub_100ns);
+    result.dwLowDateTime = value.LowPart;
+    result.dwHighDateTime = value.HighPart;
+    return result;
+}
+
+int set_times(const char* path, int64_t access_seconds, int64_t access_sub,
+              int64_t write_seconds, int64_t write_sub, bool sub_is_nanoseconds) {
+    std::wstring wide = path_to_wide(path);
+    if (wide.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    int64_t access_units = sub_is_nanoseconds ? access_sub / 100 : access_sub * 10000;
+    int64_t write_units = sub_is_nanoseconds ? write_sub / 100 : write_sub * 10000;
+    FILETIME access = unix_to_filetime(access_seconds, access_units);
+    FILETIME write = unix_to_filetime(write_seconds, write_units);
+    FILETIME creation = write;
+    HANDLE file = CreateFileW(wide.c_str(), FILE_WRITE_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        errno = ENOENT;
+        return -1;
+    }
+    bool ok = SetFileTime(file, &creation, &access, &write);
+    CloseHandle(file);
+    if (!ok) {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+SHIM_SYSV int api_utimes(const char* path, const void* times) {
+    // times is { tv_sec, tv_usec } x2 in the guest's 64-bit long layout, or
+    // null for "now".
+    SYSTEMTIME now;
+    GetSystemTime(&now);
+    FILETIME current;
+    SystemTimeToFileTime(&now, &current);
+    ULARGE_INTEGER value;
+    value.LowPart = current.dwLowDateTime;
+    value.HighPart = current.dwHighDateTime;
+    int64_t seconds = static_cast<int64_t>(value.QuadPart / 10000000ULL) - 11644473600LL;
+    if (!times)
+        return set_times(path, seconds, 0, seconds, 0, false);
+    auto* values = static_cast<const long long*>(times);
+    return set_times(path, values[0], values[1], values[2], values[3], false);
+}
+
+SHIM_SYSV int api_utimensat(int dirfd, const char* path, const void* times, int flags) {
+    // times is { tv_sec, tv_nsec } x2.
+    (void)dirfd;
+    (void)flags;
+    SYSTEMTIME now;
+    GetSystemTime(&now);
+    FILETIME current;
+    SystemTimeToFileTime(&now, &current);
+    ULARGE_INTEGER value;
+    value.LowPart = current.dwLowDateTime;
+    value.HighPart = current.dwHighDateTime;
+    int64_t seconds = static_cast<int64_t>(value.QuadPart / 10000000ULL) - 11644473600LL;
+    if (!times)
+        return set_times(path, seconds, 0, seconds, 0, true);
+    auto* values = static_cast<const long long*>(times);
+    return set_times(path, values[0], values[1], values[2], values[3], true);
+}
+
+} // namespace
+
+void add_file_symbols(std::vector<shimmed_symbol>& list) {
+    list.insert(list.end(), {
+        {"open", (void*)api_open},
+        {"open64", (void*)api_open},
+        {"close", (void*)api_close},
+        {"read", (void*)api_read},
+        {"write", (void*)api_write},
+        {"lseek", (void*)api_lseek},
+        {"lseek64", (void*)api_lseek},
+        {"stat", (void*)api_stat},
+        {"stat64", (void*)api_stat},
+        {"lstat", (void*)api_stat},
+        {"lstat64", (void*)api_stat},
+        {"fstat", (void*)api_fstat},
+        {"fstat64", (void*)api_fstat},
+        {"unlink", (void*)api_unlink},
+        {"mkdir", (void*)api_mkdir},
+        // ALPHA (Stage 5): closure gap, see the block comment above.
+        {"openat", (void*)api_openat},
+        {"unlinkat", (void*)api_unlinkat},
+        {"fchmod", (void*)api_fchmod},
+        {"fchmodat", (void*)api_fchmodat},
+        {"readlink", (void*)api_readlink},
+        {"realpath", (void*)api_realpath},
+        {"symlink", (void*)api_symlink},
+        {"link", (void*)api_link},
+        {"truncate", (void*)api_truncate},
+        {"statvfs", (void*)api_statvfs},
+        {"pathconf", (void*)api_pathconf},
+        {"sendfile", (void*)api_sendfile},
+        {"utimes", (void*)api_utimes},
+        {"utimensat", (void*)api_utimensat},
+    });
+}
+
+} // namespace shim::win32

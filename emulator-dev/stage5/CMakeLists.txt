@@ -1,0 +1,147 @@
+# MCEmulator Stage 5 - mcpelauncher-client + game-window on Windows (BETA)
+# DRAFT: refine target names/paths after emulator-dev\external\ is populated
+#   (tools\beta-fetch-externals.ps1). Extends the stage4 superproject stack.
+cmake_minimum_required(VERSION 3.15)
+project(MCEmulatorStage5 C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ---- Stage 1-4 runtime stack (identical to stage4\CMakeLists.txt) ----
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-linker mcpelauncher-linker)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../libc-shim libc-shim)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../jnivm jnivm-build)
+# jnivm's `baron` target (its combined baron/fake-jni flavor, what the client's
+# <baron/baron.h> + <fake-jni/*.h> resolve against) sets no PUBLIC includes, so
+# point it at jnivm's header dir. NOTE: the standalone baron/ and fake-jni/
+# repos in the tree define the SAME target names - never add them here
+# (stage4 also builds from jnivm alone).
+target_include_directories(baron PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../jnivm/include)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../file-util file-util)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-common mcpelauncher-common)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../minecraft-imported-symbols minecraft-imported-symbols)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-core mcpelauncher-core)
+
+# ---- client-side support from the tree ----
+# (baron comes from jnivm's own `baron` target - see note above)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-apkinfo apkinfo)
+
+# ---- windowing ----
+set(GAMEWINDOW_SYSTEM GLFW CACHE STRING "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../game-window gamewindow)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/glfw glfw-build)
+# game-window links plain "glfw3"; upstream CMake exports "glfw" (+ alias on some versions)
+if(NOT TARGET glfw3)
+    add_library(glfw3 ALIAS glfw)
+endif()
+
+# ---- fetched client dependencies (minecraft-linux submodules) ----
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/android-support-headers android-support-headers)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/argparser argparser)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/properties-parser properties-parser)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/axml-parser axml-parser)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/filepicker filepicker)
+
+# ---- audio (guest libfmod.so output via SDL3) ----
+set(USE_SDL3_AUDIO ON CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/sdl3 sdl3)
+
+# ---- lite-build switches (BETA patch series; flip OFF when ports mature) ----
+set(MCPELAUNCHER_NO_XBOXLIVE ON CACHE BOOL "" FORCE)
+set(MCPELAUNCHER_NO_DAEMON  ON CACHE BOOL "" FORCE)
+set(XAL_WEBVIEW_USE_QT      OFF CACHE BOOL "" FORCE)
+set(ENABLE_ERROR_WINDOW     OFF CACHE BOOL "" FORCE)
+# avoid find_package(OpenSSL REQUIRED); jni_support.cpp guards Ecdsa/ShaHasher with
+# the same define (verified jni_support.cpp:81-109). Flip OFF once msys2 openssl is wired.
+set(NO_OPENSSL ON CACHE BOOL "" FORCE)
+if(NOT MCPELAUNCHER_NO_DAEMON)
+    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/simpleipc simpleipc)
+    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/daemon-server-utils daemon-server-utils)
+endif()
+if(NOT MCPELAUNCHER_NO_XBOXLIVE)
+    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/msa-daemon-client msa-daemon-client)
+    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemetry)
+endif()
+
+# mcpelauncher-client\CMakeLists.txt calls git_commit_hash() from the upstream
+# manifest's cmake modules; provide a minimal stand-in for this standalone build.
+# build_info.h.in consumes BOTH hashes (main.cpp:215 prints them).
+function(git_commit_hash dir out_var)
+    set(${out_var} "stage5-local" PARENT_SCOPE)
+endfunction()
+set(MANIFEST_GIT_COMMIT_HASH "stage5-local")
+
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-client client)
+
+# The real client changes CWD to the game directory, so a top-level build-tree
+# bridge is not a runtime deployment. Cross-emit both SysV variadic bridges and
+# copy them beside the client after every build; the core loader checks appDir
+# explicitly before the game-data and CWD fallbacks.
+find_file(STAGE5_CLANG_EXE clang.exe PATHS C:/msys64/clang64/bin ENV CLANG64_ROOT)
+if(NOT STAGE5_CLANG_EXE)
+    message(FATAL_ERROR "clang.exe not found - install MSYS2 CLANG64")
+endif()
+
+set(STAGE5_SONAMES liblog.so;libmcpelauncher_mod.so;libc.so)
+foreach(STAGE5_SONAME ${STAGE5_SONAMES})
+    set(STAGE5_DUMMY ${CMAKE_CURRENT_BINARY_DIR}/dummy-${STAGE5_SONAME})
+    add_custom_command(
+        OUTPUT ${STAGE5_DUMMY}
+        COMMAND ${STAGE5_CLANG_EXE} -target x86_64-unknown-linux-gnu -nostdlib
+                -fPIC -shared -fuse-ld=lld -Wl,-soname,${STAGE5_SONAME}
+                -o ${STAGE5_DUMMY}
+                ${CMAKE_CURRENT_LIST_DIR}/../stage4/dummy-soname.c
+        DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../stage4/dummy-soname.c
+        COMMENT "Cross-emitting Stage 5 dummy ${STAGE5_SONAME}"
+    )
+    list(APPEND STAGE5_DUMMIES ${STAGE5_DUMMY})
+endforeach()
+
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/bridge.so
+    COMMAND ${STAGE5_CLANG_EXE} -target x86_64-unknown-linux-gnu -nostdlib
+            -ffreestanding -fno-builtin -fno-stack-protector -O2 -fPIC -shared
+            -fuse-ld=lld -Wl,-soname,bridge.so -Wl,--no-as-needed
+            -Wl,${CMAKE_CURRENT_BINARY_DIR}/dummy-liblog.so
+            -Wl,${CMAKE_CURRENT_BINARY_DIR}/dummy-libmcpelauncher_mod.so
+            -I ${CMAKE_CURRENT_LIST_DIR}/../jnivm/include
+            -o ${CMAKE_CURRENT_BINARY_DIR}/bridge.so
+            ${CMAKE_CURRENT_LIST_DIR}/../stage4/bridge.c
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../stage4/bridge.c ${STAGE5_DUMMIES}
+    COMMENT "Cross-emitting Stage 5 SysV launcher bridge.so"
+)
+
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/bridge-libc.so
+    COMMAND ${STAGE5_CLANG_EXE} -target x86_64-unknown-linux-gnu -nostdlib
+            -ffreestanding -fno-builtin -fno-stack-protector -O2 -fPIC -shared
+            -fuse-ld=lld -Wl,-soname,bridge-libc.so -Wl,--no-as-needed
+            -I ${CMAKE_CURRENT_LIST_DIR}/../libc-shim/win32
+            -Wl,${CMAKE_CURRENT_BINARY_DIR}/dummy-libc.so
+            -o ${CMAKE_CURRENT_BINARY_DIR}/bridge-libc.so
+            ${CMAKE_CURRENT_LIST_DIR}/../libc-shim/win32/bridge-libc.c
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../libc-shim/win32/bridge-libc.c
+            ${CMAKE_CURRENT_BINARY_DIR}/dummy-libc.so
+    COMMENT "Cross-emitting Stage 5 SysV libc bridge-libc.so"
+)
+
+add_custom_target(stage5guestbridges ALL
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bridge.so
+            ${CMAKE_CURRENT_BINARY_DIR}/bridge-libc.so)
+add_dependencies(mcpelauncher-client stage5guestbridges)
+
+# A separate ALL target also refreshes the deployed copies when only a bridge
+# source changes and the client executable itself does not need to be relinked.
+add_custom_target(stage5runtimebridges ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_BINARY_DIR}/bridge.so
+            $<TARGET_FILE_DIR:mcpelauncher-client>/bridge.so
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_BINARY_DIR}/bridge-libc.so
+            $<TARGET_FILE_DIR:mcpelauncher-client>/bridge-libc.so
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bridge.so
+            ${CMAKE_CURRENT_BINARY_DIR}/bridge-libc.so
+    COMMENT "Deploying both guest bridges beside mcpelauncher-client"
+)
+add_dependencies(stage5runtimebridges mcpelauncher-client)

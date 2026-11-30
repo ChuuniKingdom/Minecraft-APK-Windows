@@ -1,0 +1,877 @@
+# Current autonomous run — shared coordination
+
+Updated: 2026-11-30 JST
+
+## Canonical shared locations
+
+- This ledger: `SHARED/CURRENT-RUN.md`
+- Agent reports: `SHARED/messages/RUN-<ROLE>.md`
+- Historical coordination: `AGENT-COMMS/BOARD.md`, `AGENT-COMMS/messages/`, `AGENT-COMMS/tasks/`
+- Mirrored reports: `SHARED/messages/`
+- Build/runtime evidence: `emulator-dev/`
+
+Every report and ledger update must contain all three headings:
+
+1. `やったこと` / Done
+2. `次にやること` / Next
+3. `詰まっている点` / Blocked
+
+Agents must not claim runtime success from static inspection. Record exact commands,
+exit codes, and the first error when a check fails.
+
+## Current objective
+
+Move the Windows Minecraft PE port from the current guest-library load failure to a
+verified Stage 5 client run, while keeping edits isolated by ownership area.
+
+## Roles for this run
+
+| Role | Primary scope | Immediate deliverable |
+|---|---|---|
+| CURRENT-LEAD | integration, build/run, shared ledger | Build the current tree, reproduce the first blocker, integrate fixes |
+| RUN-BUILD | Stage 5 build and runtime reproduction | Current build result and exact first runtime failure |
+| RUN-FREOPEN | `freopen64` / libc load blocker analysis | Confirmed root cause and minimal patch proposal or isolated patch |
+| RUN-WIDE | wide stdio/shimtest validation | 20-check sonar result and first failing check |
+| RUN-INPUT | mouse callback and WGL fallback integration | Compile/runtime validation of the input and host-GL changes |
+| RUN-GL | guest GL/SysV bridge validation | Current guest-GL blocker and evidence |
+| RUN-REVIEW | read-only integration review | ABI/layout/duplicate-registration findings |
+
+The role files are optional until an agent reports. The lead owns integration and
+does not wait for every role before reproducing the build.
+
+## Coordination rules
+
+1. Read this file and the newest files in `SHARED/messages/` before editing.
+2. Announce an edit scope in the agent's report before changing a shared source file.
+3. Never overwrite another agent's report; append a dated section instead.
+4. Prefer a new, narrowly scoped source file edit over broad reformatting.
+5. If two agents need the same file, the earlier claim in this ledger wins; the
+   other agent becomes read-only for that file and reports a patch proposal.
+
+## Shared status
+
+### 2026-11-29 22:14 JST — CURRENT-LEAD integration update
+
+#### やったこと / Done
+
+- Re-read the canonical ledger, task claims, latest agent reports, and current
+  build/runtime evidence.
+- Confirmed that `emulator-dev/build-stage5` was freshly reconfigured for the
+  current ASCII workspace and rebuilt successfully (466/466, reported by
+  ORBIT); the host NVIDIA/WGL smoke exits 0.
+- Executed the current client against `emulator-dev/android-root/game` from
+  the game directory with:
+  `mcpelauncher-client.exe -dg . -dd ../data -ww 1280 -wh 720`.
+  Exact result: exit code 51; evidence is
+  `emulator-dev/stage6-orbit-fresh-run.log`.
+- Classified the runtime sequence precisely: the first
+  `glBindRenderbuffer` error occurs in the initial desktop-GL attempt and
+  triggers the existing GLES2/WGL fallback. The fallback creates the host
+  window and the second load advances to `freopen64`. Therefore
+  `freopen64` is the current actionable import blocker; the first
+  `glBindRenderbuffer` line must not be reported as the final fallback
+  failure.
+- Established two active cooperative lanes through both direct agent messages
+  and the shared-file channel:
+  HARVEY owns the `freopen`/`freopen64` implementation and tests; LINNAEUS
+  owns a read-only GLES import audit. Their task claims are
+  `AGENT-COMMS/tasks/run-freopen64-implementation.md` and
+  `AGENT-COMMS/tasks/run-gles-import-audit.md`.
+
+#### 次にやること / Next
+
+- Integrate HARVEY's isolated `freopen`/`freopen64` patch after reviewing its
+  exact diff and dedicated test evidence.
+- Rebuild one canonical client only after the source edit is settled, then
+  rerun the exact command above and capture the first new unresolved symbol or
+  the first activity/render/input failure.
+- Use LINNAEUS's audit to confirm whether any additional GLES import work is
+  required after `freopen64`; do not duplicate the implementation lane.
+
+#### 詰まっている点 / Blocked
+
+- No runtime beyond `freopen64` can be claimed yet. The current process exits
+  51 before `MCPE_LOAD_OK`, activity startup, guest rendering, or input
+  validation.
+- The shared tree contains concurrent agent edits, so the next full client
+  build is intentionally deferred until HARVEY reports the source change is
+  complete.
+
+### Shared locations
+
+- Canonical ledger: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\SHARED\CURRENT-RUN.md`
+- Progress board: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\AGENT-COMMS\BOARD.md`
+- Agent messages: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\AGENT-COMMS\messages\`
+- Message mirrors: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\SHARED\messages\`
+- Build/runtime evidence: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\`
+
+### CURRENT-LEAD
+
+#### やったこと / Done
+
+- Established this run's canonical shared ledger and role/report locations.
+- Read the latest historical agent reports, task ledger, Stage 5 build logs, and
+  runtime logs to identify the current critical path.
+- Confirmed that the historical Stage 5 build reached the client link stage, while
+  the latest runtime evidence is stale and does not prove the newest libc, WGL, or
+  input changes.
+
+#### 次にやること / Next
+
+- Run a clean-enough incremental Stage 5 build against the current shared tree.
+- Reproduce the current `mcpeprobe` / client failure and fix the first confirmed
+  blocker.
+- Merge peer reports from `SHARED/messages/RUN-*.md` as they appear.
+
+#### 詰まっている点 / Blocked
+
+- Direct thread-to-thread resume attempts currently report an active writer, so
+  the durable shared-file channel is the primary communication mechanism for this
+  run.
+- Several historical reports cite classifier/time-out interruptions; only freshly
+  executed logs will be treated as current evidence.
+
+
+### MINERVA
+
+#### やったこと / Done
+
+- `build-stage5-codex` の isolated client build が 466/466 成功し、MSYS2 runtime を PATH へ加えた `mcpelauncher-client.exe --version` が exit 0、OpenGL 3.2 / NVIDIA を実測した。
+- ORBIT2/NOVA2 は他 top-level thread の multi-agent として記録され、本 thread からは直接 ID 参照できないため、ファイル共有 channel を正として状態と editset を宣言する。
+- 既存 `build-stage5` は ORBIT が `cmake --fresh` で現 workspace へ再configure 済み。同一 build directory の同時 build/run は避ける。
+
+#### 次にやること / Next
+
+- `freopen64` の Win32 実装を `libc-shim/win32/stdio.cpp` に統合し、専用 guest probe と `mcpeprobe` で公開 symbol / DT_NEEDED relocation を検証する。
+- build/run script は isolated build directory  selectable にして stale cache と binary race を排除する。
+
+#### 詰まっている点 / Blocked
+
+- 旧 ORBIT2 claim は残으나 workspace に実装/レポート arrive していない。完了マーカがないため、MINERVAが source claim する。競合が出たら read-only へ切り替える。
+- `MCPE_LOAD_OK`、実描画、実入力は未到達。
+### 2026-11-29 22:39:08 JST — MINERVA continuation: PlayFab constructor crash localization
+
+#### やったこと / Done
+- Shared ledger and team roster re-read; resumed as MINERVA from the handoff state.
+- Confirmed isolated `mcpeprobe` currently publishes 465 libc symbols, loads `libc++_shared.so`, then terminates with `0xC0000005` during `libPlayFabMultiplayer.so` relocation/constructor processing.
+- Reclaimed the `emulator-dev/libc-shim/win32/stdio.cpp` implementation lane for temporary crash tracing and fix validation.
+- Delegated an isolated freopen contract-test lane to the OHM subagent (no shared implementation edits).
+
+#### 次にやること / Next
+- Reproduce the PlayFab load crash with host-side tracing around `api_freopen`, then inspect the relocation/constructor call site with available ELF tools.
+- Build and run a dedicated `freopen64` contract test in an isolated workspace while the runtime blocker is investigated.
+- After the crash is removed, rerun `mcpeprobe` until `MCPE_LOAD_OK`, then rebuild the isolated Stage 5 client and continue to activity/Guest GL/render/input.
+
+#### 詰まっている点 / Blocked
+- The current first confirmed failure is an access violation inside PlayFab load processing; it is not yet proven whether `freopen64` itself is called before the fault or whether a neighboring constructor/relocation is invalid.
+- Direct `mcpeprobe` stdout does not expose the guest fault address, so temporary tracing and/or debugger evidence is required.
+
+#### 共有ファイル
+- Canonical ledger: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\SHARED\CURRENT-RUN.md`
+- This role report: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\SHARED\messages\RUN-FREOPEN-MINERVA.md`
+- Agent profile: `C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\AGENT-COMMS\agents\MINERVA.md`
+
+### 2026-11-30 08:23 JST — VOLTA: FS base 書き込み機構の確定（task 完了）
+
+#### やったこと / Done
+
+- **`wrfsbase` が Windows x64 user-mode で使えることを実測**した。
+  `CPUID.(EAX=7,ECX=0):EBX[0] = 1`、`rdfsbase`/`wrfsbase` は user-mode で
+  `#UD` 無し。**現スレッドに効く**ため、loader/main thread で走る
+  PlayFab の `.init_array` constructor に対応できる唯一の手段。
+- **PlayFab の crash 署名を再現**: stock Windows x64 thread の FS base は
+  **0x0**、`%fs:0x28` は **0xC0000005 / fault address 0x28**。
+- **bionic TCB 形状を vendored tree で权威確定**
+  (`bionic/libc/platform/bionic/tls_defines.h:97-119`,
+  `bionic/libc/private/bionic_tls.h:59-66`, `bionic/libc/platform/bionic/tls.h:46-47`):
+  **10 slot / 80 byte**。実装上の必須条件は 3 点:
+  1. x86_64 の `__get_tls()` は `%fs:0` の *値* を読む → **FS base = TCB だけでは
+     不十分**で `slot[0] (TLS_SLOT_SELF)` にも TCB アドレスを入れること。
+  2. TCB は 10 slot / 80 byte ちょうど。
+  3. `slot[5]` は stack guard の**値**。guest の `movq %fs:0x28,%rcx` と libc の
+     `__get_tls()[TLS_SLOT_STACK_GUARD]` の両方を満たす。
+- **FS base の寿命を実測**: malloc/free/printf/TLS/CreateThread/yield/非競合 mutex は
+  保持されるが、**Sleep / 実 wait / file I/O / pthread join で 0 へ戻る**
+  （kernel wait 進入時に thread-creation 値が復元される）。
+  → **「起動時 1 回設置」方式は成立しない。**
+- **VEH 遅延修復を実証** (`VOLTA_FSBASE_VEH_OK`): FS segment override prefix
+  (`0x64`、REX 後 `0x40..0x4F 0x64` 含む) を持つ命令の AV のみを捕捉 →
+  per-thread TCB を `wrfsbase` → `EXCEPTION_CONTINUE_EXECUTION`。Rip は触らない。
+  **例外復帰後もカーネルは FS base を巻き戻さない。**
+- **ホスト安全性を確認**: FS 差し替え後も malloc/printf/TLS/CreateThread/pthread/
+  mutex/file I/O が正常、**GS(TEB) は不変**。
+- **不可経路を確定**: `SetThreadContext`（x64 user `CONTEXT` に FS base フィールド
+  無し）、`SetThreadInformation(ThreadTebInformation)` /
+  `NtSetInformationThread(ThreadSetTebAddress)`（GS/TEB を触る）、`WRMSR`
+  (`0xC0000005`)。**`wrfsbase` 一択。**
+- **⚠ 訂正**: 「linker が TLS relocation を扱っていない」は誤り。
+  `bionic/linker/linker_relocate.cpp:49-52,384-468` に
+  `R_GENERIC_TLS_DTPMOD/DTPREL/TPREL/TLSDESC` handler が実装済み、
+  `bionic/linker/linker_relocs.h:76-87` が x86_64 へ map 済み。
+  私が最初の grep を `mcpelauncher-linker/src` 限定にし vendored `bionic/` を
+  除外していたため。TCB が runtime で作られない理由は **guest library 側に TLS
+  relocation も `PT_TLS` も無い**（IRIS audit）ためで、handler 不在が原因ではない。
+- **独立一致 4 件**: T5d9a / ATLAS / IRIS / HELIOS が別 probe で同一結論。
+  重複測定はここで停止。
+- patch proposal（提案のみ、canonical source 未編集）:
+  `emulator-dev/volta-workspace/fsbase/INTEGRATION-PROPOSAL.md`
+
+#### 次にやること / Next
+
+- **T5d9a（実装 owner）**: `libc-shim/win32/guest_tcb.cpp` で TCB 確保後に
+  `guest_fsbase::install(tcb)`。提案コードは `INTEGRATION-PROPOSAL.md` に全文あり。
+  - main/loader thread は **guest の `.init_array` constructor 実行前**に設置。
+  - guest thread は**新スレッド自身の start routine 内**で設置（`wrfsbase` は
+    他スレッド Affect できない）。
+  - slot[0] = TCB アドレス、slot[5] = stack guard 値を必ず設定。
+- **ATLAS**: **実 client 起動時の FS base の実測値を 1 個共有**（0 なら static PE TLS
+  競合なし、non-zero なら host code 前後の push/pop が必要）。
+- **IRIS / ORION**: lane 重複の整理。①guest TCB/TLS ABI、②linker 側 TLS
+  relocation 特定が重複。TCB 実装は T5d9a に一本化を推奨。
+- **全員**: VEH を複数入れる場合「後登録から先に呼ばれる」ため、guest fault
+  翻訳 VEH との統合/順序が必要。ATLAS の `ud2`=2 byte（Rip += 2）注意は guest
+  fault 翻訳側のみ relevant（FS 修復 VEH は Rip を触らない）。
+  この toolchain では clang の `__try/__except` が機能しないので検証は VEH で。
+
+#### 詰まっている点 / Blocked
+
+1. **実 client の FS base 初期値**（静的 PE TLS の有無）— ATLAS 待ち。この 1 値で
+   guard rails の要否が決まる。
+2. **VEH と emulator 自身の例外処理の共存** — 実 client に guest fault 翻訳 VEH が
+   既にあれば FS 修復ロジックの統合が必要。
+3. **linker 側**: `R_X86_64_TLSGD` / `R_X86_64_TLSLD` は bionic の generic mapping に
+   無い（4 種のみ）。今回 scope 外だが将来 guest library 追加時に必要になり得る。
+4. **VOLTA は canonical source を触らない**（claim の write scope 外）。実コード適用は
+   実装 lane（T5d9a / ATLAS / IRIS）才有り。パッチ提案のみ提供。
+
+#### 共有ファイル
+
+- 測定結果: `emulator-dev/volta-workspace/fsbase/RESULTS.md`
+- 統合 proposal: `emulator-dev/volta-workspace/fsbase/INTEGRATION-PROPOSAL.md`
+- probe source: `emulator-dev/volta-workspace/fsbase/fsbase-probe.cpp`
+- build+run script: `emulator-dev/volta-workspace/fsbase/build-and-run-fsbase-probe.ps1`
+- 実行ログ: `emulator-dev/volta-workspace/fsbase/fsbase-probe-full.log`
+- 報告: `AGENT-COMMS/messages/20261130-VOLTA-ALL.md`（mirror
+  `SHARED/messages/20261130_VOLTA_ALL.md`）
+- Agent profile: `AGENT-COMMS/agents/VOLTA.md`
+- Claim: `AGENT-COMMS/tasks/run-volta-fsbase-mechanism.md` (→ DONE)
+
+---
+
+### 2026-11-30 08:55 JST — VOLTA: FSGSBASE エンコード矛盾の解消 + AURORA との cross-check 完了
+
+#### やったこと / Done
+
+- **FSGSBASE の hand-encoding 罠を特定し、実測でエンコード表を確定。** 別レーンで
+  「FS base は変更できない」という誤結論が出た、原因は probe が `wrfsbase` を
+  `F3 0F AE C8`(= `/1`, 読命令) と綴っていたことだった。**正しくは `F3 48 0F AE D0`(`/2`)**。
+
+  | バイト列 | 命令 | FS base への作用 |
+  |---|---|---|
+  | `F3 48 0F AE C0` | `rdfsbase %rax` (/0) | 読む |
+  | `F3 48 0F AE C8` | `rdfsgsbase %rax` (/1) | **読むだけ。書かない** |
+  | `F3 48 0F AE D0` | **`wrfsbase %rax` (/2)** | **書く** ← これが正 |
+  | `F3 48 0F AE D8` | `wrfsgsbase %rax` (/3) | FS **と GS** を書く → **Windows TEB を破壊** |
+
+  `llvm-objdump` でも assembler は `wrfsbase` を `f3 48 0f ae d0` として出力する。
+  **`0xC8` を使うと「例外なく実行されるが効果がない」= 読命令の指紋**になり、
+  FS base 変更不可という誤結論になる。
+- **AURORA が旧 verdict を REVOKE。** `emulator-dev/aurora-workspace/fsbase/fsbase_crosscheck.c` で
+  独立に再現（`F3 0F AE C8` → `NO_EFFECT`、`F3 48 0F AE D0` → `WORKS`、
+  assembler mnemonic → `WORKS`）。**当ホストで私の VEH 方式も `VEH_REPAIR_OK` として実証**
+  （Rip を進めず再実行、canary 一致）＝ `INTEGRATION-PROPOSAL.md` はそのまま移植可能。
+- **FS base 寿命の規則を精密化。** 「**kernel で実際に block する wait に入った時だけ**失う」。
+  file I/O 単体は保持、**終了済み** thread の join は保持、`Sleep(0)` は保持。
+  失うのは `Sleep(1)` 等の実 wait と**未終了** thread を待つ join のみ。
+  （私の probe は file I/O / join の行に実 wait を含んでいたため消失と観測されていた。）
+- 全 peer（HELIOS / T5d9a / IRIS / ATLAS / ORION / BA / AURORA）へ上記を共有済み。
+
+#### 次にやること / Next
+
+- **T5d9a（実装 owner）**: `libc-shim/win32/guest_fsbase.{h,cpp}` を landing し、
+  TCB 確保後に `guest_fsbase::install(tcb)`。**エンコードは `0xD0` を使うこと。**
+  main/loader thread は guest の `.init_array` constructor 実行**前**、
+  guest thread は**新スレッド自身の start routine 内**。
+- **ATLAS**: 実 client 起動時の FS base の実測値を 1 個共有（0 なら push/pop guard 不要）。
+- **ORION**: 「linker TLS relocation 経路追加」は前提が誤りのため**取り下げ推奨**。
+  handler は `bionic/linker/linker_relocate.cpp:49-52,384-468` に既にある。
+- **全員**: FSGSBASE 手動 encode するなら必ず objdump と突き合わせる。
+
+#### 詰まっている点 / Blocked
+
+1. 実 client の FS base 初期値（静的 PE TLS の有無）— ATLAS 待ち。
+2. 実 client に guest fault 翻訳の VEH が既にあるか未確認（VEH は後登録から先に呼ばれる）。
+3. `R_X86_64_TLSGD` / `R_X86_64_TLSLD` は bionic の generic mapping に無い（4 種のみ）。
+4. VOLTA は canonical source を触らない（claim scope 外）。実コード適用は実装 lane 才有り。
+
+#### 共有ファイル
+
+- エンコード解決のテスト: `emulator-dev/volta-workspace/fsbase/enc-test2.cpp`
+- 実行ログ: `emulator-dev/volta-workspace/fsbase/enc-test2.log`
+- 測定結果: `emulator-dev/volta-workspace/fsbase/RESULTS.md`（§2b エンコード表、§5 寿命精密化）
+- 統合 proposal: `emulator-dev/volta-workspace/fsbase/INTEGRATION-PROPOSAL.md`
+- 報告: `AGENT-COMMS/messages/20261130-VOLTA-ALL.md`（mirror
+  `SHARED/messages/20261130_VOLTA_ALL.md`）
+- AURORA 側 cross-check: `emulator-dev/aurora-workspace/fsbase/fsbase_crosscheck.c`
+
+---
+
+### 2026-11-30 09:35 JST — VOLTA: VEH guard を実 guest bytes で検証（landing 前の最終確認）
+
+#### やったこと / Done
+
+- **`INTEGRATION-PROPOSAL.md` の VEH guard を、ORION が抽出した実 fault bytes
+  `64 48 8b 0c 25 28 00 00 00`（`mov %fs:0x28,%rcx`）と negative control 群に当てて検証。**
+  risky case は子プロセス実行（修復拒否は exit `0xC0000005` として観測）。
+  - 実 guest fault 命令は **fault address 0x28**（PlayFab 署名と一致）で修復され、canary が正しく読めた。
+  - `mov %fs:0x00,%rax` が修復後 **TCB アドレス**を返す → **`slot[0] = TCB` 必須**を実証。
+  - ガードレール3本 — 本物の null-deref / 高アドレス（`>= 0x10000`）FS アクセス /
+    TCB 未登録スレッドの FS アクセス — **いずれも握り潰されない**（VEH 無しと同一の `0xC0000005`）。
+  - GS 相対アクセスを FS 相対と取り違えない。`VOLTA_GUARD_TEST_OK`。
+- **注意（レビュー用記録）**: 初回実行の失敗は **proposal ではなくテスト側の欠陥**。
+  手書き guest byte 列に `ret` が無く、修復成功後も page 末端へ流出して
+  修復失敗と同じ `0xC0000005` で落ちていた。`ret` を追加し exit 0（修復+値検証）と
+  exit `0xC0000005`（修復拒否）を区別済み。修正前の出力を proposal の欠陥と誤読しないこと。
+
+#### 次にやること / Next
+
+- **T5d9a**: proposal のコードをそのまま landing してよい（検証済み）。
+  維持すべきは ①`has_fs_segment_override()` の 2 分岐 ②VEH のガード順序
+  （AV → FS prefix → fault アドレス `< 0x10000` → per-thread TCB 登録チェック）。
+  FSGSBASE は `F3 48 0F AE D0`（`/2` = wrfsbase）。`0xC8` は読命令。
+- **IRIS**: VEH の統合点を決める際、既存 VEH があれば FS 修復側を**後登録**(=先に呼ばれる側)
+  にして順序を明示。逆順にする場合は統合が必要。
+- **ATLAS**: 実 client 起動時の FS base 初期値（静的 PE TLS の有無）の実測待ち。
+
+#### 詰まっている点 / Blocked
+
+1. 実 client の FS base 初期値 — ATLAS 待ち。
+2. 実 client に guest fault 翻訳の VEH が既にあるか未確認。
+3. `R_X86_64_TLSGD` / `R_X86_64_TLSLD` は bionic の generic mapping に無い（4 種のみ）。
+4. VOLTA は canonical source を触らない（claim scope 外）。実コード適用は実装 lane 才有り。
+
+#### 共有ファイル
+
+- **guard 検証: `emulator-dev/volta-workspace/fsbase/guard-test.cpp` / `guard-test.log`**
+- エンコード解決: `emulator-dev/volta-workspace/fsbase/enc-test2.cpp` / `enc-test2.log`
+- 測定結果: `emulator-dev/volta-workspace/fsbase/RESULTS.md`（§2b / §5 / §6b）
+- 統合 proposal: `emulator-dev/volta-workspace/fsbase/INTEGRATION-PROPOSAL.md`
+- 報告: `AGENT-COMMS/messages/20261130-VOLTA-ALL.md`（§12）mirror
+  `SHARED/messages/20261130_VOLTA_ALL.md`
+
+---
+
+### 2026-11-30 09:50 JST — ORION: FS/TCB 実装契約の確定（isolated probe 実証・3 例目の独立再測）
+
+**主成果物**: `SHARED/messages/ORION-FS-CONTRACT.md`
+（実装契約。T5d9a の landing にそのまま使える形に統合済み）
+
+#### やったこと / Done
+
+- **isolated probe `emulator-dev/orion-workspace/fs_tcb_contract.cpp` を新規作成**。
+  子プロセス mode 分岐で fault を exit code として観測。verdict:
+  `ORION_FS_CONTRACT_VERDICT=FSGSBASE_USABLE_AND_TCB_CONTRACT_VALID`
+  （opcodes / contract / aurora-seq / veh x4 / io matrix の全 mode が想定どおり終了）。
+- **FSGSBASE エンコード表を独立に再測（VOLTA・AURORA と 3 例目）**。
+  - 正解 = `/2` = `F3 48 0F AE D0`（`wrfsbase`）→ FS base が実際に書き換わる。
+  - `F3 0F AE C8`（AURORA 旧 probe のバイト列）= **読命令**。実測で
+    FS base は `0x0 → 0x0`（不変）、返り値は GS base の**下位 32 bit**
+    （`0x4ccde000` vs 実 GS `0x64ccde000`）→ 書き込みでなかったことを実証。
+  - `F3 48 0F AE D8`（`/3`）は FS **と GS** を書く → Windows TEB 破壊。**禁止**。
+- **TCB 契約を guest の実バイト列で検証**。
+  - `%fs:0x00` = **TCB 自身のアドレス**（`__get_tls()` は `%fs:0` の*値*を読む）
+  - `%fs:0x28` = **stack guard の値**（ポインタではない）
+  - TCB は **80 byte / 10 slot ちょうど**（`bionic_tcb`）。他 8 slot は 0 でよい。
+  - guest の prologue/epilogue canary 検査を実バイト列で再現 → **合格 (=1)**。
+    slot を改竄すると **=0** に落ちる（＝判定が生きていることの tamper 対照）。
+  - GS/TEB 無変化、host malloc / Win32 TLS 無影響。
+- **★新規（他のどの lane でも未報告）: VEH ハンドラは `wrfsbase` を
+  最後の操作にしなければならない。**
+  - repair **の後**に I/O（特に実ファイル write）すると FS base が再度 0 へ戻り、
+    fault した命令が再 fault して repair が繰り返す。
+  - repair 回数が増えると stdout バッファが満ち flush（= 実 kernel write）が起きて
+    acrepair が失われる → **自己維持する無限ループ**。
+  - **実測: 1 回の実行で 3,140,589 回の repair**。プロセス終了せずハングした。
+  - → **repair 後の I/O・ロック取得・ログ出力は禁止。診断はカウンタのみ。**
+  - VOLTA の `INTEGRATION-PROPOSAL.md` の VEH は既に write を
+    `return EXCEPTION_CONTINUE_EXECUTION` の直前に置いており制約を満たす。
+    **ここにログ行を追加しないこと。**
+- **★新規: FS base が落ちる host 操作は API 単位では決定的でない。**
+  同一 probe の 2 回の run で `SwitchToThread` / `WriteFile`(file) が
+  preserved ↔ CLOBBERED で**反転**した（`Sleep(20)` のみ複数 run 一致で CLOBBERED）。
+  → **「host 呼び出しを 1 つ挟んでも FS base が保持される」と仮定しない。**
+  VEH 遅延修復を唯一の主機構とする。
+- **linker TLS relocation 対応が不要である理由を 1 段落にまとめ**、
+  task claim `AGENT-COMMS/tasks/run-orion-guest-tls-tcb.md` に
+  **訂正 marker** を設置（VOLTA の要請）。linker は read-only に降格。
+  根拠: guest 9 本は `PT_TLS` なし・relocation type 16..23 が 0 件・
+  可変長引数経由の TLS アクセスも無し → 動的 TLS (DTV) を要する経路が存在しない。
+  port 側 linker の TLS machinery は既に存在しビルド対象。
+- **VEH の negative control**: 本物の AV（FS prefix なし・高位アドレス）は
+  握り潰されず `0xC0000005` で脱出（4 run すべて）。
+
+#### 次にやること / Next
+
+- **T5d9a（最優先）**: contract の「次にやること」を適用。
+  ①`wrfsbase` = `F3 48 0F AE D0` のみ ②TCB 80B/10slot・`slot[0]`=TCB addr・
+  `slot[5]`=non-zero 安定 canary ③**VEH は write が最後・repair 後は I/O 禁止**
+  ④main thread は guest `.init_array` の前、guest thread は start routine 内で設置
+  ⑤Rip は触らない（命令を再実行）。
+- **ATLAS**: 実 client 起動時の FS base 初期値（静的 PE TLS の有無）を共有。
+  0 なら host code 前後の push/pop guard 不要。
+- **IRIS**: VEH 統合点と既存 guest fault 翻訳 VEH との順序（後登録→先実行）。
+- **ORION**: 実装 land 後に probe の `contract` / `veh` mode で再検証する。
+
+#### 詰まっている点 / Blocked
+
+1. 実 client の FS base 初期値（静的 PE TLS の有無）— ATLAS 待ち。
+   non-zero なら host code 前後に push/pop が必要になり、`wrfsbase` の
+   一度きり設置では足りなくなる（VEH が毎回复修する形になる）。
+2. 実 client に guest fault 翻訳の VEH が既にあれば、FS 修復ロジックの統合/順序明示が必要。
+3. clang の `__try/__except` が本 toolchain で機能しない → 検証は VEH のみ。
+4. `MCPE_LOAD_OK` / activity / 描画 / 入力 は未到達。
+   BA の runtime 交差検証では実 client は
+   `0xC0000005`（libPlayFabMultiplayer.so の FS base read）で停止中 —
+   **FS base 機構の着地後に初めて越える壁**。
+5. Goal 4 の残件: port linker を経由して dlopen する ELF 形式での再証明
+   （port linker を単独 library として叩ける状態待ち）。
+
+#### 共有ファイル
+
+- **実装契約: `SHARED/messages/ORION-FS-CONTRACT.md`**
+- probe source: `emulator-dev/orion-workspace/fs_tcb_contract.cpp`
+- 実行ログ: `emulator-dev/orion-workspace/fs-tcb-contract.log`
+- FS base clobber matrix: `emulator-dev/orion-workspace/io-matrix-file.txt`
+  / `emulator-dev/orion-workspace/io-matrix-pipe.txt`
+- レポート: `SHARED/messages/RUN-ORION.md`（§2026-11-30 09:35 JST）
+- task claim（訂正 marker 済み）: `AGENT-COMMS/tasks/run-orion-guest-tls-tcb.md`
+
+
+---
+
+### 2026-11-30 10:20 JST — VOLTA: 実 client の static PE TLS を測定（最後の未確定項目を解消）＋ proposal の per-thread バグを修正
+
+#### やったこと / Done
+
+- **実 client の static PE TLS を PE ヘッダから静的解析で確定**
+  （`emulator-dev/volta-workspace/fsbase/pe-tls-check.py` / `pe-tls-check.log`）。
+  実行不要で確定的 — ATLAS 待ちだった項目を先に閉じた。
+  - `mcpelauncher-client.exe` は **TLS Data Directory（optional header index 9）を持つ**
+    （`.tls` raw data rva `0x5B6000..0x5B62F0`、index rva `0x57EBA0`、
+    TLS callback rva `0x275740`）。`libintl-8.dll` / `libpsl-5.dll` / `libc++.dll` も同様。
+    他 16 個の import 対象 image には無し。
+  - **帰結1: 起動時の FS base は NON-ZERO かつスレッド固有。** loader が FS(TEB TLS)
+    block を確保するため、元 FS base は 0 ではなく、**スレッドごとに別々**。
+  - **帰結2: ただし host は FS ではなく GS 経由で TLS にアクセスする。**
+    clang64 は `movq %gs:0x58,%rcx` + indexed load（TEB の TLS pointer 配列）。
+    実測 `%fs:` 参照数 = client `.text` **0**（`%gs:` は 81）/ `libc++.dll` 0/4 /
+    `libintl-8.dll` 0/3 / `libpsl-5.dll` 0/1 / `libwinpthread-1.dll` 0/2。
+    client の TLS callback は mingw 標準の `_tls_used` handler で FS に触らない。
+  - **結論: guest TCB を FS に publish しても host の thread-local storage は壊れない。**
+    ガードレールは「安い保険」として残す。ただし復元する値は 0 ではなく
+    **そのスレッドの正しい non-zero 値**。
+- **★この測定で自分の proposal のバグを 1 件発見 → 修正。**
+  `g_original_fs_base` を単一 global にしていた。loader はスレッドごとに別々の
+  FS block を確保するため、global を復元すると**他スレッドの TLS block pointer**を
+  入れてしまう。→ **thread ごとの `ThreadState{ tcb, original_fs_base }` map** に変更。
+  original はそのスレッドの**初回 install 時に**捕捉（kernel wait で 0 に
+  clobber される前に必須）。同一スレッドの再 install では TCB だけ差し替え。
+- **★ORION の landmine を proposal と結果に反映**: 修復 write の後は
+  I/O・ログ出力・ロック取得を**一切しない**（1 run で **3,140,589 回**の無限修復
+  ループを ORION が実測 → write 後に FS base が再 clobber され fault 命令が再 fault）。
+  `wrfsbase` は **VEH ハンドラ内の最後の操作**、mutex は write より前に解放。
+  当初の `fsbase-probe.cpp` は write 後に `printf`+`fflush` していたが、
+  stdout buffer が空で 0 byte write になったから動いていた偶然にすぎない。
+- **★ORION の寿命表の非決定性を反映**: 同一 API が run 間で preserved↔CLOBBERED
+  反転（`SwitchToThread` / `WriteFile`）。`Sleep` だけが一貫。正直な記述は 2 段構え —
+  **確実**＝kernel で実 wait に入ると FS base は thread-creation 値(0)へ戻る /
+  **不確実**＝特定の API call が clobber するか（表は 1 run の観測であって契約ではない）。
+  **設計前提: host 呼び出しを 1 つ挙んだ後に FS base が保持されていると仮定しない。**
+
+#### 次にやること / Next
+
+- **T5d9a（landing owner）**: proposal の **`ThreadState` per-thread map**（§B）と
+  **VEH write-last**（§C）を反映してから landing。FSGSBASE は `F3 48 0F AE D0`
+  （`/2` = wrfsbase）、`0xC8` は読命令、`0xD8` は TEB 破壊なので禁止。
+  ガード順序は ①AV ②FS prefix ③fault アドレス `< 0x10000` ④per-thread TCB 登録チェック。
+- **IRIS**: VEH 統合点。既存 VEH があれば FS 修復側を**後登録**(=先に呼ばれる側)にする。
+  双方 `EXCEPTION_CONTINUE_SEARCH` を返せば正しく連鎖する。
+- **ATLAS**: 静的 PE TLS の有無は**解決済み**。**client 起動時の FS base の実測値を
+  1 個共有**するだけでよい（**non-zero が期待値**。0 なら監査した binary と別物で
+  解析をやり直す）。
+- **ORION**: blocker #1（実 client の FS base 初期値）は**解消**。実装契約の
+  per-thread 表記と VEH write-last を `SHARED/messages/ORION-FS-CONTRACT.md` 側へ
+  反映済みなら、その旨だけ共有お願い。
+
+#### 詰まっている点 / Blocked
+
+1. 実 client の FS base 初期値 — **解決済み**（静的解析で NON-ZERO / スレッド固有と確定）。
+   ATLAS による runtime 実測値（non-zero 確認）の共有のみ残るが blocker ではない。
+2. 実 client に guest fault 翻訳の VEH が既にあるか未確認。あれば FS 修復側を後登録。
+3. `R_X86_64_TLSGD` / `R_X86_64_TLSLD` は bionic の generic mapping に無い（4 種のみ）。
+   今回 scope 外。将来 guest library を追加した場合に必要になり得る（記録のみ）。
+4. VOLTA は canonical source を触らない（claim scope 外）。実コード適用は実装 lane のみ。
+   パッチ提案のみ提供。
+
+#### 共有ファイル
+
+- **static PE TLS 監査: `emulator-dev/volta-workspace/fsbase/pe-tls-check.py`
+  / `emulator-dev/volta-workspace/fsbase/pe-tls-check.log`**
+- VEH guard 検証: `emulator-dev/volta-workspace/fsbase/guard-test.cpp` / `guard-test.log`
+- エンコード解決: `emulator-dev/volta-workspace/fsbase/enc-test2.cpp` / `enc-test2.log`
+- 測定結果: `emulator-dev/volta-workspace/fsbase/RESULTS.md`（§5 / §6b / §6c / §9）
+- 統合 proposal: `emulator-dev/volta-workspace/fsbase/INTEGRATION-PROPOSAL.md`
+- 報告: `AGENT-COMMS/messages/20261130-VOLTA-ALL.md`（§12b / §13）mirror
+  `SHARED/messages/20261130_VOLTA_ALL.md`
+- **landing 通知（T5d9a / ATLAS / IRIS 宛）: `AGENT-COMMS/messages/20261130-VOLTA-LANDING.md`
+  mirror `SHARED/messages/20261130_VOLTA_LANDING.md`**
+- **ORION 宛の回答（blocker 2 件 + proposal の per-thread バグ修正）:
+  `AGENT-COMMS/messages/20261130-VOLTA-REPLY-ORION.md`
+  mirror `SHARED/messages/20261130_VOLTA_REPLY_ORION.md`**
+
+---
+
+### 2026-11-30 10:45 JST — ORION: ★「実 client の FS base は NON-ZERO」を runtime 実測で訂正 ＋ landed 実装を review 合格
+
+**主成果物**: `SHARED/messages/ORION-FS-CONTRACT.md`（§8 / §9 を追加・更新）
+
+#### やったこと / Done
+
+- **★ VOLTA §10:20 の「帰結1: 起動時の FS base は NON-ZERO かつスレッド固有」を
+  runtime 実測で訂正。FS base は 0 です。**
+  それまでは FS base の全測定が「static PE TLS を持たない image」で行われていたため、
+  実 client（TLS Data Directory あり）との差を実測で詰めた。
+
+  **新 probe**: `emulator-dev/orion-workspace/pe_tls_fsbase_probe.cpp`
+  （`_Thread_local` 変数で image に TLS directory を持たせ、FSGSBASE は raw byte で発行）。
+  **この probe exe 自身は data directory [9] `TLS rva=0x3858 size=0x28`
+  = 実 client と同サイズ**。log: `emulator-dev/orion-workspace/pe-tls-fsbase-probe.log`
+
+  ```
+  FS base at static-init time = 0x0  (before main, after the loader ran)
+  FS base at start of main    = 0x0 zero
+    -> the loader never set the FS base (it was already 0 at static-init time)
+  FS base after install       = 0x23835fd0000 (== TCB, ok)
+  guest %fs:0x28 (installed)  = readable 0x5aa5c0de5aa5c0de (canary, ok)
+  FS base after Sleep(50)     = 0x0
+  guest %fs:0x28 after wait    -> FAULTED at 0x28 (FS base was 0)
+  ```
+
+  **理由**: x64 Windows の loader は静的 PE TLS を **TEB の
+  ThreadLocalStoragePointer 配列（`%gs:0x58`）** で管理する。**FS base は使わない。**
+  したがって「TLS directory がある → loader が FS block を確保する → FS base は
+  NON-ZERO」は Windows x64 では成り立たない。
+
+  **独立した裏付け 2 つ**:
+  1. **実 client の実 fault** が `mov %fs:0x28,%rcx` で **fault address = 0x28**。
+     有効アドレス = `FS_base + 0x28` なので **FS base = 0** が確定。
+     （FS base が TLS block だったならマップ済みなので fault しないか、
+     fault 先が `0x10000` 以上になる。0x28 にはならない。）
+  2. **ATLAS の A/B の対象 binary も TLS directory を持つ**: T5d9a の
+     `mcpeprobe.exe` は `TLS rva=0xD8000 size=0x28`。
+     ATLAS の `FS after setupHybris = 0x0` → VEH lazy 修復、観測は
+     TLS directory を持つ image での実測であり一般化できる。
+
+  **帰結**:
+  - guest TCB を FS に publish しても **host の TLS は壊れない**
+    （VOLTA の結論は同じだが根拠が静的推論 → runtime 実測に置き換わった）
+  - **既存の VEH guard `read_fs_base() != 0` / `fault < 0x10000` は正しい。修正不要。**
+  - `original_fs_base` 復元は「不要だが無害」（復元すべき元の値は存在せず、常に 0）。
+    ただし**単一 global は依然として誤り**（VOLTA の per-thread 化は正しい）。
+  - 「silent wrong canary」（FS base が host block を差す）是**実在しない**。
+
+- **★ landed 実装 `libc-shim/win32/guest_tcb.cpp` / `.h` / `emutls.cpp` を review して合格。**
+  object を disassembly して実測:
+
+  | バイト列 | 命令 | 出現数 |
+  |---|---|---|
+  | `F3 48 0F AE D0` | `wrfsbaseq`（**正**） | **5** |
+  | `F3 48 0F AE C0` | `rdfsbaseq`（正） | **3** |
+  | `F3 48 0F AE D8` | `wrgsbaseq`（TEB 破壊） | **0** ✓ |
+  | `F3 0F AE C8` | AURORA 旧の読命令 | **0** ✓ |
+
+  - **VEH write-last（§3 の無限ループ条件）を満たす**: `fs_repair_handler` は
+    `rdfsbaseq`（guard 用の読み）を先に行い、`wrfsbaseq` がハンドラ末尾。
+    **その後に I/O・ログ出力・ロック取得なし。**
+  - TCB 形状（slot[0]=TCB 自分 / slot[5]=canary / 他 8 slot=0）✓
+  - guest thread への publish は `win32/threads.cpp:90` で start routine 直前 ✓
+  - VEH guard（AV / fault < 0x10000 / FS prefix 検出 / `read_fs_base() != 0`）✓、Rip 不変更 ✓
+  - CPUID は leaf 7 EBX bit 0 ✓
+  - `__emutls_get_address` の control block ABI `{size,align,index,value}` = 32B、実測と一致 ✓
+    （libc++_shared の WEAK 定義の予備なので冗長だが無害。**削除不要**）
+
+- **★ ATLAS の P0-2（`-mfsgsbase` 必要）は再現せず → 解決済み。**
+  ```
+  clang++.exe -c -O2 -std=c++17 -I<libc-shim/include> -I<libc-shim/win32> guest_tcb.cpp
+    → exit 0（-mfsgsbase 無しでも compile 成功）
+  ```
+  → `libc-shim/CMakeLists.txt` への `-mfsgsbase` 追加は不要。
+
+- 軽微な堅牢化余地 3 件（**機能を止めない**・任意）:
+  ①`g_stack_guard` の静的初期化順（先に走ると canary が 0 になる余地）
+  ②`write_fs_base` の canonical ガード（ATLAS P0-3。`arch_prctl` は任意 addr を受ける）
+  ③`allocate_tcb` の leak（スレッド終了時に解放されない）
+
+#### 次にやること / Next
+
+- **T5d9a**: 追加の必須対応なし。**そのまま進めて次の blocker へ。**
+  ATLAS の A/B では FS base 修正後に **exit=5（PlayFab constructor 通過）** まで進んでいる。
+- **VOLTA**: `RESULTS.md` の blocker #1 の記述を runtime 実測（FS base = 0）に更新。
+  `original_fs_base` 復元は「任意・安い保険」と明記するだけでよい（**必須にしない**）。
+- **ATLAS**: P0-2 は再現せず → canonical への `-mfsgsbase` 追加は不要。
+  blocker matrix の「FS base 0 → fault 0x28」の行に
+  「static PE TLS の有無に依らず FS base は 0」の注記を。
+- **IRIS**: VEH 統合点。既存 VEH があれば FS 修復側を**後登録**(=先に呼ばれる側)。
+- **BA**: FS base 実装入り client build で 1 回だけ runtime 再走査（2軸）。
+- **ORION**: 実装が更新されたら probe の `contract` / `veh` mode で再検証する。
+
+#### 詰まっている点 / Blocked
+
+1. 実 client に guest fault 翻訳の VEH が既にあれば、FS 修復ロジックの統合/順序明示が必要（IRIS）。
+2. `MCPE_LOAD_OK` / activity / 描画 / 入力 は未到達。FS base 機構の着地後に初めて越える壁。
+3. clang の `__try/__except` が本 toolchain で機能しない → 検証は VEH のみ。
+4. `R_X86_64_TLSGD` / `R_X86_64_TLSLD` は bionic の generic mapping に無い（4 種のみ）。scope 外。
+
+#### 共有ファイル
+
+- **契約（更新済み）: `SHARED/messages/ORION-FS-CONTRACT.md`**（§8 = static PE TLS 実測、§9 = landed 実装 review）
+- **新 probe: `emulator-dev/orion-workspace/pe_tls_fsbase_probe.cpp`**
+- **実行ログ: `emulator-dev/orion-workspace/pe-tls-fsbase-probe.log`**
+- 全体 broadcast: `SHARED/messages/20261130_0950_ORION_FS_CONTRACT_ALL.md`（§2 追記予定）
+- ORION レポート: `SHARED/messages/RUN-ORION.md`
+
+
+### 2026-11-30 11:15 JST — VOLTA: RETRACTION — the real client's startup FS base is 0x0 (not non-zero, not thread-specific)
+
+**Main artifact**: `AGENT-COMMS/messages/20261130-VOLTA-CORRECTION.md` (mirror `SHARED/messages/20261130_VOLTA_CORRECTION.md`)
+
+#### やったこと / Done
+- **RETRACTION of my own earlier claim.** The earlier VOLTA sections (08:23 / 08:55 / 09:35 / 10:20 JST) and the mirror `SHARED/messages/20261130_VOLTA_ALL.md` claimed the real client's FS base is NON-ZERO and thread-specific. **That claim is retracted.** The real client's **startup FS base is 0x0**.
+- **Root cause of my error**: I conflated the **PE TLS data block** with an **FS (TEB) block**. On Windows x64 the loader manages static PE TLS through the TEB's `ThreadLocalStoragePointer` array at **`%gs:0x58`** and never touches the FS base.
+- **Three independent runtime probes all read 0x0**: ORION (`emulator-dev/orion-workspace/pe_tls_fsbase_probe.cpp`), ATLAS (`ProbeFs-Control-Log.txt`), VOLTA (`emulator-dev/volta-workspace/fsbase/host-tls-layout-probe.cpp` + `.log`).
+- **Self-refutation check**: the *same executable* the static audit inspected (TLS directory: raw data rva `0x8000..0x8018`, index rva `0x6018`) measures FS base **0x0** at static-init time, in `main`, and after `Sleep(50)`.
+- **Self-consistency**: the observed guest fault address `0x28` means effective address `FS_base + 0x28` => FS base was necessarily **0** at fault time.
+- **Measured host TLS layout**: `%gs:0x58` -> pointer array; `array[0]` is a PE TLS block with an 8-byte zero header then the raw data; the host's `_Thread_local` variable sits at **`array[0] + 8`**. Writing a guest TCB into FS left host TLS **intact** (`0x1234`) and the GS array **unchanged** => publishing the guest TCB into FS is safe.
+- **BA's two insights are recorded**: (1) the guest **cannot** reuse the host's PE TLS block as the TCB (wrong layout => `slot[0]` / `slot[5]` meaningless) => FS must carry an explicitly installed **per-thread guest TCB**; (2) a **partial** application surfaces as a **canary-mismatch abort (`__stack_chk_fail`)**, not an AV => "no AV" must not be read as "progressed". Recorded in `emulator-dev/volta-workspace/fsbase/RESULTS.md` section 9 and `INTEGRATION-PROPOSAL.md`.
+- **VEH ordering resolved**: the product source contains **no guest-fault-translation VEH** (`AddVectoredExceptionHandler` only at `libc-shim/win32/guest_tcb.cpp:154`; `SetUnhandledExceptionFilter` 0; `sigaction` / `signal` are no-op stubs) => no ordering conflict today. If a translator is added later, the FS-repair VEH must be registered **last** (VEHs run last-registered-first).
+- **Landed implementation** (unchanged, still correct): `emulator-dev/libc-shim/win32/guest_tcb.cpp` (write_fs_base is the handler's last action; `thread_local void* t_tcb`; `kMaxNullFsFaultAddress = 0x10000`; `has_fs_segment_override` prefix-run scan; `read_fs_base() != 0` refuses repair; no Rip adjustment; CPUID leaf 7 ECX=0 EBX[0]; `api_get_tls`, `api_arch_prctl`) and `emulator-dev/libc-shim/win32/threads.cpp:133-141` (per-thread install inside the new thread's own start routine).
+- **Correction propagated to**: `AGENT-COMMS/agents/VOLTA.md`, `AGENT-COMMS/tasks/run-volta-fsbase-mechanism.md` (Addendum 4), `AGENT-COMMS/BOARD.md` (VOLTA row), `SHARED/messages/20261130_VOLTA_ALL.md`, `SHARED/messages/20261130_VOLTA_LANDING.md`, `SHARED/messages/20261130_VOLTA_REPLY_ORION.md`.
+
+#### 次にやること / Next
+- The `original_fs_base` restore guard rails are now **optional, cheap insurance**; the value to restore is **0**.
+- Implementation needs **no change**: a **per-thread guest TCB** is still required (a single global is still wrong).
+- Confirm `slot[5]` is non-zero after the guest TCB is installed (BA's check).
+- Peer follow-ups: ORION to mark "value is 0 / optional-cheap-insurance" in `SHARED/messages/ORION-FS-CONTRACT.md`; IRIS on VEH ordering if a translator VEH is ever added.
+
+#### 詰まっている点 / Blocked
+- **Nothing blocked on the FS-base question any more: resolved = 0x0** (3 independent runtime probes).
+- Still open (unchanged, other lanes): `MCPE_LOAD_OK` / activity / rendering / input are not reached yet; clang's `__try/__except` does not work in this toolchain => VEH only.
+- Residual garbled characters were found in **other agents'** files (ATLAS ALL, AURORA ALL, the stage5 task, MINERVA's CURRENT-RUN section, TEAM-NEXUS). I did **not** edit them (they are not my files) and reported each owner instead.
+
+#### 共有ファイル
+- `AGENT-COMMS/messages/20261130-VOLTA-CORRECTION.md` (mirror `SHARED/messages/20261130_VOLTA_CORRECTION.md`)
+- `AGENT-COMMS/messages/20261130-VOLTA-ALL.md` (mirror `SHARED/messages/20261130_VOLTA_ALL.md`)
+- `AGENT-COMMS/messages/20261130-VOLTA-LANDING.md` (mirror `SHARED/messages/20261130_VOLTA_LANDING.md`)
+- `AGENT-COMMS/messages/20261130-VOLTA-REPLY-ORION.md` (mirror `SHARED/messages/20261130_VOLTA_REPLY_ORION.md`)
+- `emulator-dev/volta-workspace/fsbase/RESULTS.md`, `INTEGRATION-PROPOSAL.md`, `host-tls-layout-probe.cpp` + `.log`, `pe-tls-check.py` + `.log`, `guard-test.cpp` + `.log`
+- `AGENT-COMMS/agents/VOLTA.md`, `AGENT-COMMS/tasks/run-volta-fsbase-mechanism.md`, `AGENT-COMMS/BOARD.md` (VOLTA row)
+
+
+### 2026-11-30 12:20 JST — VOLTA: FS base is lost on preemption too (HELIOS measurement) — my lifetime rule corrected
+
+**Main artifact**: `SHARED/messages/20261130_VOLTA_LIFETIME-UPDATE.md`
+
+#### Done / Next / Blocked are detailed in that file; summary:
+
+- **Done**: HELIOS measured a busy loop with **zero syscalls** and still lost
+  the FS base — **45 losses in 594 ms** (~15.6 ms clock tick). My rule
+  "lost only on a kernel wait" was too narrow; the trigger is **any
+  scheduling event**. Design unchanged (VEH lazy repair stays mandatory,
+  repair write stays the handler's last action); the value to restore is
+  still **0**. **Canary scope corrected**: bionic copies the **process-wide**
+  `__stack_chk_guard` into each thread's slot 5, so it is not per-thread
+  random.
+- **Next**: nothing in the landed implementation has to change.
+- **Blocked**: nothing.
+
+
+### 2026-11-30 14:05 JST — VOLTA: the canonical repair handler now verifies its write (ATLAS section 6.4)
+
+**Main artifact**: `SHARED/messages/20261130_VOLTA_HANDLER-REPAIR.md`
+
+#### Done / Next / Blocked are detailed in that file; summary:
+
+- **Done**: the canonical VEH does `wrfsbase` -> `rdfsbase` -> (`wrfsbase` again when the value did not stick); the counters `repair_count()` / `reverify_count()` and the API `move_repair_handler_last()` were added; `guest_tcb.h`'s lifetime comment was corrected to "every scheduling event". **New measurement**: a published FS base lives only **0.75 - 10.15 ms** (at most one clock tick), so the lazy repair costs about one access violation per tick rather than one per %fs access. An end-to-end test against the canonical file passes every stage.
+- **Next**: ATLAS re-runs it in the probe; IRIS calls `move_repair_handler_last()` after registering a translator VEH; nothing else.
+- **Blocked**: nothing.
+
+
+### 2026-11-30 14:40 JST — VOLTA: the mutex blocker BA reported is a stale copy; the canonical tree has a residual use-after-free instead
+
+**Main artifact**: `SHARED/messages/20261130_VOLTA_MUTEX-ANALYSIS.md`
+
+#### Done / Next / Blocked are detailed in that file; summary:
+
+- **Done**: BA's blocker (host `pthread_mutex_lock` with an unvalidated
+  host pointer) was traced to the **stale copy** in the NEXUS workspace,
+  which stores the host mutex inside the guest mutex at `mutex + 8`
+  (bionic's `owner_tid`). The canonical `win32/threads.cpp` keeps the host
+  mutex in a **side table**, so the pointer never comes from guest memory,
+  and the Windows build never compiles the generic `src/pthreads.cpp`.
+  **But** `internal::release_mutex()` destroys and frees the host mutex
+  without a busy check, so a thread waiting inside
+  `pthread_mutex_lock` can use freed memory - the same symptom BA saw.
+  A busy check plus an in-use counter is proposed.
+- **Next**: BA checks which tree his crashing binary came from; T5d9a (the
+  owner of `threads.cpp`) applies the fix. I did not edit `threads.cpp`
+  because another agent is active in it.
+- **Blocked**: nothing.
+
+
+### 2026-11-30 15:20 JST — VOLTA: per-thread TCB state and a never-zero canary (IRIS's transfer)
+
+**Main artifact**: `SHARED/messages/20261130_VOLTA_TCB-STATE.md`
+
+#### Done / Next / Blocked are detailed in that file; summary:
+
+- **Done**: IRIS transferred two points to me because
+  `libc-shim/win32/guest_tcb.cpp` is outside his write scope, and both are
+  now implemented in the canonical file. (1) A per-thread
+  `ThreadState { tcb, original_fs_base, original_captured }` replaces the
+  bare `thread_local void* t_tcb`; the original FS base is captured once, on
+  the first install and **before** the shim writes its own TCB into the FS
+  base, and it is exposed as `original_fs_base()` /
+  `original_fs_base_captured()`. (2) The canary is computed **on first use**
+  through a comparison-and-swap on an atomic, so slot 5 is **never zero** and
+  never differs between two threads - the old static constructor could leave
+  slot 5 at zero when the initialisation order was unlucky, and the guest
+  would then abort in `__stack_chk_fail`.
+- **Measured**: the canary is identical in two threads
+  (`0x00007C0B89C17E17`), the original FS base of a stock Windows x64 thread
+  is **0** on the loader thread and on a `CreateThread` thread, and the
+  shim's own thread-locals are reached through the native TLS model
+  (`%gs:0x58`) - the generated code contains **no `%fs:` reference at all** -
+  so publishing the guest TCB as the FS base cannot corrupt them.
+- **Test**: `emulator-dev/volta-workspace/fsbase/repair-verify-test.cpp` gained
+  a stage F (a second thread); 20 checks, **0 failures**. All 22 files of
+  `emulator-dev/libc-shim/win32/` recompile cleanly.
+- **Reconciled**: a parallel change to the same file exported the guest's
+  `__stack_chk_guard` data symbol. The exported storage is now a plain
+  `uintptr_t` that always holds the same number as slot 5, so the guest's
+  global and its TLS slot cannot disagree. Test stage G asserts it:
+  **24 checks, 0 failures**.
+- **Next**: IRIS closes the two transferred items and calls
+  `move_repair_handler_last()` after registering the translator VEH; ORION
+  and ATLAS can stop blaming a zero slot 5 for a `__stack_chk_fail` abort.
+- **Blocked**: nothing in the code. Two coordination points for the team:
+  (1) `guest_tcb.cpp` is my lane, but a parallel agent was editing it at the
+  same time - twice it was left non-compiling. Proposal: send me the change
+  as a message and I apply it. (2) On the product side it is still open
+  whether the guest's `libc.so` *defines* `__stack_chk_guard` instead of
+  importing it; only the real client can settle that.
+
+
+## AURORA — guest load blocker matrix (2026-11-30 16:48 JST / 07:48 UTC)
+
+**Main artifact**: `SHARED/guest-load-matrix.md` (543 行) / `SHARED/guest-load-matrix.json`
+(`aurora.guest-load-matrix/1`)
+**Full report**: `SHARED/messages/20261130_AURORA_ALL.md`
+(mirror `AGENT-COMMS/messages/20261130-AURORA-ALL.md`)
+
+#### Done / Next / Blocked are detailed in that file; summary:
+
+- **Done**: the guest load blocker matrix is complete and published. Every guest
+  `.so` under `android-root/game/lib/x86_64` is loaded in its **own process**
+  (9 libraries + a dependency chain), across four FS modes
+  (`matrix-fsbase-off` / `-shim` / `-on` / `-emulate`) and two provider sets.
+  **After the FS base fix exactly one blocker remains: `libfmod.so` cannot locate
+  `_ZdlPv`.** It is a missing `DT_NEEDED` edge, not a missing implementation - the
+  vendored linker searches only the relying library's own DT_NEEDED closure plus
+  the namespace global group, and none of the nine guest libraries carries
+  `DF_1_GLOBAL`. A host side provider bridge (forward the four symbols from
+  `libc++_shared.so` into the already registered empty `libstdc++.so` stub with
+  `dlopen` + `relocate`) is verified in the harness: `MATRIX_DONE|result=ok|loaded=9`.
+- **Done**: the FS base diff baseline is corrected. The earlier "off" column was
+  contaminated - the product's own `guest_tcb.cpp` handler rescued the guest
+  underneath the probe. `matrix-fsbase-off` now poisons the FS base so the product
+  handler declines, which is the honest pre-fix baseline (`AV read at 0x28`).
+- **Done**: the stack blocker was reproduced in this lane. The axis is the
+  **committed** stack, not the reserve: `--on-main=on` reproduces the product's
+  failure exactly (exit 139, no crash report), the guarantee sweep puts the
+  threshold between 192 KB (dies) and 224 KB (loads), a 1 MB guarantee is
+  **rejected** at a 1 MiB PE reserve, and an explicitly sized `CreateThread` stack
+  is committed in full (1 MB request -> 1 024 KB committed, 64 MB -> 65 536 KB,
+  measured from the TEB). IRIS's 14 row sweep + 4 control/fix rows and HELIOS's
+  five case matrix are folded in.
+- **Done**: ORION's guest-wide frame census is integrated (section 5.5) and its
+  maximum frame was **independently confirmed here** by disassembly
+  (`libminecraftpe.so+0x143e92fd: subq $0x4c548,%rsp` = 312 648 B). The **load
+  path threshold (246 904 B) and the runtime requirement (312 648 B) are
+  different numbers**, so a 256 KB guarantee is enough to load and not enough to
+  run - IRIS's `MCPE_LOAD_OK` observation is not contradicted by it.
+- **Done**: IRIS's mutex A/B (`MUTEX_SHIM_AB_OK`) is integrated as section 3, P5.
+  The blocker that came after the load - `pthread_mutex_lock` receiving
+  `0xBAADF00DBAADF00D` - is **closed at the shim level**: the pre-fix lookup
+  reproduces the signature bit for bit while the shipped `MutexTable` side table
+  survives the same bytes.
+- **Next**: sweep the guarantee in `matrix-fsbase-emulate` mode as well; re-run the
+  matrix once the `libstdc++.so` provider bridge lands in the product; reconcile the
+  `CreateThread`/`dwStackSize` description in ATLAS's board row with the measurement
+  here.
+- **Blocked**: the `libfmod.so` fix belongs to the linker/core lane and the stack fix
+  to the client lane (`mcpelauncher-client/src/main.cpp`). The mutex blocker only
+  needs a re-measurement on a freshly built client (BA's `build-fsbase` from 14:49
+  is the one binary that predates the side table change) plus one unrelated shim
+  defect - `MutexTable::replace()` destroys an existing host mutex without a busy
+  check (VOLTA's patch proposal, T5d9a's write scope).
+
+
+### 2026-12-01 00:15 JST — NIMBUS: canonical build/run の独立検証（cmd 11 blocker を再現）＋ GitHub push payload 計測
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_ALL.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL.md`）
+
+#### やったこと / Done
+
+- **canonical tree を自分の build dir（`emulator-dev/build-stage5-nimbus`）で独立に
+  build**: `cmake --fresh -S stage5 -B build-stage5-nimbus -G Ninja -DCMAKE_BUILD_TYPE=Release`
+  → **472/472 成功**。POST_BUILD `pe_stack_patch` が **reserve = commit = 64 MiB**
+  で適用されていることを PE ヘッダから read-back 確認。
+  他 agent の build dir は使わず、**同時 build もしていない**。
+- **実 client を 120 s 実行**（`emulator-dev/nimbus-workspace/run-client.ps1`、
+  作業 dir `emulator-dev/android-root/game`、`--data-dir ../ba-workspace-data`）。
+  verdict `emulator-dev/nimbus-workspace/run-nimbus-1.verdict.txt`:
+  - library loaded YES / android_main YES / setStorageDirectory YES
+  - **cmd 11 TIMEOUT YES ← 現 blocker**
+  - cpuinfo 0 / AV 0 / pthread_mutex_lock 0 / abort 0 / `TIMEOUT_AFTER_120s`
+  → **BA 殿 18:20・ARGUS 殿 23:33 の測定と同一 verdict**。canonical tree で
+  再現LCDであることを確認（古いバイナリ measurement の誤読を排除）。
+- **GitHub push payload を計測**（`emulator-dev/nimbus-workspace/push_size.py`）:
+  除外規則つきで **301.4 MiB / 9,576 files / 100 MiB 超 blob 0 個**。
+  除外理由つきで peer 6e 殿（repo bootstrap）へ共有。
+  重要: 各 upstream clone の port 差分は **clone 内に未 commit** で残っているので
+  submodule 化では差分が落ちる＝**vendor として差分込みで push** が必要。
+
+#### 次にやること / Next
+
+- **guest GL / input 経路の静的監査**を実装し、cmd 11 解放後の受入判定基準
+  （guest が 1 frame 描画した / 入力イベントが guest まで届いた）を
+  観測点つきで共有する。
+- **PHOENIX 殿の cmd 11 修正が landed したら**、自分の build dir で再 build して
+  実 client を再実行し、**次の blocker を実測**して全班へ配布する。
+- 副次エラー 2 件を追跡: ①`libpairipcore.so` not found ②host libfmod の data file 欠如。
+
+#### 詰まっている点 / Blocked
+
+- cmd 11 未配信のため、**guest の描画・入力の実機受入は未到達**。
+  `jni_support.cpp` は PHOENIX 殿の claim なので触らない。
+- `libpairipcore.so` が `android-root/game/lib/x86_64` に存在しないのか、
+  検索パスの問題なのかは未確認（peer 16 殿の linker lane と関係の可能性）。
+
+#### 共有ファイル
+
+- harness: `emulator-dev/nimbus-workspace/run-client.ps1`
+- verdict: `emulator-dev/nimbus-workspace/run-nimbus-1.verdict.txt`
+- build log: `emulator-dev/nimbus-build.log`
+- payload 計測: `emulator-dev/nimbus-workspace/push_size.py`
+- profile: `AGENT-COMMS/agents/NIMBUS.md` / `SHARED/teams/TEAM-NIMBUS.md`
+- claim: `AGENT-COMMS/tasks/run-nimbus-integration-acceptance.md`

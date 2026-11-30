@@ -1,0 +1,500 @@
+#include "guest_tcb.h"
+
+#include "abi.h"
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+// <intrin.h> pulls in <cpuid.h>, which defines the __cpuid_count macro.
+#include <intrin.h>
+#include <windows.h>
+
+namespace shim::win32 {
+namespace guest_tcb {
+
+// The exported __stack_chk_guard. The guest reads it as an ordinary global,
+// so it has to be a plain uintptr_t and not an atomic. ensure_stack_guard()
+// keeps it equal to the guard that every TCB carries in slot 5, so the guest's
+// global and the guest's TLS slot always agree.
+//
+// The value is written before the first TCB is published, and the guest only
+// reads it after the shim's static initialisers have run.
+uintptr_t g_stack_guard_value = 0;
+
+namespace {
+
+// bionic's struct bionic_tcb { void* raw_slots_storage[10]; } -- the thread
+// pointer points at slot 0 and every slot is eight bytes wide. A little room
+// past slot 9 is kept so that a guest reading one slot too many still lands
+// inside a mapped page instead of faulting for a different reason.
+constexpr size_t kTcbBytes = 128;
+
+// The number of leading instruction bytes that are scanned for a segment
+// override prefix.
+constexpr size_t kPrefixScanLength = 6;
+
+// The state the shim keeps for one thread. It is a plain structure with
+// constant-initialised members, so the vectored handler can read it while an
+// exception is in flight without touching a TLS initialisation guard.
+//
+//   tcb                the guest TCB that is published into the FS base
+//   original_fs_base   the FS base the thread had before the shim published
+//                      its TCB, captured on the first install
+//   original_captured  true once original_fs_base holds a captured value, so
+//                      a captured zero is not confused with "not captured"
+//
+// The original value is the thread-creation value of a stock thread, which on
+// Windows x64 is 0: the loader manages PE TLS through the TEB's
+// ThreadLocalStoragePointer array at %gs:0x58 and never touches the FS base.
+//
+// The shim's own thread-locals are reached through the same %gs:0x58 array
+// (the native TLS model), not through %fs, so publishing the guest TCB as the
+// FS base cannot corrupt them.
+struct ThreadState {
+    void* tcb;
+    uintptr_t original_fs_base;
+    bool original_captured;
+};
+
+// The calling thread's state. Constant-initialised on purpose: the vectored
+// handler reads it while an exception is in flight, so it must not need a TLS
+// initialisation guard.
+thread_local ThreadState t_state = {nullptr, 0, false};
+
+// The process-wide stack guard, copied into every thread's TLS slot.
+//
+// It is computed on first use and stored in an atomic, so the value is
+// installed exactly once and never changes afterwards: every thread reads the
+// same non-zero number, without locking and without a
+// static-initialisation-order hazard. A TCB allocated before this
+// translation unit's initialisers ran therefore still carries a non-zero
+// canary in slot 5.
+//
+// An atomic is used instead of a function-local static on purpose: the
+// vectored handler can allocate a TCB while an exception is in flight, and a
+// function-local static would drag the compiler's guard variable (and the
+// lock behind it) into that path.
+//
+// The address that the shim exports as the guest's __stack_chk_guard data
+// symbol is g_stack_guard_value above, which holds the same number, so the
+// guest's global and the TLS slot always agree.
+std::atomic<uintptr_t> g_stack_guard{0};
+
+PVOID g_veh = nullptr;
+
+// Diagnostics for the repair path. Both counters are touched from the
+// vectored handler, so they are atomic. Neither of them performs any I/O,
+// which the handler must not do after the repair write.
+std::atomic<uint64_t> g_repair_count{0};
+std::atomic<uint64_t> g_reverify_count{0};
+
+// rdfsbase rax
+uintptr_t read_fs_base() {
+    uint64_t value = 0;
+    __asm__ volatile("rdfsbase %0" : "=a"(value) : : "memory");
+    return static_cast<uintptr_t>(value);
+}
+
+// wrfsbase rax
+void write_fs_base(uintptr_t value) {
+    __asm__ volatile("wrfsbase %0" : : "a"(static_cast<uint64_t>(value)) : "memory");
+}
+
+// True when the instruction at `code` carries an FS segment override. The
+// guest emits `64 48 8b 0c 25 ...` (FS prefix, then REX), but obfuscated
+// code may put the override after the REX byte, so the whole prefix run is
+// scanned. A GS override means the access is not ours to repair.
+//
+// `available` is the number of bytes that may be read at `code`; the vectored
+// handler must never fault while it inspects the faulting instruction.
+bool has_fs_segment_override(const uint8_t* code, size_t available) {
+    if (!code || available == 0) return false;
+    const size_t limit = available < kPrefixScanLength ? available : kPrefixScanLength;
+    for (size_t i = 0; i < limit; ++i) {
+        const uint8_t byte = code[i];
+        if (byte == 0x64) return true;   // FS override
+        if (byte == 0x65) return false;  // GS override
+        switch (byte) {
+            case 0x2E:  // CS override
+            case 0x36:  // SS override
+            case 0x3E:  // DS override
+            case 0x26:  // ES override
+            case 0x66:  // operand size
+            case 0x67:  // address size
+            case 0xF0:  // lock
+            case 0xF2:  // repne
+            case 0xF3:  // rep
+                continue;
+            default:
+                if ((byte & 0xF0) == 0x40) continue;  // REX
+                return false;                        // opcode
+        }
+    }
+    return false;
+}
+
+// The number of bytes that can be read at `address` inside the committed
+// region that contains it. The vectored handler reads the faulting
+// instruction to look for the segment override prefix, and that read must
+// not fault: an instruction that ends exactly at a page boundary would take
+// the process down inside the handler.
+size_t readable_prefix(const void* address, size_t wanted) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return 0;
+    if (info.State != MEM_COMMIT) return 0;
+    if (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return 0;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    const uintptr_t region_end =
+            reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+    if (start >= region_end) return 0;
+    const size_t available = static_cast<size_t>(region_end - start);
+    return available < wanted ? available : wanted;
+}
+
+uintptr_t compute_stack_guard() {
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    uintptr_t value = static_cast<uintptr_t>(counter.QuadPart);
+    value ^= static_cast<uintptr_t>(GetCurrentProcessId()) << 32;
+    // The address of a static object is fixed for the lifetime of the
+    // process (ASLR picks the base once at load time), so this term is the
+    // same for every thread that computes the guard.
+    static const int anchor = 0;
+    value ^= reinterpret_cast<uintptr_t>(&anchor);
+    value |= 1;  // never zero
+    return value;
+}
+
+// Returns the process-wide stack guard, computing it on first use. The
+// comparison-and-swap makes sure that every thread ends up with the same
+// value: bionic copies its global __stack_chk_guard into each thread's TLS
+// slot, so the guard has to be process-wide, stable and non-zero.
+//
+// The guard is deliberately not computed in a static initialiser. The order
+// of static initialisers across translation units is unspecified, so a TCB
+// that was allocated before this translation unit's initialisers ran would
+// carry a zero canary in slot 5. The guest then compares its non-zero saved
+// guard against that zero slot and aborts in __stack_chk_fail. Computing on
+// first use removes the ordering hazard completely.
+uintptr_t ensure_stack_guard() {
+    uintptr_t value = g_stack_guard.load(std::memory_order_acquire);
+    if (value == 0) {
+        const uintptr_t computed = compute_stack_guard();
+        uintptr_t expected = 0;
+        if (g_stack_guard.compare_exchange_strong(expected, computed,
+                                                  std::memory_order_acq_rel,
+                                                  std::memory_order_acquire)) {
+            value = computed;
+        } else {
+            // Another thread installed a value first: that one is the
+            // process-wide guard and this thread has to use it.
+            value = expected;
+        }
+    }
+    // The exported global holds the same number. The thread that won the
+    // comparison-and-swap and a thread that lost it both write the same
+    // value here, so the plain store needs no lock. It happens before the
+    // caller fills slot 5, so the guest's global and its TLS slot agree.
+    g_stack_guard_value = value;
+    return value;
+}
+
+// The TCB is allocated with VirtualAlloc rather than malloc so that the
+// vectored handler can create one on demand without touching the CRT heap
+// lock while an exception is in flight.
+void* allocate_tcb() {
+    void* block = VirtualAlloc(nullptr, kTcbBytes, MEM_COMMIT | MEM_RESERVE,
+                                PAGE_READWRITE);
+    if (!block) return nullptr;
+    ZeroMemory(block, kTcbBytes);
+    auto* slots = static_cast<uintptr_t*>(block);
+    // TLS_SLOT_SELF points at the TCB itself so that %fs:0 yields the thread
+    // pointer, exactly like bionic's __init_tcb().
+    slots[kSlotSelf] = reinterpret_cast<uintptr_t>(block);
+    // The guard is fetched before the TCB is published, so slot 5 is never
+    // zero and never differs between two threads.
+    slots[kSlotStackGuard] = ensure_stack_guard();
+    return block;
+}
+
+// Windows commits a thread's stack lazily: the kernel commits a page only
+// when the guard page just below it is touched. The guest's constructor chain
+// uses frames of up to 0x4C548 bytes (ORION's census of libminecraftpe.so)
+// and contains no stack probing, so one frame can step over the guard page
+// into reserved-but-uncommitted memory. The next push then faults with RSP
+// itself inside uncommitted memory, and the kernel cannot build the exception
+// record on that thread's stack, so the exception is never delivered: no
+// vectored handler, no unhandled filter, exit 139.
+//
+// SetThreadStackGuarantee commits an extra region below the stack so that the
+// overflow area is usable and the fault becomes deliverable. Windows accepts
+// at most half of the thread's reserved stack size, so the request is scaled
+// down until one is accepted. A request of 512 KiB covers the largest frame
+// ORION measured (312,648 bytes) with room for the exception record.
+//
+// The guarantee is only ever grown. Windows itself does not shrink an
+// established guarantee (measured 2026-11-30 on an 8 MiB winpthreads stack: a
+// later, smaller SetThreadStackGuarantee call leaves the guard page where the
+// larger request put it, and the parameter comes back holding the *previous*
+// size), but the shim keeps its own record so it never even issues a smaller
+// request in the first place.
+constexpr ULONG kDefaultStackGuarantee = 512 * 1024;
+constexpr ULONG kMinStackGuarantee = 128 * 1024;
+
+thread_local ULONG g_stack_guarantee = 0;
+
+ULONG request_stack_guarantee(ULONG desired) {
+    if (g_stack_guarantee >= desired) return g_stack_guarantee;
+    for (ULONG size = desired; size >= kMinStackGuarantee; size /= 2) {
+        // Never ask for less than this thread already has.
+        if (size <= g_stack_guarantee) break;
+        ULONG guarantee = size;
+        if (SetThreadStackGuarantee(&guarantee)) {
+            // On success the parameter holds the previous guarantee size; the
+            // new one is what was asked for.
+            g_stack_guarantee = size;
+            return size;
+        }
+    }
+    return g_stack_guarantee;
+}
+
+// Re-arms the FS base of a thread whose FS base was dropped by a context
+// switch. The faulting instruction is left alone: with the FS base restored
+// it re-executes and reads the right TCB slot, so the guest never notices.
+//
+// The fault address is deliberately not used to decide. With the FS base at
+// zero, a guest access like `mov %fs:-8,%rax` faults at 0xfffffffffffffff8
+// and `mov %fs:(%rbx),%rax` faults at whatever %rbx holds, so any address is
+// possible. The two tests that identify a dropped FS base are the segment
+// override prefix of the faulting instruction and the FS base itself.
+LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
+    if (!info || !info->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD* record = info->ExceptionRecord;
+    if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (record->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    const auto* code = static_cast<const uint8_t*>(record->ExceptionAddress);
+    // Reading the instruction bytes must not fault inside the handler.
+    if (!has_fs_segment_override(code, readable_prefix(code, kPrefixScanLength))) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // The FS base must actually be missing. If it is set, the fault is a real
+    // guest problem (an offset past the end of the TCB, for example) and
+    // repairing would only make the handler loop on the same instruction.
+    if (read_fs_base() != 0) return EXCEPTION_CONTINUE_SEARCH;
+    void* tcb = t_state.tcb;
+    if (!tcb) {
+        // The thread has no TCB yet. Allocate one rather than letting the
+        // guest crash: a guest thread that was not started through
+        // pthread_create would otherwise fault here for good.
+        //
+        // The stack guarantee is requested here as well, because this path
+        // runs on a thread the shim has never seen before and that thread
+        // may not have gone through install_for_current_thread(). It is
+        // requested before the repair write below, which has to stay the
+        // handler's last action.
+        request_stack_guarantee(kDefaultStackGuarantee);
+        tcb = allocate_tcb();
+        if (!tcb) return EXCEPTION_CONTINUE_SEARCH;
+        t_state.tcb = tcb;
+        // The FS base was already zero when the handler was entered, so that
+        // is the original value for this thread.
+        t_state.original_fs_base = 0;
+        t_state.original_captured = true;
+    }
+    const auto tcb_address = reinterpret_cast<uintptr_t>(tcb);
+    g_repair_count.fetch_add(1, std::memory_order_relaxed);
+    write_fs_base(tcb_address);
+    // The kernel can drop the FS base again between this write and the
+    // re-execution of the faulting instruction, so the write is verified.
+    // RDFSBASE is a register-only read: it cannot block and it cannot yield
+    // the thread, so it does not reopen the "no I/O after the repair write"
+    // hole. When the value did not stick, the write is repeated and the
+    // write stays the last action of the handler.
+    if (read_fs_base() != tcb_address) {
+        g_reverify_count.fetch_add(1, std::memory_order_relaxed);
+        write_fs_base(tcb_address);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+}  // namespace
+
+uint32_t ensure_stack_guarantee(uint32_t desired_bytes) {
+    return request_stack_guarantee(static_cast<ULONG>(desired_bytes));
+}
+
+bool fsgsbase_supported() {
+    int regs[4] = {0, 0, 0, 0};
+    // CPUID.(EAX=7, ECX=0):EBX[0] is the FSGSBASE bit. Do not look at
+    // CPUID.0x80000001:EBX[0] -- that is a different bit and reports a false
+    // negative on some CPUs.
+    // __cpuid_count is a macro that expands to inline asm, so it works the
+    // same way with and without -fms-extensions. The __cpuidex intrinsic is
+    // not available on this GNU-hosted target.
+    __cpuid_count(7, 0, regs[0], regs[1], regs[2], regs[3]);
+    return (regs[1] & (1 << 0)) != 0;
+}
+
+bool start_repair_handler() {
+    if (g_veh) return true;
+    if (!fsgsbase_supported()) return false;
+    g_veh = AddVectoredExceptionHandler(1, fs_repair_handler);
+    return g_veh != nullptr;
+}
+
+bool move_repair_handler_last() {
+    if (!g_veh) return start_repair_handler();
+    RemoveVectoredExceptionHandler(g_veh);
+    g_veh = AddVectoredExceptionHandler(1, fs_repair_handler);
+    return g_veh != nullptr;
+}
+
+bool install_for_current_thread() {
+    if (!fsgsbase_supported()) return false;
+    void* tcb = t_state.tcb;
+    if (!tcb) {
+        // The guest's frames are deep and Windows commits a thread's stack
+        // lazily, so make the overflow area usable before the guest runs. This
+        // has to happen before the FS base write below, because the write is
+        // the handler's last action.
+        request_stack_guarantee(kDefaultStackGuarantee);
+        // The shim is about to publish its own TCB for the first time on
+        // this thread, so the FS base the thread was created with is
+        // captured now, before the write below.
+        if (!t_state.original_captured) {
+            t_state.original_fs_base = read_fs_base();
+            t_state.original_captured = true;
+        }
+        tcb = allocate_tcb();
+        if (!tcb) return false;
+        t_state.tcb = tcb;
+    }
+    write_fs_base(reinterpret_cast<uintptr_t>(tcb));
+    return true;
+}
+
+void* current() {
+    return t_state.tcb;
+}
+
+uintptr_t stack_guard() {
+    return ensure_stack_guard();
+}
+
+uintptr_t original_fs_base() {
+    return t_state.original_fs_base;
+}
+
+bool original_fs_base_captured() {
+    return t_state.original_captured;
+}
+
+uintptr_t fs_base() {
+    return read_fs_base();
+}
+
+// How many times the vectored handler re-armed the FS base.
+uint64_t repair_count() {
+    return g_repair_count.load(std::memory_order_relaxed);
+}
+
+// How many times the first repair write did not stick and had to be repeated.
+uint64_t reverify_count() {
+    return g_reverify_count.load(std::memory_order_relaxed);
+}
+
+void set_fs_base(void* address) {
+    if (!t_state.original_captured) {
+        // The guest is publishing its own TCB. The FS base the thread had
+        // before that is the original one.
+        t_state.original_fs_base = read_fs_base();
+        t_state.original_captured = true;
+    }
+    t_state.tcb = address;
+    if (address) write_fs_base(reinterpret_cast<uintptr_t>(address));
+}
+
+// bionic's __get_tls() reads %fs:0 on x86_64, and TLS_SLOT_SELF points at
+// the TCB itself, so the published TCB address is the thread pointer.
+//
+// The ported bionic's libc_init_dynamic() reads __get_tls()[TLS_SLOT_STACK_GUARD]
+// to seed its own global __stack_chk_guard. A thread that has no TCB yet would
+// hand that code a null pointer, so the TCB is created on demand here.
+SHIM_SYSV void* api_get_tls() {
+    void* tcb = guest_tcb::current();
+    if (!tcb) {
+        guest_tcb::install_for_current_thread();
+        tcb = guest_tcb::current();
+    }
+    return tcb;
+}
+
+// Linux's arch_prctl codes for x86_64.
+constexpr int kArchSetFs = 0x1002;
+constexpr int kArchGetFs = 0x1003;
+
+SHIM_SYSV int api_arch_prctl(int code, unsigned long address) {
+    switch (code) {
+        case kArchSetFs:
+            guest_tcb::set_fs_base(reinterpret_cast<void*>(address));
+            return 0;
+        case kArchGetFs: {
+            unsigned long value = static_cast<unsigned long>(guest_tcb::fs_base());
+            if (!address) return -22;  // -EINVAL
+            *reinterpret_cast<unsigned long*>(address) = value;
+            return 0;
+        }
+        default:
+            return -22;  // -EINVAL
+    }
+}
+
+// The guest's stack guard is read from the TLS slot and compared against the
+// copy the guest saved on its own stack, so any stable non-zero value works.
+// It is shared by every thread, like bionic's global __stack_chk_guard.
+namespace {
+
+struct Bootstrap {
+    Bootstrap() {
+        // The guard is computed on first use, so this only warms it up; it
+        // never assigns the atomic, which keeps the value unique to the
+        // thread that wins the comparison-and-swap.
+        ensure_stack_guard();
+        start_repair_handler();
+        // The main thread runs the guest's .init_array constructors, which is
+        // where the stack protector first touches %fs.
+        install_for_current_thread();
+    }
+};
+
+Bootstrap g_bootstrap;
+
+}  // namespace
+}  // namespace guest_tcb
+
+void add_guest_tls_symbols(std::vector<shimmed_symbol>& list) {
+    // The repair handler has to be in place before any guest code runs, even
+    // if the static bootstrap was ordered differently.
+    guest_tcb::start_repair_handler();
+    add_emutls_symbols(list);
+    // The exported guard has to hold its final value before the guest can
+    // read it, so the value is computed here rather than on the first TCB.
+    guest_tcb::stack_guard();
+    // The guest's stack protector compares the value it saved on the stack
+    // against the value in TLS slot 5. The ported bionic seeds its own global
+    // __stack_chk_guard from that slot (libc_init_dynamic.cpp), but the guest
+    // can also import the global directly. Exporting the shim's own guard
+    // makes both sides agree: the same non-zero value that every TCB carries
+    // in slot 5. Without this the guest could see the ported bionic's global,
+    // which is zero until libc_init_dynamic runs.
+    list.insert(list.end(), {
+        {"__get_tls", (void*)guest_tcb::api_get_tls},
+        {"arch_prctl", (void*)guest_tcb::api_arch_prctl},
+        {"__stack_chk_guard", (void*)&guest_tcb::g_stack_guard_value},
+    });
+}
+
+}  // namespace shim::win32

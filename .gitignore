@@ -1,0 +1,180 @@
+# =====================================================================
+# Minecraft Emulator (Windows x64 port of the Android Minecraft PE APK)
+# =====================================================================
+# このリポジトリは「ソース」を追跡する。ビルド生成物・APK・抽出済み
+# ゲームデータ・各エージェントの作業フォルダは追跡しない。
+#
+#   大きなもの (追跡しないもの) と理由:
+#     apks/                     配布 APK (Mojang の著作物 / ~1.0 GiB)
+#     emulator-dev/android-root/ APK 展開物 (Mojang の著作物 / ~2.7 GiB)
+#     emulator-dev/external/    ビルド時に fetch する外部依存 (fetcher あり)
+#     emulator-dev/*-workspace/ 各エージェントの作業フォルダ (再生成可能)
+#     emulator-dev/build-*/     CMake ビルドツリー
+#
+#   入手方法:
+#     powershell -File Setup-MinecraftNative.ps1
+#     powershell -File emulator-dev/tools/beta-fetch-externals.ps1
+# =====================================================================
+
+# ---------------------------------------------------------------------
+# OS / editor
+# ---------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+.vs/
+
+# ---------------------------------------------------------------------
+# ビルド生成物 (CMake / MSVC / Ninja / MSYS2)
+# ---------------------------------------------------------------------
+build/
+build-*/
+_build/
+out/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+install_manifest.txt
+compile_commands.json
+.ninja_deps
+.ninja_log
+*.ninja
+Makefile
+*.sln
+*.vcxproj
+*.vcxproj.*
+*.vcxproj.filters
+*.opensdf
+*.sdf
+*.suo
+*.user
+*.aps
+*.obj
+*.o
+*.lib
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.map
+*.res
+*.manifest
+*.spec
+*.pyc
+__pycache__/
+*.pyo
+
+# libtool / GNU 系
+.libs/
+*.la
+*.lo
+.deps/
+.dirstamp
+
+# ---------------------------------------------------------------------
+# ログ・計測出力
+# ---------------------------------------------------------------------
+*.log
+*.log.*
+*.out
+*.out.txt
+*.err.txt
+*.exit.txt
+*.verdict.txt
+*.timestamp
+*_run.log
+
+# ---------------------------------------------------------------------
+# リポジトリのルートに置くもの
+# ---------------------------------------------------------------------
+/apks/
+/emulator-dev/android-root/
+/emulator-dev/external/
+/emulator-dev/android_bionic/
+/emulator-dev/_delta_fetch_tmp/
+
+# ---------------------------------------------------------------------
+# vendoring 用バックアップ
+#   emulator-dev/tools/vendor-for-github.ps1 が各 component の .git を
+#   退避した先。upstream の pack なので追跡不要 (.nested-git-backup/manifest.json
+#   に退避一覧と -Restore 手順が残っている)。
+# ---------------------------------------------------------------------
+.nested-git-backup/
+
+# ---------------------------------------------------------------------
+# 大きなテスト fixture (ビルドに使わない / 外部由来データ)
+#   libunwindstack/tests   148.5 MiB
+#   libbacktrace/testdata   19.0 MiB
+#
+#   根拠 (NIMBUS 実測): 全 CMakeLists に libunwindstack / libbacktrace の
+#   参照 0 hit、実際に compile されるソース集合にも include 0 hit。
+#   したがって port のビルド・テストには不要。Source 自体は追跡する。
+# ---------------------------------------------------------------------
+/emulator-dev/mcpelauncher-linker/core/libunwindstack/tests/
+/emulator-dev/mcpelauncher-linker/core/libbacktrace/testdata/
+
+# ---------------------------------------------------------------------
+# エージェント作業フォルダ (計測ログ/probe は成果物として AgENT-COMMS 側へ移す)
+# ---------------------------------------------------------------------
+/emulator-dev/*-workspace/
+/emulator-dev/alpha-workspace/
+/emulator-dev/atlas-workspace/
+/emulator-dev/aurora-workspace/
+/emulator-dev/ba-workspace/
+/emulator-dev/codex7c3a-workspace/
+/emulator-dev/gamma-workspace/
+/emulator-dev/helios-workspace/
+/emulator-dev/iris-workspace/
+/emulator-dev/minerva-workspace/
+/emulator-dev/nexus-workspace/
+/emulator-dev/orbit2-workspace/
+/emulator-dev/orion-workspace/
+/emulator-dev/sigma-workspace/
+/emulator-dev/t5d9a-workspace/
+/emulator-dev/volta-workspace/
+
+# agent scratch
+/emulator-dev/freopen64-harness/
+/emulator-dev/build-input-tests/
+/emulator-dev/codex-diagnostics/
+/emulator-dev/t5d9a-data/
+/emulator-dev/mcpe-load-probe/build/
+
+# ---------------------------------------------------------------------
+# ローカル設定・秘密
+# ---------------------------------------------------------------------
+*.local
+*.local.*
+mcpelauncher-client-settings.txt
+.options.txt
+settings.json
+.env
+.env.*
+credentials.json
+secrets.json
+*.keystore
+*.jks
+
+# ---------------------------------------------------------------------
+# 展開/中間データ
+# ---------------------------------------------------------------------
+*.apk
+*.apks
+*.xapk
+*.obb
+*.dex
+*.vdex
+*.so.bak
+*.orig
+*.rej
