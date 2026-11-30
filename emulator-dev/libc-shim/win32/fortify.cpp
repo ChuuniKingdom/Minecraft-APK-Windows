@@ -147,8 +147,30 @@ SHIM_SYSV __attribute__((noreturn)) void api_stack_chk_fail() {
 }
 
 // bionic __open_2: open(path, flags) with O_CREAT forbidden.
+//
+// LYRA 2026-12-01: a diagnostic trace for this entry point.
+//
+// libminecraftpe.so imports __open_2 (not open), so this is the only open
+// the guest's EventsSDK uses for its SQLite database - and it was invisible
+// in the open() trace of files.cpp, which made the CANTOPEN(14) failure look
+// like a missing directory. The trace is off unless MCPELAUNCHER_TRACE_OPEN
+// is set.
+static void trace_open_2(const char* path, int flags, int result) {
+    const char* value = getenv("MCPELAUNCHER_TRACE_OPEN");
+    if (value == nullptr || value[0] == '\0')
+        return;
+    fprintf(stderr, "[open2] guest='%s' flags=0x%x O_CREAT=%d rc=%d errno=%d\n",
+            path ? path : "(null)", flags, (flags & 0x40) ? 1 : 0, result,
+            result < 0 ? errno : 0);
+    fflush(stderr);
+}
+
 SHIM_SYSV int api_open_2(const char* path, int flags) {
-    if (flags & 0x40) { errno = EINVAL; return -1; }
+    if (flags & 0x40) {
+        errno = EINVAL;
+        trace_open_2(path, flags, -1);
+        return -1;
+    }
     int host_flags = _O_BINARY | _O_NOINHERIT;
     switch (flags & 3) {
         case 0: host_flags |= _O_RDONLY; break;
@@ -166,7 +188,9 @@ SHIM_SYSV int api_open_2(const char* path, int flags) {
     if (size <= 0) { errno = EINVAL; return -1; }
     std::wstring wide(static_cast<size_t>(size - 1), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rewritten.c_str(), -1, wide.data(), size);
-    return _wopen(wide.c_str(), host_flags);
+    int fd = _wopen(wide.c_str(), host_flags);
+    trace_open_2(path, flags, fd);
+    return fd;
 }
 
 // bionic fd_set is sixteen 64-bit words (1024 fds), same shape as Linux.

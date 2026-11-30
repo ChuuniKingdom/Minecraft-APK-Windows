@@ -4,6 +4,8 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <io.h>
@@ -60,6 +62,50 @@ std::wstring path_to_wide(const char* path) {
     return utf8_to_wide(rewritten.c_str());
 }
 
+// LYRA 2026-12-01: a diagnostic trace for the guest's file access.
+//
+// The guest's EventsSDK opens a SQLite database through this open(). When
+// that open fails, the guest only reports SQLite's error code ("unable to
+// open database file"), which does not say which path was used - and the
+// path is the only thing that matters here, because SQLite does not create
+// the directory that holds the database.
+//
+// The trace is off unless MCPELAUNCHER_TRACE_OPEN is set, because the guest
+// opens a lot of files. The value "all" traces every call, any other value
+// traces only the failures and the database files.
+bool trace_enabled() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_TRACE_OPEN");
+        return value != nullptr && value[0] != '\0';
+    }();
+    return enabled;
+}
+
+bool trace_everything() {
+    static const bool every = []() {
+        const char* value = getenv("MCPELAUNCHER_TRACE_OPEN");
+        return value != nullptr && strcmp(value, "all") == 0;
+    }();
+    return every;
+}
+
+// Prints the guest's path next to the host path it was rewritten to, so the
+// redirection table can be checked against what the guest actually asked for.
+//
+// Only failures and database files are printed by default: the guest opens
+// hundreds of files per second and a trace of all of them would slow the
+// startup down enough to change the behaviour that is being measured.
+void trace_path(const char* what, const char* path, int result) {
+    if (!trace_enabled()) return;
+    const std::string host = path ? rewrite_path(path) : std::string();
+    const bool database = host.find(".db") != std::string::npos;
+    if (result >= 0 && !database && !trace_everything()) return;
+    fprintf(stderr, "[%s] guest='%s' host='%s' rc=%d errno=%d\n", what,
+            path ? path : "(null)", host.c_str(), result,
+            result < 0 ? errno : 0);
+    fflush(stderr);
+}
+
 void copy_stat(const struct _stat64& source, bionic_stat* target) {
     *target = {};
     target->st_dev = source.st_dev;
@@ -77,7 +123,37 @@ void copy_stat(const struct _stat64& source, bionic_stat* target) {
     target->st_ctim = {source.st_ctime, 0};
 }
 
+// A failing host call has to leave the guest's errno cell with the guest's
+// numbering.
+//
+// The shim's `errno` is the guest's cell (see guest_errno_cell.h), while a
+// failing CRT call writes the *host's* errno slot, which the guest never
+// sees. Without this the guest keeps reading whatever value it happened to
+// hold before: SQLite, for example, checks for ENOENT after a failed stat,
+// and a stale value makes it treat a missing database file as a hard I/O
+// error (SQLITE_CANTOPEN) instead of creating it.
+//
+// The host's value is read immediately after the failing call, before any
+// other host call can overwrite it.
+void errno_from_host() { errno = guest_errno::from_host(guest_errno::host_errno()); }
+
 SHIM_SYSV int api_open(const char* path, int android_flags, int mode) {
+    // LYRA 2026-12-01: unconditional entry trace.
+    //
+    // The trace below only prints for a failure or a database file, so an
+    // early return (an empty path) stayed invisible. The guest's SQLite
+    // database open is the case that matters here: the guest aborts with an
+    // uncaught Xal::Exception when it fails, and nothing in the log said
+    // which entry point was used.
+    {
+        const char* value = getenv("MCPELAUNCHER_TRACE_OPEN");
+        if (value != nullptr && value[0] != '\0') {
+            fprintf(stderr, "[open] guest='%s' flags=0x%x O_CREAT=%d\n",
+                    path ? path : "(null)", android_flags,
+                    (android_flags & 0x40) ? 1 : 0);
+            fflush(stderr);
+        }
+    }
     int flags = _O_BINARY | _O_NOINHERIT;
     switch (android_flags & 3) {
         case 0: flags |= _O_RDONLY; break;
@@ -95,6 +171,8 @@ SHIM_SYSV int api_open(const char* path, int android_flags, int mode) {
         return -1;
     }
     int fd = _wopen(wide.c_str(), flags, mode);
+    if (fd < 0) errno_from_host();
+    trace_path("open", path, fd);
     if (fd >= 0) {
         // ALPHA (Stage 5): remember the guest's own view of the flags so that
         // fcntl(F_GETFL) can report Linux values back.
@@ -132,6 +210,8 @@ SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
     }
     struct _stat64 value {};
     int result = _wstat64(wide.c_str(), &value);
+    if (result != 0) errno_from_host();
+    trace_path("stat", path, result);
     if (!result) copy_stat(value, output);
     return result;
 }
@@ -139,6 +219,7 @@ SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
 SHIM_SYSV int api_fstat(int fd, bionic_stat* output) {
     struct _stat64 value {};
     int result = _fstat64(fd, &value);
+    if (result != 0) errno_from_host();
     if (!result) copy_stat(value, output);
     return result;
 }
@@ -149,7 +230,10 @@ SHIM_SYSV int api_unlink(const char* path) {
         errno = EINVAL;
         return -1;
     }
-    return _wunlink(wide.c_str());
+    int result = _wunlink(wide.c_str());
+    if (result != 0) errno_from_host();
+    trace_path("unlink", path, result);
+    return result;
 }
 
 SHIM_SYSV int api_mkdir(const char* path, int) {
@@ -158,7 +242,10 @@ SHIM_SYSV int api_mkdir(const char* path, int) {
         errno = EINVAL;
         return -1;
     }
-    return _wmkdir(wide.c_str());
+    int result = _wmkdir(wide.c_str());
+    if (result != 0) errno_from_host();
+    trace_path("mkdir", path, result);
+    return result;
 }
 
 // ---------------------------------------------------------------------------

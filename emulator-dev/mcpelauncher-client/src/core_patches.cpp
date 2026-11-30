@@ -5,8 +5,40 @@
 #include <mcpelauncher/patch_utils.h>
 #include <log.h>
 
+#include <cstdint>
+#include <cstring>
+
 CorePatches::GameWindowHandle CorePatches::currentGameWindowHandle;
 std::vector<std::function<void()>> CorePatches::onWindowCreatedCallbacks;
+
+// ---------------------------------------------------------------------------
+// Xbox Live (XAL) initialisation.
+//
+// The guest is the Android build of Minecraft PE and it starts the Microsoft
+// Xbox Live SDK before it renders its first frame. XalInitialize() creates
+// the XAL global state, which initialises the OneDS/EventsSDK stack. That
+// stack needs the Java side of the Microsoft events SDK and a signed-in
+// Microsoft account; this port has neither, because the Java layer is a
+// stub. Xal::State::CreateGlobalState() therefore throws Xal::Exception,
+// nobody catches it, and the guest terminates (exit 134) before the first
+// draw call.
+//
+// Reporting success gives the guest exactly the state it expects when no
+// user is signed in: the XAL stack is up but has no users. The other Xal
+// entry points cope with a missing global state on their own - for example
+// XalGetDeviceUserIsPresent() logs and answers "no user" when
+// Xal::State::TryGetGlobalState() returns null.
+//
+// The return value is an HRESULT-like code: the real implementation returns
+// E_INVALIDARG (0x80070057) when it is called without arguments, so 0 means
+// success.
+//
+// The stub cannot be a host function: the guest libraries are mapped far
+// away from the host executable, so a 32-bit relative jump from the guest to
+// the host is out of range (patchCallInstruction refuses it with "out of
+// range"). The entry is therefore replaced with an immediate "return 0"
+// inside the guest's own address space.
+// ---------------------------------------------------------------------------
 
 void CorePatches::install(void* handle) {
     // void* ptr = linker::dlsym(handle, "_ZN3web4http6client7details35verify_cert_chain_platform_specificERN5boost4asio3ssl14verify_contextERKSs");
@@ -20,6 +52,15 @@ void CorePatches::install(void* handle) {
         vtr.replace("_ZN11AppPlatform16showMousePointerEv", &showMousePointer);
     } else {
         Log::debug("CorePatches", "Failed to patch, vtable _ZTV21AppPlatform_android23 not found");
+    }
+
+    // See the comment above.
+    void* xalInitialize = linker::dlsym(handle, "XalInitialize");
+    if(xalInitialize != nullptr) {
+        PatchUtils::patchReturnZero(xalInitialize);
+        Log::info("CorePatches", "Stubbed guest XalInitialize - Xbox Live is unavailable on this port");
+    } else {
+        Log::warn("CorePatches", "XalInitialize not found - the guest will abort during Xbox Live init");
     }
 }
 

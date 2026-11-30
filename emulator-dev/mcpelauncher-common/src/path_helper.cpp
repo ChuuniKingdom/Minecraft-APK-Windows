@@ -17,6 +17,11 @@
 #endif
 
 std::string const PathHelper::appDirName = "mcpelauncher";
+
+// LYRA 2026-12-01: the Android path of the guest's data directory. The
+// guest sees this path and the client's redirect table maps it to the host
+// data directory.
+std::string const PathHelper::guestDataPath = "/data/data/com.mojang.minecraftpe";
 PathHelper::PathInfo PathHelper::pathInfo;
 
 PathHelper::PathInfo::PathInfo() {
@@ -162,6 +167,64 @@ std::string PathHelper::getWorkingDir() {
         _cwd[0] = '\0';
     return std::string(_cwd) + "/";
 #endif
+}
+
+std::string PathHelper::makeAbsolute(std::string const& path) {
+    if (path.empty()) return path;
+
+    std::string absolute = path;
+#ifdef _WIN32
+    // Windows callers hand out backslash separated paths, but the rest of the
+    // code - and the guest - work with forward slashes.
+    for (char& c : absolute) if (c == '\\') c = '/';
+#endif
+
+    // A relative path is relative to the process working directory.
+    const bool hasDrive = absolute.size() >= 2 && absolute[1] == ':';
+    const bool hasRoot = !absolute.empty() && absolute[0] == '/';
+    if (!hasDrive && !hasRoot) absolute = getWorkingDir() + absolute;
+
+    // Split off the prefix: a drive letter, a UNC share or a POSIX root.
+    std::string prefix;
+    size_t start = 0;
+    if (absolute.size() >= 2 && absolute[1] == ':') {
+        prefix = absolute.substr(0, 2);
+        start = 2;
+    } else if (absolute.size() >= 2 && absolute[0] == '/' && absolute[1] == '/') {
+        prefix = "//";
+        start = 2;
+    } else if (!absolute.empty() && absolute[0] == '/') {
+        prefix = "/";
+        start = 1;
+    }
+
+    // Fold the segments, so the result is a plain path without any "." or
+    // ".." left in it.
+    std::vector<std::string> segments;
+    while (start <= absolute.size()) {
+        size_t end = absolute.find('/', start);
+        if (end == std::string::npos) end = absolute.size();
+        std::string segment = absolute.substr(start, end - start);
+        if (segment == "..") {
+            // ".." above the root stays at the root.
+            if (!segments.empty()) segments.pop_back();
+        } else if (!segment.empty() && segment != ".") {
+            segments.push_back(segment);
+        }
+        if (end == absolute.size()) break;
+        start = end + 1;
+    }
+
+    std::string result = prefix;
+    // A drive letter is not a separator on its own: "C:" plus "Users" would
+    // still be a drive relative path.
+    if (!result.empty() && result[result.size() - 1] != '/') result += '/';
+    for (size_t i = 0; i < segments.size(); ++i) {
+        result += segments[i];
+        if (i + 1 < segments.size()) result += '/';
+    }
+    if (!result.empty() && result[result.size() - 1] != '/') result += '/';
+    return result;
 }
 
 std::string PathHelper::getParentDir(std::string const& path) {

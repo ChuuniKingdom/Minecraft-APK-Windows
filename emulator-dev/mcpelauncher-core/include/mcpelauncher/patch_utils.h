@@ -39,6 +39,17 @@ public:
 
     static void patchCallInstruction(void* patchOff, void* func, bool jump);
 
+    // LYRA 2026-12-01: replace a function's entry with an immediate "return 0".
+    //
+    // patchCallInstruction() can only redirect a call to a host function when
+    // the host function is within +-2 GiB of the call site. The guest
+    // libraries are mapped far away from the host executable, so a stub that
+    // lives in the host cannot be reached with a 32-bit relative jump. This
+    // patch needs no host address at all: it replaces the entry of the guest
+    // function with the two instructions that set the return value to zero
+    // and return.
+    static void patchReturnZero(void* funcEntry);
+
     static size_t getVtableSize(void** vtable);
 
     template <typename T>

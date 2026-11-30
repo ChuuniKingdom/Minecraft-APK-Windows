@@ -405,6 +405,17 @@ Hardware	: Qualcomm Technologies, Inc MSM8998
         fake_cpu_possible << R"(0-3)";
         fake_cpu_possible.close();
     }
+    // Host directory behind the guest's /data/local/tmp.
+    //
+    // The guest's EventsSDK opens a SQLite database in /data/local/tmp and
+    // turns the failure into an uncaught Xal::Exception. Two things are
+    // needed for that open to succeed: the path has to be rewritten (an
+    // unrewritten "/data/local/tmp/<name>.db" resolves against the current
+    // drive and lands in a directory that never exists), and the directory
+    // has to exist, because SQLite does not create the directory that holds
+    // the database.
+    auto faketmp = PathHelper::getPrimaryDataDirectory() + "tmp/";
+    FileUtil::mkdirRecursive(faketmp);
 #endif
 
     // Fix saving to internal storage without write access to /data/*
@@ -412,7 +423,7 @@ Hardware	: Qualcomm Technologies, Inc MSM8998
     auto pid = getpid();
     shim::rewrite_filesystem_access = {
         // Minecraft 1.16.210 or older
-        {"/data/data/com.mojang.minecraftpe", PathHelper::getPrimaryDataDirectory()},
+        {PathHelper::guestDataPath, PathHelper::getPrimaryDataDirectory()},
         // Minecraft 1.16.210 or later, absolute path on linux (source build ubuntu 20.04)
         {std::string("/data/data") + PathHelper::getParentDir(PathHelper::getAppDir()) + "/proc/" + std::to_string(pid) + "/cmdline", PathHelper::getPrimaryDataDirectory()}};
     if(argc >= 1 && argv != nullptr && argv[0] != nullptr && argv[0][0] != '\0') {
@@ -427,6 +438,10 @@ Hardware	: Qualcomm Technologies, Inc MSM8998
     // fake proc fs needed for macOS and windows
     shim::rewrite_filesystem_access.emplace_back("/proc", fakeproc);
     shim::rewrite_filesystem_access.emplace_back("/sys", fakesys);
+    // Guest temporary directory. Without the redirect the guest's SQLite
+    // database lands in a directory that does not exist and the guest aborts
+    // with an uncaught Xal::Exception.
+    shim::rewrite_filesystem_access.emplace_back("/data/local/tmp", faketmp);
 #endif
     for(auto&& redir : shim::rewrite_filesystem_access) {
         Log::trace("REDIRECT", "%s to %s", redir.first.data(), redir.second.data());

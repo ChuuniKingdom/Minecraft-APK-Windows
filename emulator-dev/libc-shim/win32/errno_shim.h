@@ -56,6 +56,17 @@ int* cell();
 void set(int guest_value);
 int get();
 
+// The host CRT's own errno.
+//
+// The shim's `errno` is redirected onto the guest's cell (see
+// win32/guest_errno_cell.h), so the host's slot is no longer reachable
+// through that name. MinGW's <errno.h> defines `errno` as `(*_errno())`,
+// so `_errno()` is the host's own per-thread slot.
+//
+// It has to be read right after the failing host call: any other host call
+// (a fprintf, a string operation) may overwrite it.
+int host_errno();
+
 // Windows (host) errno -> Linux (guest) errno.
 int from_host(int host_value);
 

@@ -246,7 +246,11 @@ void JniSupport::startGame(ANativeActivity_createFunc* activityOnCreate, void* g
 
     activity->textInput = &textInput;
     activity->quitCallback = [this]() { requestExitGame(); };
-    activity->storageDirectory = PathHelper::getPrimaryDataDirectory();
+    // LYRA 2026-12-01: give the guest the Android path of its data
+    // directory, not the host path. The guest walks the storage directory's
+    // ancestors to create the tree below it, and the redirect for relative
+    // paths would mangle a Windows path into the assets directory.
+    activity->storageDirectory = PathHelper::getGuestDataDirectory();
     activity->stbi_load_from_memory = (decltype(activity->stbi_load_from_memory))stbiLoadFromMemory;
     activity->stbi_image_free = (decltype(activity->stbi_image_free))stbiImageFree;
 

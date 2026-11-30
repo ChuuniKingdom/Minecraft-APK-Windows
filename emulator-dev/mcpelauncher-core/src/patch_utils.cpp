@@ -74,6 +74,25 @@ void PatchUtils::patchCallInstruction(void* patchOff, void* func, bool jump) {
 #endif
 }
 
+void PatchUtils::patchReturnZero(void* funcEntry) {
+    unsigned char* data = (unsigned char*) funcEntry;
+#if defined(__x86_64__)
+    // xor eax, eax ; ret
+    const unsigned char patch[3] = {0x31, 0xC0, 0xC3};
+    memcpy(data, patch, sizeof(patch));
+#elif defined(__aarch64__)
+    // mov w0, #0 ; ret
+    const unsigned char patch[8] = {0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6};
+    memcpy(data, patch, sizeof(patch));
+#elif defined(__arm__)
+    // movs r0, #0 ; bx lr (thumb)
+    const unsigned char patch[4] = {0x00, 0x20, 0x70, 0x47};
+    memcpy(data, patch, sizeof(patch));
+#else
+    throw std::runtime_error("patchReturnZero: unsupported architecture");
+#endif
+}
+
 void PatchUtils::VtableReplaceHelper::replace(const char* name, void* replacement) {
     replace(linker::dlsym(lib, name), replacement);
 }

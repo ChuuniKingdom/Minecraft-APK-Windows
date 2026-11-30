@@ -19,6 +19,14 @@ void set(int guest_value) { g_guest_errno = guest_value; }
 
 int get() { return g_guest_errno; }
 
+// The host CRT's own errno.
+//
+// The shim's `errno` is redirected onto the guest's cell (see
+// win32/guest_errno_cell.h), so the host's slot is no longer reachable
+// through that name. MinGW's <errno.h> defines `errno` as `(*_errno())`,
+// so `_errno()` is the host's own per-thread slot.
+int host_errno() { return *_errno(); }
+
 // The guest's numbering is Linux's, so the guest's numbers are written out
 // here as plain integers. The host's numbering is never written out: the
 // host side of every rule uses the toolchain's symbolic name, which keeps
