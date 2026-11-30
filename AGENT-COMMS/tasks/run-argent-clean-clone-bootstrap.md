@@ -93,6 +93,30 @@ clean clone（`43d66f9`）で `emulator-dev/tools/beta-fetch-externals.ps1` を
 詳細は `SHARED/messages/20261201-ARGENT-CLEAN-CLONE-BOOTSTRAP.md` と
 `SHARED/CURRENT-RUN.md` の自分の節を参照。
 
+### ★ push 後の再検証（手動コピーなし、2026-12-01 06:16 JST）
+
+1 回目の受入は fetch スクリプトと patch を**作業ツリーから手動コピー**して
+clone 上で検証していたため「push すると壊れる」可能性が残っていた。
+**push 済みの origin（`4938998`）をそのまま clone し、一切コピーせずに**
+README の手順が成立することを実測した。
+
+| 項目 | 実測 |
+|---|---|
+| clone | ✅ 成功（`--depth 1`、認証不要） |
+| 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
+| gitlink / `baron` / `fake-jni` | **0 / 0 / 0 件** |
+| `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
+| patch の行末 | ✅ **CRLF 0 件**（clone でも `*.patch -text` が効いている） |
+| fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK`（exit 0） |
+| configure / build | ✅ 52.1 s → **473/473** |
+| smoke test | ✅ **`STAGE5_SONAR_OK`** |
+
+### ★ issue #18 を起票（resolved / close）
+
+`https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/18`
+原因 3 つ + 受入で見つかった defect 5 件 + 受入実測 + 残る限界
+（APK が必要で `beta-setup-androidroot.ps1` まで通せない点）を記載。
+
 ### 受入テストで追加で発見・修正した defect（5 件）
 
 | # | 症状 | 真因 | 修正 |
@@ -118,3 +142,5 @@ clean clone（`43d66f9`）で `emulator-dev/tools/beta-fetch-externals.ps1` を
   前提訂正: 追跡数は baron = 60 / fake-jni = 493 で「0」ではない。
   両ツリーは upstream の純 copier かつビルド参照 0 件なので、
   upstream から取得し直せばよい。
+- **issue 台帳**: 本件は issue **#18** として起票し `state_reason: completed` で
+  close した（CINDER 4d 殿が owner だが、本件は自分の作業の記録なので自分で起票）。

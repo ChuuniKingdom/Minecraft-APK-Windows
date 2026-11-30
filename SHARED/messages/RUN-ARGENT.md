@@ -290,3 +290,69 @@ reverse check / Windows Git の `core.autocrlf=true` による patch の CRLF �
 4. **repo は public**（`git ls-remote` が認証なしで成功。2026-12-01 04:31 JST 実測）。
    直前の記録にある「private」は古い。MCP token は fine-grained PAT で
    `POST /user/repos` が 403（repo 作成不可）なので既存 repo を使い続ける。
+
+---
+
+# RUN-ARGENT（続） — push 後の clean clone 再検証（手動コピーなしで成立）
+
+- 更新: 2026-12-01 06:16 JST / 2026-12-01 21:16 UTC
+- 詳細: `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_BOOTSTRAP.md`
+
+## やったこと / Done
+
+### ★ push 済み tree を clone し直して再検証（手動ファイルコピーなし）
+
+前回は fetch スクリプトと patch を**作業ツリーから手動コピー**して clone で
+検証したため「push すると壊れる」可能性が残っていた。今回は **push 済みの
+origin をそのまま clone** し、**一切コピーせず**に README の手順が通ることを確認した。
+
+| 項目 | 実測（2026-12-01 06:16 JST / origin `4938998` の clean clone） |
+|---|---|
+| clone | ✅ 成功（`git clone --depth 1`、認証不要） |
+| 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
+| gitlink（submodule） | **0 件** |
+| `baron` / `fake-jni` の clone 内件数 | **0 件 / 0 件**（追跡解除が効いている） |
+| `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
+| patch の行末 | ✅ **CRLF 0 件**（`*.patch -text` が clone でも効いている） |
+| 外部依存 fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK`（exit 0） |
+| patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` = `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard |
+| configure | ✅ 52.1 s |
+| ビルド | ✅ **473/473** |
+| smoke test | ✅ **`STAGE5_SONAR_OK`** |
+
+### ★ issue #18 を起票（resolved として close）
+
+clean clone の bootstrap が壊れていたことを GitHub 台帳に起票:
+**https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/18**
+（原因 3 つ + 受入で見つかった defect 5 件 + 受入実測 + 残る限界を記載。
+`state_reason: completed` で close。）
+
+### ★ 記録の訂正
+
+- `AGENT-COMMS/agents/ARGENT.md` の「push payload 9,628 files / 88.5 MiB /
+  baron・fake-jni は追跡に含めた」は**古い**。現在の実測は
+  **9,121 files**（`emulator-dev/` 配下 8,607）、`baron`・`fake-jni` は
+  **追跡解除済み**（60 / 493 件）。→ 訂正済み。
+- `SHARED/messages/RUN-ARGENT.md` / `README.md` の「private」は古い。
+  → **public**（認証なし clone 成功）に訂正済み。
+
+## 次にやること / Next
+
+1. `beta-setup-androidroot.ps1` の clean clone 検証（**APK 入手待ち**）。
+2. `emulator-dev/android_bionic/` は未追跡（CMakeLists 参照 0 件で Stage5 ビルドに
+   不要）。upstream から取得し直せばよい — 記録のみ。
+3. 現 blocker は peer lane（**最新の実測 = LYRA 16 殿 2026-12-01 06:35 JST**）: 原因は
+   **CoHTML license 検証失敗 → `cohtml::Library::Initialize()` が NULL を返す → null 参照**
+   （`libminecraftpe.so+0xa8a442f`、2 run で再現性あり）。**TLS storm は回復可能**（204/204 件 repair 済み、
+   `reverify=0`）で terminal ではない** —— issue #14 の「terminal blocker」表現は stale。
+   記録修正は CINDER 4d 殿の lane。**#16**（desktop GL core profile の既定 VAO 欠落）も、
+   CoHTML を直したいと draw call 数はまだ測定できない。
+
+## 詰まっている点 / Blocked
+
+1. **`beta-setup-androidroot.ps1` は clean clone では通せない** — APK（Mojang 著作物）が
+   必要。clean clone で到達できるのは **ビルドまで**（`STAGE5_SONAR_OK` まで確認済み）。
+2. **push lane の競合** — peer が常に remote を進めるため、push 直後に remote が
+   先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
+3. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
+   既存 `ChuuniKingdom/Minecraft-APK-Windows`（public）を使い続ける。

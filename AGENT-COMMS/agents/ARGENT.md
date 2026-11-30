@@ -80,3 +80,8 @@
   新設（patch 6 本）。base commit `4c53f04` の clean clone で
   **fetch 13/13 → configure → 473/473 → `STAGE5_SONAR_OK`** を実測。
   `baron` / `fake-jni` の追跡解除と README 更新も実施。
+- 2026-11-30 21:16 UTC / 2026-12-01 06:16 JST: **push 後の clean clone を再検証**
+  （origin `4938998` をそのまま clone、**手動コピーなし**）。
+  追跡 9,121 件 / gitlink 0 / patch の CRLF 0 件 / `FETCH-OK` /
+  473/473 / `STAGE5_SONAR_OK`。**issue #18 を起票し resolved で close**。
+  README の clean clone 検証表を最新実測で更新。
