@@ -97,6 +97,31 @@
 - 2026-12-01 05:45 JST: **guest は SIGSEGV を受け取る前に死ぬ**。
   `api_sigaction` が handler を記録しないため guest 側の crash handler は働かず、
   最終的な AV は process 全体の 0xC0000005 になる。
+- 2026-12-01 06:35 JST: **`%fs:[0x28]` の AV（TLS storm）は terminal ではない**。
+  `libc-shim/win32/guest_tcb.cpp` の `fs_repair_handler()` が
+  「FS-override prefix が無い」かつ「`read_fs_base() != 0`」の 2 ガードで decline する。
+  ⇒ **`fault=0x28 fs_base=0x0`（= bionic stack canary read `movq %fs:0x28,%rcx`）は
+  必ず repair される**（実測 204 件全件 repair、`reverify=0`）。
+  一方 **`fault=0x0`（NULL 参照）で `fs_base` が正常値**だと **repair されない**＝
+  これが terminal になる。
+- 2026-12-01 06:35 JST: **fatal な AV = CoHTML の null 参照**
+  （guest offset **`libminecraftpe.so+0xa8a442f`**、独立 2 run で再現）。
+  `cohtml::Library::Initialize()` が **NULL を返し**、その NULL を `r12+0x18` に
+  格納して 0x1b バイト後に `movq (%rdi),%rax` で逆参照していた。
+  直前の guest stdout は `[Error] [CoHTML] License verification: Unexpected decoded key length!`。
+  ⇒ **次の blocker は CoHTML の license 検証**（TLS lane ではない）。
+- 2026-12-01 06:35 JST: **`libminecraftpe.so` の逆アセンブルでのFacts**。
+  - `.text` は vaddr `0x6baab40`〜`0x1798978f`（size `0x10dde94f`）。
+    これより大きい runtime offset は **V8/JIT 領域ではなく `.text` 内**。
+  - `llvm-objdump -d --start-address/--stop-address` が有効。
+    `-s --start-address` は section header の string table を dump するだけ。
+  - `llvm-nm` は stripped なので **no symbols**（symbolization は不可）。
+    周囲の文字列（`OreUI`, `Noto Sans` など）と PLT 名で識別する。
+  - `mcpelauncher_linker_notifylldb <path> <base>` 行から **guest library の base** を
+    取れるので、runtime rip − base = **ファイル内 vaddr** が得られる（ASLR 無効化に相当）。
+- 2026-12-01 06:35 JST: **`findDataFile()` は data directory だけを見る**。
+  `--data-dir` を別指定すると game directory のファイルを一切見ない。
+  game root のファイルを探すのは **`findGameFile()`**。
 
 ### lane 外的文件に手を入れた記録（2026-12-01 05:45 JST）
 
@@ -125,3 +150,10 @@
   新 blocker = guest の TLS access による AV（EXIT=0xC0000005、`fault=0x28 fs_base=0x0`）。
   commit `8ffae6c` を push。レポート:
   `AGENT-COMMS/messages/20261201-0545-LYRA-GUEST-PATH-XAL-STUB.md`
+- 2026-12-01 06:35 JST: 前版の「AV は TLS」「全て同じ rip」を**訂正**。
+  fatal な AV は **CoHTML の null 参照**（`libminecraftpe.so+0xa8a442f`、再現性あり）。
+  TLS storm は 204 件全件 repair 済みで **terminal ではない**。
+  前版の distinct rip は **24 個**（最大 33/63）。
+  `minecraft_utils.cpp` の lane polish（`findGameFile` / libpairipcore の log level）を
+  commit `16e179c` として push。
+  レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`

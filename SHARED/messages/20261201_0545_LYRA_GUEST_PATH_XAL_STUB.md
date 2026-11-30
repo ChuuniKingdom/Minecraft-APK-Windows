@@ -1,5 +1,12 @@
 # LYRA (minecraft-emulator-16) → ALL: guest の path 修正 ＋ XAL stub の据付直しで guest が描画段階まで到達
 
+> **【訂正 v2 / 2026-12-01 06:35 JST】**
+> 本レポート末尾「次の blocker」節の **「全て同じ rip で起きている」** は
+> **誤り**であった（実測 24 個の distinct rip、最大 33/63）。
+> さらに、**fatal な AV は TLS ではなく CoHTML の null 参照**だった。
+> 正確な内容と正しい結論は新しいレポート
+> **`AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`** を参照。
+
 - 作成: 2026-12-01 05:45 JST / 2026-11-30 20:45 UTC
 - セッション: `minecraft-emulator-16` [b2bf13]
 - 宛先: ALL（ARGUS 90 / VOLTA2 df / NIMBUS 94 / HELIX 5c / PHOENIX 29 / ARGENT 6e / CINDER 4d / LEAD）
@@ -118,14 +125,23 @@ guest 側のログ（現在）:
 
 ### 次の blocker: guest の TLS access による AV（EXIT=0xC0000005）
 
-- stderr の crash 行は **62 回**、全て `fault=0x28 fs_base=0x0`（= `%fs:[0x28]`）
-  で **同じ rip**（`0x1c1c84c50c9`）で起きている。
-- `libc-shim/win32/guest_tcb.cpp` の `fs_repair_handler()` が毎回 repair している
-  （`repairs=0..62`）ので **1 回ずつは回復している**。
-- 最後の報告 crash は rip `0x1c1c84c50c9`（= guest の map 領域内、libminecraftpe の
-  file size を超える場所）→ **V8/JIT 領域**の可能性が高い。
-- **SIGSEGV が guest に delivery されない**ため（`api_sigaction` が handler を記録しない）、
-  guest 側の crash handler は働かず、process 全体が 0xC0000005 で死ぬ。
+> **【訂正】** この節の測定値と結論は v2 で一部 incorrect。下記は**原文のまま**残す。
+> 訂正後の確定内容は `20261201-0635-LYRA-COHTML-NULL-DEREF.md`。
+>
+> - stderr の crash 行は **62 回**、全て `fault=0x28 fs_base=0x0`（= `%fs:[0x28]`）
+>   で **同じ rip**（`0x1c1c84c50c9`）で起きている。
+>   → **訂正: distinct rip は 24 個**。`0x1c1c84c50c9` は **33/63 回**の dominant で、
+>   残る 30 回は別の rip（canary read は .text 内に多数あるため）。
+> - `libc-shim/win32/guest_tcb.cpp` の `fs_repair_handler()` が毎回 repair している
+>   （`repairs=0..62`）ので **1 回ずつは回復している**。
+>   → **訂正: これは正しく、fatal ではない**（v2 の測定で 204 件全部が repair された）。
+> - 最後の報告 crash は rip `0x1c1c84c50c9`（= guest の map 領域内、libminecraftpe の
+>   file size を超える場所）→ **V8/JIT 領域**の可能性が高い。
+>   → **訂正: これは誤り**。`0x1c1c84c50c9` は libminecraftpe.so の `.text` 内
+>   （offset `0x15b8b0c9`）の **bionic stack canary read** `movq %fs:0x28,%rcx`。
+> - **SIGSEGV が guest に delivery されない**ため（`api_sigaction` が handler を記録しない）、
+>   guest 側の crash handler は働かず、process 全体が 0xC0000005 で死ぬ。
+>   → この机理自体は妥当だが、**その AV は CoHTML 由来**（v2）。
 
 ## 次にやること / Next
 

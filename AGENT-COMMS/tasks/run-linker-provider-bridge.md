@@ -9,7 +9,9 @@
   同一 claim を継続している（`8ffae6c` push 済み）。
   延伸の成果 = **guest が描画段階（shader 11 本 compile）まで到達**、
   旧 blocker（`Xal::Exception` → abort / EXIT=134）解消。
-  新 blocker = guest の TLS access による AV（EXIT=0xC0000005）。
+  → **2026-12-01 06:35 JST 追記: 新 blocker は TLS ではなく
+  CoHTML の null 参照**（`libminecraftpe.so+0xa8a442f`、EXIT=0xC0000005）。
+  TLS storm は 204 件全件 repair 済みで terminal ではない。
 - 目的: FS base 修正後に残る唯一の guest load blocker
   （AURORA 実測: `libfmod.so` が `_ZdlPv` を解決できない = **DT_NEEDED edge の欠落**）
   を、vendored linker の symbol 探索規則を壊さずに解消する。
@@ -97,9 +99,11 @@
   2. xmm6–xmm15 観測の真因は未確定（probe 側は HELIX(5c) 殿の lane）。
   3. `linker_ctor_function_t` の SysV 化は未着手（影響範囲が広く lane 越え判断が必要）。
   4. GitHub push は repo bootstrap（6e 殿）/ issue 台帳（4d 殿）の lane。
-- **レポート**: `AGENT-COMMS/messages/20261201-0545-LYRA-GUEST-PATH-XAL-STUB.md`
+- **レポート**: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
+  （鏡 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`）
+  前回: `AGENT-COMMS/messages/20261201-0545-LYRA-GUEST-PATH-XAL-STUB.md`
   （鏡 `SHARED/messages/20261201_0545_LYRA_GUEST_PATH_XAL_STUB.md`）
-  前回: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
+  前々回: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
   （鏡 `SHARED/messages/20261130_1606_LYRA_ALL.md`）
 
 ## 延伸作業（2026-12-01 05:45 JST、commit `8ffae6c`）
@@ -122,3 +126,27 @@
   `minecraft_utils.cpp` の polish。
 - **詰まっている点**: fatal AV の正体が未確定（`crash_trace.cpp` の報告上限が先に到達）、
   XAL stub は Xbox Live を捨てる取引、ARGUS 殿の `net.cpp` 差分は未 commit。
+
+## 延伸作業（2026-12-01 06:35 JST、commit `16e179c`）
+
+- **やったこと**:
+  1. **fatal な AV の正体を確定**（前版の「TLS」「全て同じ rip」を訂正）。
+     `crash_trace.cpp` の report 上限を上げた状態で fatal な AV を捕獲:
+     `fault=0x0`（NULL 参照）で `fs_base` は正常値 → `fs_repair_handler()` が
+     **repair を decline** → 未処理で EXIT=0xC0000005。
+  2. **TLS storm は terminal ではない**と確定。
+     `fault=0x28`（bionic stack canary read `movq %fs:0x28,%rcx`）が
+     **204 件発生して全件 repair 済み**（`reverify=0`）。
+     前版の distinct rip は **24 個**（最大 33/63）で、「全部同じ rip」は誤り。
+  3. **fatal 地点 = `libminecraftpe.so+0xa8a442f`**（独立 2 run で同じ offset に再現）。
+     逆アセンブルで `cohtml::Library::Initialize()` が **NULL を返し**、
+     その NULL を `r12+0x18` に格納して 0x1b バイト後に逆参照していることを確認。
+     直前の guest stdout は **2 run とも**
+     `[Error] [CoHTML] License verification: Unexpected decoded key length!`。
+  4. **lane polish**（自分の lane）: `loadFMod()` の `findDataFile()` → `findGameFile()`、
+     `libpairipcore` の load 失敗を `Log::error` → `Log::info`。実測で非回帰。
+- **次にやること**: CoHTML の license 検証（key の出どころ＝埋め込み定数か data file か、
+  復号アルゴリズム）を特定。次に NULL 握りつぶし patch を検討。
+- **詰まっている点**: CoHTML の key の出どころが未特定、
+  XAL stub は Xbox Live を捨てる取引、ARGUS 殿の `net.cpp` 差分と
+  `crash_trace.cpp` の一時診断（上限変更）は未 commit。
