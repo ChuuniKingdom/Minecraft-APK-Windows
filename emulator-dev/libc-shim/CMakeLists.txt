@@ -10,7 +10,7 @@ if(WIN32)
     # It has to be in this list: net.cpp / pthreadx.cpp / sync.cpp / threads.cpp
     # call guest_errno::from_host(), and without this translation unit the
     # static library does not resolve the symbol (link error).
-    add_library(libc-shim STATIC win32/runtime.cpp win32/threads.cpp win32/sync.cpp win32/errno_shim.cpp win32/time.cpp win32/files.cpp win32/math.cpp win32/misc.cpp win32/fortify.cpp win32/stdio.cpp win32/stdio_process.cpp win32/pthreadx.cpp win32/mman.cpp win32/dirent.cpp win32/net.cpp win32/extras.cpp win32/libz_shim.cpp win32/locale.cpp win32/wide.cpp win32/syscalls.cpp win32/tail.cpp win32/guest_tcb.cpp win32/emutls.cpp)
+    add_library(libc-shim STATIC win32/runtime.cpp win32/threads.cpp win32/sync.cpp win32/errno_shim.cpp win32/time.cpp win32/files.cpp win32/math.cpp win32/misc.cpp win32/fortify.cpp win32/stdio.cpp win32/stdio_process.cpp win32/pthreadx.cpp win32/mman.cpp win32/dirent.cpp win32/net.cpp win32/extras.cpp win32/libz_shim.cpp win32/locale.cpp win32/wide.cpp win32/syscalls.cpp win32/tail.cpp win32/guest_tcb.cpp win32/emutls.cpp win32/sysprop_win32.cpp)
     # strtold_l/wcstold must return a guest SysV 80-bit long double through x87 ST(0).
     set_source_files_properties(win32/locale.cpp win32/wide.cpp PROPERTIES COMPILE_OPTIONS "-mlong-double-80")
     target_include_directories(libc-shim PUBLIC include/)

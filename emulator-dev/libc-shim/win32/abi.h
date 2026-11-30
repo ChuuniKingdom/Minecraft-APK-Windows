@@ -53,6 +53,10 @@ int guest_fd_flags(int fd);
 void forget_guest_fd_flags(int fd);
 // SIGMA: remaining fixed file/process symbols.
 void add_tail_symbols(std::vector<shimmed_symbol>& list);
+// HELIX: the guest's Android system-property surface
+// (__system_property_read / __system_property_foreach), which libpairipcore.so
+// imports and the win32 shim did not provide.
+void add_sysprop_symbols(std::vector<shimmed_symbol>& list);
 // Where __android_log_* text goes (default: stderr + OutputDebugString).
 void set_android_log_sink(void (*sink)(int priority, const char* tag, const char* text));
 // free()/realloc() must route pointers produced by memalign/posix_memalign

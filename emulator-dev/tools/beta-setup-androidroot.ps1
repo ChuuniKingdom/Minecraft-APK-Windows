@@ -1,5 +1,14 @@
 # BETA: build android-root game dir layout for mcpelauncher-client
-# Run: powershell -File emulator-dev\tools\beta-setup-androidroot.ps1
+# Run: powershell -File emulator-dev\tools\beta-setup-androidroot.ps1 [-ExcludePairip]
+param(
+    # HELIX 2026-12-01: libpairipcore.so is included again by default. The
+    # win32 shim now provides the two symbols it imports
+    # (__system_property_read / __system_property_foreach), so the host can
+    # load it, and the guest reaches the same point with and without it
+    # (measured: both runs end at the CoHTML license check). The switch keeps
+    # the old behaviour available for A/B runs.
+    [switch]$ExcludePairip
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # emulator-dev
 $apk  = Join-Path $root "android-root\apk-extract"
@@ -13,10 +22,10 @@ New-Item -ItemType Directory -Force (Join-Path $root "android-root\data\games\co
 # 2. AndroidManifest.xml (binary AXML - ApkInfo parses it)
 Copy-Item (Join-Path $apk "AndroidManifest.xml") $game -Force
 
-# 3. native libs (exclude pairip protection layer; guest ELFs load via linker)
+# 3. native libs (guest ELFs load via linker)
 $libSrc = Join-Path $apk "lib\x86_64"
 $libDst = Join-Path $game "lib\x86_64"
-Get-ChildItem "$libSrc\*.so" | Where-Object { $_.Name -ne "libpairipcore.so" } | ForEach-Object {
+Get-ChildItem "$libSrc\*.so" | Where-Object { $ExcludePairip -and $_.Name -eq "libpairipcore.so" } | ForEach-Object {
     Copy-Item $_.FullName $libDst -Force
     "copied lib: $($_.Name) ($([math]::Round($_.Length/1MB,1)) MB)"
 }

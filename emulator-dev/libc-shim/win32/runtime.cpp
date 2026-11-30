@@ -106,6 +106,9 @@ std::vector<shimmed_symbol> get_shimmed_symbols() {
     add_file_symbols(result);
     add_math_symbols(result);
     add_misc_symbols(result);
+    // HELIX: __system_property_read / __system_property_foreach. libpairipcore.so
+    // imports them, and without them the host cannot load that library at all.
+    add_sysprop_symbols(result);
     add_fortify_symbols(result);
     add_stdio_symbols(result);
     add_process_stdio_symbols(result);

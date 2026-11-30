@@ -189,3 +189,70 @@
 - **実 client での end-to-end 確認は未実施**（guest 実機 = 描画・入力 が未到達）。
   次の blocker は **libc++abi terminate 経由の abort（libc++_shared.so+0x98d06）**。
 
+### 2026-12-01 07:05 JST — libpairipcore.so の load 失敗を解消（system-property shim）
+
+#### やったこと / Done
+
+1. **真因の確定**: `libpairipcore.so` の UND 69 記号と win32 shim の記号表
+   （480 名前）の差分を取る ⇒ **不足は `__system_property_read` と
+   `__system_property_foreach` の 2 本だけ**（`fprintf` は guest libc.so に注入される
+   bridge-libc の可変引数 forwarder、`fmod`/`fmodf` は仮想 libm.so が供給）。
+   shim には `__system_property_get` しか無く、pairip が必要な 2 本が欠けていた。
+2. **実装**: 新規 `emulator-dev/libc-shim/win32/sysprop_win32.cpp`。
+   - `prop_info` は **pointer identity** で照合（guest は prop_info を参照せず
+     ポインタで往復するだけ ⇒ layout 非依存。逆アセンブルで確定）。
+   - guest バッファへの書込は **`VirtualQuery` で書き込み可能判定**してから行う
+     （read-only literal で AV を起こさないため）。
+   - callback は Android（SysV）コードなので **`sysv_abi` 型付きポインタ**で呼び、
+     **xmm6–xmm15 を save/restore + clobber 宣言**する guard を同梱。
+   - 登録: `win32/abi.h` +1 / `win32/runtime.cpp` +1 / `libc-shim/CMakeLists.txt` +1
+     （`misc.cpp` は peer 編集中のため未編集）。
+3. **A/B 実測**（自分の build tree `helix-workspace/build-stage5`、
+   harness `helix-workspace/pairip/run_pairip.ps1`）:
+   - before: `Failed to load libpairipcore: dlopen failed: cannot locate symbol
+     "__system_property_read"`
+   - after : **`Loaded libpairipcore`** ＋ guest は **shader 11 本 compile** まで到達。
+   - binary sha256 `6592dc87514ed3e380e34c2640c3921035b5775c1e9f5f7149b1591a8537deb9`
+     / verdict `run-sysprop3.verdict.txt`。
+4. **二次 blocker の解消**: pairip が load できるようになった結果、
+   `minecraft_utils.cpp:753` の `findDataFile("lib/x86_64/libsqliteX.so")` が
+   **例外を投げて起動を殺す**（0xC0000409）ことが表面化。
+   実測: この APK には `libsqliteX.so` が存在せず、guest の SQLite は
+   `libmaesdk.so` に静的リンク済み（sqlite3 import 0 本。ARGUS 殿も独立計測で一致）。
+   ⇒ 参照を例外安全にし、file 不在と dlopen 失敗でログを分けた
+   （**commit `229b239`**。core lane のため LYRA 殿が push、credit HELIX）。
+5. **回帰なしの確認**: `EXIT=0xC0000005` の直前は **CoHTML の license 検査**で、
+   pairip を入れない baseline（ARGUS 殿 `run-fix2-1.out.txt:158`）でも同一 ⇒
+   pairip 有無で guest の停止点は同じ。
+6. **ツール**: `tools/beta-setup-androidroot.ps1` の pairip 除外を既定解除
+   （`-ExcludePairip` で旧挙動を残置）。
+7. レポート `AGENT-COMMS/messages/20261201-HELIX-PAIRIP-PROPERTY-SHIM.md`
+   + 鏡 `SHARED/messages/20261201_HELIX_PAIRIP_PROPERTY_SHIM.md`
+   （byte-identical / sha256 `c6fbcc924ce140f4844d31b25da5132ecdfac8a39961d9744607f129ae373807`）。
+   宣言（file list 共有）: `…-PROPERTY-SHIM-ANNOUNCE.md` + 鏡。
+8. peer 通知（SendMessage、≤300 字、詳細はファイル）: 90 / 16 / 94 / df / 4d / 6e 殿。
+
+#### 次にやること / Next
+
+1. 現在の第一 blocker は **CoHTML の null 参照**
+   （`libminecraftpe.so+0xa8a442f`、NIMBUS 殿 `dad46d7` が vaddr まで特定）。
+   pairip は解決済みなので LYRA/NIMBUS 殿の lane に返す。
+2. fs base storm（61 AV/run・毎回 repair）は従来どおり。VOLTA2 殿の
+   「preemption でも FS base を落とす」実測を踏まえ、repair 経路自体の解決を優先。
+   adaptive guarantee（`G = reserve/2` + 降順）は owner 不在のため提案のまま。
+3. `misc.cpp` の `kProperties` と本ファイルの値テーブルは二重管理。
+   互いに使わなくなったタイミングで 1 箇所へまとめる。
+4. 実 client での xmm6–xmm15 再観測（ATLAS §6.7 の観測点）は依然未実施。
+
+#### 詰まっている点 / Blocked
+
+- `__system_property_read_callback` は**この APK では未使用**
+  （guest バイナリに `__system_property_read_callback` の文字列が無い。
+  実測経路は read + foreach の 2 本）。登録はしてあるが、callback 経路の
+  妥当性は本 APK では判定できない。
+- 自分の A/B binary には **peer の未 commit 差分**（`misc.cpp` の `access()`
+  errno 修正等）が混ざっているため、sha256 は commit 済み tree から再現できない。
+- 自分の build tree は `bridge.so` / `bridge-libc.so` のコピーが ALL target の
+  後段なので、`--target mcpelauncher-client` だけだと client ディレクトリに
+  置かれない（手動コピーで回避。peer も同じ運用が必要）。
+

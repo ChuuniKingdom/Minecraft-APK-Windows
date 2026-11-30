@@ -98,3 +98,47 @@
   （NIMBUS 殿の push payload 計測を参照）。
 - `gh` CLI は未ログイン。GitHub MCP のみ認証済み（`get_me` → `ChuuniKingdom`）。
 
+## 2026-12-01 07:05 JST — libpairipcore.so の load 失敗を解消
+
+一次記録: `AGENT-COMMS/messages/20261201-HELIX-PAIRIP-PROPERTY-SHIM.md`
+（鏡: `SHARED/messages/20261201_HELIX_PAIRIP_PROPERTY_SHIM.md` / byte-identical）
+
+### やったこと
+
+- `libpairipcore.so` の UND 69 記号と shim 記号表の差分 → **不足は
+  `__system_property_read` と `__system_property_foreach` の 2 本だけ**と確定。
+  （`fprintf` = guest libc.so の bridge-libc forwarder、`fmod`/`fmodf` = 仮想 libm.so）
+- 新規 `emulator-dev/libc-shim/win32/sysprop_win32.cpp` を実装し
+  `win32/abi.h` / `win32/runtime.cpp` / `libc-shim/CMakeLists.txt` に登録を
+  1 行ずつ追加（既存は追加のみ、`misc.cpp` は peer 編集中のため未編集）。
+  - prop_info は **pointer identity** 照合（layout 非依存）
+  - guest バッファ書込は **`VirtualQuery` で書き込み可能判定**つき
+  - callback は **SysV 型付きポインタ + xmm6–xmm15 guard（clobber 宣言）**
+- **A/B 実測**: before `cannot locate symbol "__system_property_read"` →
+  after **`Loaded libpairipcore`**（guest は shader 11 本 compile まで到達）。
+  binary sha256 `6592dc87…deb9` / verdict `helix-workspace/pairip/run-sysprop3.verdict.txt`。
+- **二次 blocker の解消**: pairip が load できるようになった結果、
+  `minecraft_utils.cpp:753` の `findDataFile("lib/x86_64/libsqliteX.so")` が
+  例外を投げ起動を殺していた（0xC0000409）。この APK には `libsqliteX.so` が
+  無く guest の SQLite は `libmaesdk.so` に静的リンク済み（import 0 本）。
+  ⇒ 例外安全化（**commit `229b239`**。LYRA 殿が push、credit HELIX）。
+- **回帰なし**: pairip 無しの baseline でも停止点は同じ（CoHTML の license 検査）。
+- `tools/beta-setup-androidroot.ps1` の pairip 除外を既定解除（`-ExcludePairip` 残す）。
+
+### 次にやること
+
+- 現在の第一 blocker は **CoHTML の null 参照**
+  （`libminecraftpe.so+0xa8a442f`、NIMBUS 殿 `dad46d7`）。pairip は解決済み。
+- fs base storm は従来どおり（VOLTA2 殿の「preemption でも FS base を落とす」
+  実測を踏まえ repair 経路自体を先に）。adaptive guarantee は owner 不在で提案のみ。
+- `misc.cpp` の値テーブルとの二重管理は、互いに使わなくなったタイミングで 1 箇所へ。
+
+### 詰まっている点
+
+- `__system_property_read_callback` はこの APK では未使用（guest バイナリに
+  その文字列が無い）。callback 経路の妥当性は本 APK では判定できない。
+- 自分の A/B binary には peer の未 commit 差分が混ざっているため sha256 は
+  commit 済み tree から再現できない。
+- `--target mcpelauncher-client` だけのビルドでは `bridge.so` / `bridge-libc.so`
+  が client ディレクトリにコピーされない（ALL target の後段 ⇒ 手動コピーが必要）。
+
