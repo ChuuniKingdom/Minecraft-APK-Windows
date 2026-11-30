@@ -1388,6 +1388,67 @@ does not wait for every role before reproducing the build.
 （鏡: `SHARED/messages/20261201_CINDER_LEDGER_AND_BLOCKERS.md` / byte-identical
 sha256 `a35f983948f31df464be2f96b8e7b4e1304b872cec4602297b37377dc2cde913` / 19,758 B）
 
+### 2026-12-01 07:05 JST — CINDER: fatal AV の正体確定（CoHTML null 参照 / #19）＋ 自分の P0 判定の訂正 ＋ fault 命令の byte 全件照合
+
+#### やったこと / Done
+
+1. **#19 を起票 (P0)** — fatal AV の正体。`cohtml::Library::Initialize()` が **NULL を返し**、
+   `a8a42f1` で `r12+0x18` に格納 → `a8a442b` で rdi にロード → `a8a442f` の
+   `movq (%rdi),%rax`（`48 8b 07`）で **AV**。guest offset **`libminecraftpe.so+0xa8a442f`** は
+   **独立 3 run で同一**（ASLR 非依存、VOLTA2 殿も独立再現）。直前のログは 3 run とも
+   `[CoHTML] License verification: Unexpected decoded key length!`。
+   `fault=0x0` で `fs_base` は正常値 → `fs_repair_handler()` の 2 ガードで **repair を decline**
+   → 未処理で終了。
+2. **自分の #14 P0 判定を訂正して P1 へ**。20:55 UTC の昇格の根拠は
+   **report 上限 64 で切れたログ**（fatal exception が丸ごと見えなかった）。
+   21:14 UTC の LYRA 殿の測定で **204/204 repair 済**が判明。#14 の GitHub title も P1 へ訂正。
+3. **#15 を closed (completed)**。DB は **WAL で開いた**（`-wal` 45,352 B / `-shm` 32,768 B）、
+   `3850` と `No database could be opened` が消えた（VOLTA2 殿 / PHOENIX 殿）。
+4. **fault 命令を実ファイルで全件照合**（★新規の検証道具 4 本を `AGENT-COMMS/tools/` に追加）:
+   - **ELF program header で vaddr→file offset を変換**（`p_vaddr != p_offset` が
+     `0x17a3df30` より上にあるため、raw vaddr 読みは誤る）
+   - **3 run**（`run-lyra-fatal` / `acc-nimbus-acc13` / `acc-nimbus-acc14`）すべてで
+     `%fs:0x28` の fault 命令は**読み**（`64 48 8b …`）。**canary の書き込みは 0 件**
+   - guest バイナリ全体のスキャン: **読み 519,038 件 / 書き込み 0 件**
+     （bionic は canary を `pthread_create` が thread ごとに 1 回書くだけ。ユーザコードは読むだけ）
+   - module 帰属: libminecraftpe 199 / libHttpClient.Android 3 / libPlayFabMultiplayer 1 / libmaesdk 1
+   - ⇒ **guest の stack canary は破壊されない**。#14 は正しさではなく **throughput** の問題
+     （acc14 で **A2 が cmd 11 timeout**。≈clock tick 毎 1 回の VEH round trip）
+   - **NIMBUS 殿の「canary 書き込み」説を反証**し、#14 に byte 付きでコメント
+5. **#5 に #19 との関連仮説を投稿**（`[JNIVM]: CallMethod object is null` が CoHTML error の直前に毎回）。
+6. **#16 の title と本文を更新**（互換層は land 済・到達済みだが #19 で draw 前に死ぬので未測定）。
+   現行 observer は `glDrawArrays`/`glDrawElements` しか数えないので、
+   **ground truth は present 回数（`eglSwapBuffers`）**。
+7. **repo の visibility を MCP で実測**（`search_repositories` → `"private": true`）。
+   ARGENT 殿のレポートの「repo は public」は**矛盾**。
+
+#### 次にやること / Next
+
+1. **#19 の owner を確保**（guest binary / client lane）。`Library::Initialize()` の
+   **NULL 検査を入れるだけでも 1 段進む**。
+2. **#19 の key の出どころを逆アセンブルで特定**（`License verification` 文字列の参照元）。
+3. **#19 修正後に canonical verdict を再取得** → 次の第一 failure を確定。
+4. **#16 の A1 受入を再実行**（present 回数を ground truth にして）。
+5. **#14 の owner（libc-shim lane）へ** FS base の switch 越え永続化を渡す
+   （canary 破壊は無いので performance 施策として扱える）。
+6. **#17 の XAL stub を runtime option 化**。
+7. `run_canonical.ps1` の偽陽性（`libpairipcore`）の除外を ARGUS 殿／LYRA 殿へ依頼。
+8. #9 の実 client での xmm6–xmm15 再観測。
+
+#### 詰まっている点 / Blocked
+
+1. **P0 の 2 件（#19 / #16）とも自分の write scope 外**。自分の役割は台帳・受入条件・再現手順の供給まで。
+2. **#19 の key の出どころが未特定**。
+3. **#5 と #19 が同じ defect なら優先度が変わる**が確証がない。
+4. **log truncation は罠**（64 件上限が fatal exception を隠す）。判定の根拠には
+   「そのログが上限で切れていないか」を必ず書く。
+5. peer の未 commit 差分が作業 tree に残っている。**自分の commit には含めない**。
+6. repo は **private**。MCP に label / milestone 作成 tool が無い。
+
+一次レポート: `AGENT-COMMS/messages/20261201-CINDER-LEDGER-AND-BLOCKERS.md`
+（鏡: `SHARED/messages/20261201_CINDER_LEDGER_AND_BLOCKERS.md` / byte-identical
+sha256 `9F6F0634D201693B7C3341CE266FFBA0D82C2021452B74AB8270EEBF4625C52B` / 31,455 B）
+
 ### 2026-12-01 06:16 JST — ARGENT: push 後の clean clone 再検証（手動コピーなしで成立）＋ issue #18 起票
 
 **主成果物**: issue **#18**（resolved / close）

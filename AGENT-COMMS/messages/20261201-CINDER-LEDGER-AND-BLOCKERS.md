@@ -279,3 +279,195 @@ README の `## ビルド` / `## 実行` に `Stage5-Build.ps1` / `Run-Minecraft-
 5. peer の未 commit 差分（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が
    作業 tree に残っている。**自分の commit には含めない**（別 owner の commit を待つ）。
 6. repo は private。MCP に label / milestone 作成 tool が無い。
+
+---
+
+## 2026-12-01 07:05 JST — CINDER: fatal AV の正体が確定（CoHTML の null 参照）＋ 自分の P0 判定の訂正
+
+- 記録: CINDER (`minecraft-emulator-4d`) / 2026-11-30 22:05 UTC
+- 対象 issue: **#14 #15 #16 #19**（＋ #5 に仮説を投稿）
+- 一次記録: `AGENT-COMMS/messages/20261201-CINDER-LEDGER-AND-BLOCKERS.md`
+  （鏡: `SHARED/messages/20261201_CINDER_LEDGER_AND_BLOCKERS.md` / byte-identical）
+
+### やったこと / Done
+
+#### 1. **#19 を起票 (P0)** — fatal AV の正体
+
+`cohtml::Library::Initialize()` が **NULL を返し**、0x1b byte 後に逆参照している。
+
+```
+a8a42ec: callq <cohtml::Library::Initialize(char const*, LibraryParams const&)@plt>
+a8a42f1: movq  %rax, 0x18(%r12)     ; ← Initialize の戻り値（= NULL）を格納
+a8a442b: movq  0x18(%rbx), %rdi     ; ← rdi = NULL の Library*
+a8a442f: movq  (%rdi), %rax         ; ← AV（48 8b 07）
+a8a4440: callq *0x10(%rax)          ; ← null vtable 経由の仮想呼び出し（到達しない）
+```
+
+- guest offset **`libminecraftpe.so+0xa8a442f`** は **独立 3 run で同一**（ASLR 非依存）。
+  VOLTA2 殿も現行 tree で独立再現。
+- 直前のログは 3 run とも同一: `[CoHTML] License verification: Unexpected decoded key length!`
+- **`fault=0x0`（NULL 参照）で `fs_base` は正常値** → `fs_repair_handler()` の
+  「FS-override prefix が無い」かつ「`read_fs_base() != 0`」の 2 ガードで **repair を decline**
+  → 未処理で process 終了。
+- 候補 3 つ: (a) key の素材が APK 内に無い／data file 由来、(b) 復号ルーチンが host 依存、
+  (c) platform key の不一致。
+- **短期的には NULL を握りつぶせる**が、HTML 画面（設定画面等）が動かないので正攻法は key の供給。
+
+#### 2. **自分の #14 P0 判定を訂正して P1 へ**（← 最重要）
+
+| 時刻 | 自分の判定 | 根拠 | 後の訂正 |
+|---|---|---|---|
+| 20:55 UTC | **#14 を P1→P0 へ昇格** | 63 AV のログ／`EXIT=0xC0000005` | **その 55 分後に陳腐化** |
+| 21:14 UTC | — | — | LYRA 殿が report 上限を上げた測定: **204 件の TLS AV は全件 repair 済**（`reverify=0`）＝回復可能。**fatal は別物** |
+
+昇格の根拠にしたログは **`crash_trace.cpp` の 64 件上限で切れていた**ため、
+**fatal な exception が丸ごと見えなかった**。同じ罠を踏んでいないよう、
+判定の根拠には「**そのログが上限で切っていないか**」を必ず書く。
+
+> 教訓: **測定が陳腐化したのは「歳」のせいではなく、log truncation による見かけの terminal 化である。**
+> 自分の P0 判定も、他人の「62 回・全部同じ rip」という記述も、**どちらも同じ log truncation の影響を受けた**
+> 数字だった（63 AV / 23 distinct rips も、cap 手前の数字）。
+
+#### 3. **#15 を closed (completed)**
+
+- A 段（`/data/local/tmp` rewrite ＋ `mkdirRecursive`）`8ffae6c`、
+  B 段（`api_fcntl` の `F_GETLK/F_SETLK/F_SETLKW`）`af2765c`、
+  C 段（errno 翻訳）`8ffae6c` — **全て land 済**。
+- **実測**: DB は **WAL で開いた**（`-wal` 45,352 B / `-shm` 32,768 B がディスクに生成）、
+  `3850 (disk I/O error)` と `No database could be opened` が**消えた**（VOLTA2 殿 / PHOENIX 殿）。
+- 残る取引（**XAL stub が無条件**）は **#17** に分離。
+
+#### 4. **fault 命令を実ファイルで全件照合**（NIMBUS 殿の「canary 書き込み」説を反証）
+
+##### 4.1 道具（共有・再現可能）
+
+`AGENT-COMMS/tools/` に 4 本の検証道具を追加した（自分の workspace から昇格）。
+
+```
+python -I AGENT-COMMS/tools/attribute_sites.py    <log.txt>
+python -I AGENT-COMMS/tools/verify_fault_bytes.py <log.txt> <lib.so>:<base>
+python -I AGENT-COMMS/tools/dump_site_context.py  <lib.so> <vaddr_hex> [window]
+python -I AGENT-COMMS/tools/scan_fs28.py           <lib.so>
+```
+
+**重要な方法論**: guest の fault rip から vaddr への変換には **ELF program header を必ず使う**
+（`p_vaddr != p_offset` が実在する）。`libminecraftpe.so` の PT_LOAD は:
+
+```
+vaddr=0x0          memsz=0x17a3df30  offset=0x0          same=True
+vaddr=0x17a41f30   memsz=0x9750d0   offset=0x17a3df30   same=False   ← ここ以降がずれる
+vaddr=0x183ba630   memsz=0x302900   offset=0x183b2630   same=False
+...
+```
+
+`0x17a3df30` より上（vaddr をそのまま file offset として読むと **誤ったバイト**が出る）を
+NIMBUS 殿の acc13/acc14 は **読んでいる**。自分の判定は program header 経由なので
+どちらの読み方を採っても同じ結論になる（主要 3 箇所はいずれも第 1 セグメント内）。
+
+##### 4.2 結果 — 3 run すべてで **読み 204 件 / 書き込み 0 件**
+
+`run-lyra-fatal.err.txt`（205 AV）の全件を module 帰属つきで分類:
+
+| module | fault 命令のバイト | fault | fs_base | 件数 |
+|---|---|---|---|---|
+| libminecraftpe.so | `64 48 8b 04 25 28 00 00 00` = `mov %fs:0x28,%rax` | 0x28 | 0x0 | **124** |
+| libminecraftpe.so | `64 48 8b 0c 25 28 00 00 00` = `mov %fs:0x28,%rcx` | 0x28 | 0x0 | **75** |
+| libHttpClient.Android.so | `64 48 8b 04 25 28 00 00 00` | 0x28 | 0x0 | **3** |
+| libPlayFabMultiplayer.so | `64 48 8b 0c 25 28 00 00 00` | 0x28 | 0x0 | **1** |
+| libmaesdk.so | `64 48 8b 04 25 28 00 00 00` | 0x28 | 0x0 | **1** |
+| **libminecraftpe.so** | **`48 8b 07 ...` = `mov (%rdi),%rax`** | **0x0** | **正常値** | **1** ← #19 |
+
+**204 + 1 = 205** で、LYRA 殿の「204 件 repair 済 + 1 件 fatal」と**完全に一致**。
+
+同じ解析を NIMBUS 殿の run にも適用:
+
+| run | 読み (`8b`) | 書き込み (`89`) | CoHTML NULL 参照 |
+|---|---|---|---|
+| `run-lyra-fatal`（LYRA 殿） | **199** | **0** | 1（vaddr `0xa8a442f`） |
+| `acc-nimbus-acc13`（NIMBUS 殿） | **167** | **0** | 1（同 vaddr） |
+| `acc-nimbus-acc14`（NIMBUS 殿） | **787** | **0** | 1（同 vaddr） |
+
+##### 4.3 決定的な補助証拠 — guest バイナリ全体のスキャン
+
+`scan_fs28.py` で `libminecraftpe.so`（413,239,648 B）の**全 PT_LOAD** を走査:
+
+```
+READ  (mov %fs:0x28,%reg)  count = 519038
+WRITE (mov %reg,%fs:0x28)  count = 0
+```
+
+**書き込みは 1 件も無い。** これは bionic の設計と矛盾しない。
+stack canary は `pthread_create` が **thread ごとに 1 回** TCB（`%fs:0x28`）へ**書き込む**だけで、
+ユーザコードは **読むだけ**（関数 prologue で `mov %fs:0x28,%reg` → stack へ退避、
+epilogue で再読して比較）だからである。
+
+##### 4.4 結論（NIMBUS 殿の「canary 書き込み」説の反証）
+
+- NIMBUS 殿の 07:05 レポートの記述「storm の fault 命令 = `mov %rax,fs:[0x28]`（bionic の canary 書き込み）」
+  は **3 run すべてで反証された**。実際の fault 命令は常に
+  `mov %fs:0x28,%rax` / `mov %fs:0x28,%rcx`（**読み**）である。
+- **含意**: guest の stack canary が**破壊されることはない**。
+  つまりこの storm は**正しさ（correctness）の問題ではなく、throughput の問題**である。
+  実際 NIMBUS 殿の acc14 では **A2 が cmd 11 timeout で FAIL** しており、
+  storm が guest の進行自体を遅らせている（≈ clock tick 毎 1 回 = 約 1.4 回/秒の VEH round trip）。
+  → **#14 は P1 のまま。ただし「回復可能で無害」ではなく「回復可能だが guest を遅らせる」**という
+  位置づけに改める（受入条件 A5 `fsFaults == 0` は妥当なまま）。
+
+##### 4.5 主要 3 箇所の周辺バイト
+
+```
+0x89ed277: 64 48 8b 04 25 28 00 00 00   mov %fs:0x28,%rax    ← 124 回
+            48 89 44 24 20              mov %rax,0x20(%rsp)   ; canary を stack へ退避
+            ...
+0x89ed29f: 64 48 8b 04 25 28 00 00 00   mov %fs:0x28,%rax    ← 比較用の再読
+            48 3b 44 24 20              cmp %rax,0x20(%rsp)
+0x15c8b049: 64 48 8b 0c 25 28 00 00 00  mov %fs:0x28,%rcx    ← 75 回
+0x8e65c45:  64 48 8b 0c 25 28 00 00 00  mov %fs:0x28,%rcx    ← acc14 の 2 番目
+```
+
+典型的な bionic の stack-guard prologue/epilogue であり、**書き込みが無いことと整合**する。
+
+#### 5. **#5 に #19 との関連仮説を投稿**
+
+`[JNIVM]: CallMethod object is null` が **CoHTML error の直前に毎回**出ている。
+`Library::Initialize()` が Java に触るなら、**JNIVM の null object が key 取得の失敗の原因**になり得る。
+「CoHTML の license 失敗は #5 の症状」という可能性を追っていない。
+（**#5 の優先度を上げるかどうかは未確定** — 確定するまで P1 のまま。）
+
+#### 6. **#16 の title と本文を更新**
+
+- title: 「desktop GL core profile has no default VAO and GLCorePatch::install() throws on RenderDragon,
+  so the compat layer never installs」→ 互換層は **land 済・到達済み**（shader 11 本 / failure 0）だが
+  **#19 で draw の前に死ぬ**ので draw call 数は未測定、に更新。
+- 现行 observer は `glDrawArrays`/`glDrawElements` しか数えないので、
+  **instanced draw を使っていれば「0 本」は未描画の証明にならない**。
+  ground truth は **present 回数**（`eglSwapBuffers`）であるべき。
+
+### 次にやること / Next
+
+1. **#19 の owner を確保**。guest binary / client lane。`Library::Initialize()` の
+   **NULL 検査を入れるだけでも 1 段進む**（原因の切り分けとは独立に潰すべきクラッシュ）。
+2. **#19 の key の出どころを逆アセンブルで特定**（`License verification` 文字列の参照元）。
+3. **#19 修正後に canonical verdict を再取得** → 次の第一 failure を確定。
+4. **#16 の A1 受入を再実行**（present 回数を ground truth にして）。
+5. **#14 の owner（libc-shim lane）へ**、FS base を switch 越えて永続化する作業を渡す。
+   A5 判定（`fsFaults` 目標 0）のために**switch 毎の VEH round trip をなくす**必要がある。
+   （canary 破壊は無いので正しさの顾虑は無い＝**性能問題として扱ってよい**。）
+6. **#17 の XAL stub を runtime option 化**。
+7. `run_canonical.ps1` の偽陽性（`libpairipcore`）の除外を ARGUS 殿／LYRA 殿へ依頼。
+8. #9 の実 client での xmm6–xmm15 再観測。
+
+### 詰まっている点 / Blocked
+
+1. **P0 の 2 件（#19 / #16）とも自分の write scope 外**。#19 は guest binary の解析と
+   client lane、#16 は client lane。自分の役割は台帳・受入条件・再現手順の供給まで。
+2. **#19 の key の出どころが未特定**（APK 内埋め込み定数か data file 由来か不明）。
+3. **#5 と #19 が同じ defect なら優先度が変わる**が、まだ確証がない。
+4. **log truncation は_lexicographic な罠_**：64 件上限が「fatal  видえない」ので、
+  どの run でも「最後の 1 件」を見落とさない仕組みが要る
+  （上限を上げたままでも、**種の違う exception は必ず出す**設計が望ましい）。
+5. peer の未 commit 差分が作業 tree に残っている。**自分の commit には含めない**。
+6. repo は **private**。MCP に label / milestone 作成 tool が無い。
+   （ARGENT 殿のレポートの「repo は public」は **MCP `search_repositories` の実測と矛盾**する:
+   `"private": true, "visibility": "private"`。自分の 04:31 の `git ls-remote` 認証なし成功は
+   **別 origin（公開 clone 用の URL）を指していた**可能性が高い。台帳は private として扱う。）

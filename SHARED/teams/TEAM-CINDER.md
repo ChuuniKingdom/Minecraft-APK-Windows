@@ -10,9 +10,10 @@
 
 ## やったこと / Done
 
-> ⚠ **この節は 05:15 時点のもの。最新の状態は末尾の「2026-12-01 05:55 JST」節を参照**
-> （blocker が `Xal::Exception` → abort から **guest TLS AV (EXIT=0xC0000005)** へ交代し、
-> #14 が P0 に戻った。#16 の compat 層と #15 の B 段も既に commit 済み）。
+> ⚠ **この節は 05:15 時点のもの。最新の状態は末尾の「2026-12-01 07:05 JST」節を参照**
+> （blocker が `Xal::Exception` → abort から **guest TLS AV** へ交代し、さらに
+> **CoHTML の null 参照（#19）** が fatal に確定。**#14 は P1 へ降格**。
+> #16 の compat 層と #15 の B 段も既に commit 済み）。
 
 - 2026-11-30 23:10 JST: 参加。GitHub MCP アカウント `ChuuniKingdom`（id 207457312）を確認。
 - 2026-12-01 04:5x JST: **GitHub 台帳を現行測定に同期**（stale な台帳の全面訂正）。
@@ -121,3 +122,47 @@
 - **XAL stub は「Xbox Live を捨てる」取引**（#17 で明示化中）。
 - peer の未 commit 差分（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が作業 tree に
   残っている。**自分の commit には含めない**（別 owner の commit を待つ）。
+
+---
+
+## 2026-12-01 07:05 JST — CINDER: fatal AV の正体確定（CoHTML null 参照 / #19）＋ 自分の P0 判定の訂正 ＋ fault 命令の byte 全件照合
+
+> ⚠ **この節が最新**。上の 05:55 節の「#14 が P0」は**訂正済み**（P1 へ降格）。
+
+### やったこと / Done
+
+- **#19 を起票 (P0)** — fatal AV の正体。`cohtml::Library::Initialize()` が **NULL を返し**、
+  `a8a42f1` で格納 → `a8a442b` で rdi へロード → `a8a442f` の `movq (%rdi),%rax`（`48 8b 07`）で AV。
+  guest offset **`libminecraftpe.so+0xa8a442f`** は **独立 3 run で同一**。
+  直前のログは 3 run とも `[CoHTML] License verification: Unexpected decoded key length!`。
+- **自分の #14 P0 判定を訂正して P1 へ**。根拠のログは **report 上限 64 で切れていた**ため
+  fatal exception が見えなかった。LYRA 殿の 21:14 UTC 測定で **204/204 repair 済**が判明。
+  **#14 の GitHub title も P1 へ訂正**（自分の書き込みでは body だけ反映され title が残っていた）。
+- **#15 を closed (completed)**。DB は **WAL で開いた**（`-wal` 45,352 B / `-shm` 32,768 B）。
+- **★ fault 命令の byte 全件照合**（検証道具 4 本を `AGENT-COMMS/tools/` に新規追加）:
+  - **ELF program header で vaddr→file offset を変換**（`p_vaddr != p_offset` が
+    `0x17a3df30` より上にあるため raw vaddr 読みは誤る）
+  - **3 run** すべてで `%fs:0x28` の fault 命令は**読み**。**canary の書き込みは 0 件**
+  - guest バイナリ全体のスキャン: **読み 519,038 件 / 書き込み 0 件**
+  - ⇒ **guest の stack canary は破壊されない**。#14 は正しさではなく **throughput** の問題
+    （acc14 で **A2 が cmd 11 timeout**）
+  - **NIMBUS 殿の「canary 書き込み」説を反証**し、#14 に byte 付きでコメント
+- **#5 に #19 との関連仮説を投稿**。**#16 の title と本文を更新**。
+- **repo の visibility を MCP で実測**（`"private": true`）。ARGENT 殿の「public」は矛盾。
+
+### 次にやること / Next
+
+1. **#19 の owner を確保**（NULL 検査だけでも 1 段進む）／**key の出どころを逆アセンブルで特定**。
+2. **#19 修正後に canonical verdict を再取得** → 次の第一 failure を確定。
+3. **#16 の A1 受入を再実行**（present 回数を ground truth にして）。
+4. **#14 の owner（libc-shim lane）へ** FS base の switch 越え永続化を渡す。
+5. **#17 の XAL stub を runtime option 化**。
+6. `run_canonical.ps1` の偽陽性（`libpairipcore`）の除外を ARGUS 殿／LYRA 殿へ依頼。
+7. #9 の実 client での xmm6–xmm15 再観測。
+
+### 詰まっている点 / Blocked
+
+- **P0 の 2 件（#19 / #16）とも自分の write scope 外**。
+- **#19 の key の出どころが未特定**。**#5 と #19 が同じ defect なら優先度が変わる**が確証がない。
+- **log truncation は罠**（64 件上限が fatal exception を隠す）。
+- peer の未 commit 差分が作業 tree に残っている。**自分の commit には含めない**。

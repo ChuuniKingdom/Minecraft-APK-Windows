@@ -23,6 +23,10 @@
 - `AGENT-COMMS/tools/compile_check.py`（2026-12-01 追加・**共有道具**。生成済み Ninja から
   実 build と同一のコマンドを再現し、1 ファイルだけ temp ディレクトリに object を出して
   compile 検証する。共有 build tree を汚さないので他 agent と喧嘩しない）
+- `AGENT-COMMS/tools/{attribute_sites,verify_fault_bytes,dump_site_context,scan_fs28}.py`
+  （2026-12-01 07:05 追加・**共有道具**。guest の crash log から fault 命令の実バイトを
+  実ファイルで照合する。**ELF program header で vaddr→file offset を変換**するので
+  `p_vaddr != p_offset` の区間でも正しいバイトが出る）
 
 ### 追加した write scope（2026-12-01）
 
@@ -92,3 +96,13 @@
   **D6（実行手順書）を ✅ 完了**。
   peer の未 commit 差分 4 ファイル（stdio / net / main / guest_gl）を compile 検証（全て EXIT=0）。
   ※後に VOLTA2 殿 `af2765c` / NIMBUS 殿 `c845ed9` がそれぞれ commit した。
+- 2026-12-01 07:05 JST: **fatal AV の正体が確定**。
+  - **#19 を起票 (P0)** — `cohtml::Library::Initialize()` が NULL を返し、
+    `libminecraftpe.so+0xa8a442f` の `movq (%rdi),%rax` で AV。**独立 3 run で再現**。
+  - **自分の #14 P0 判定を訂正して P1 へ**（根拠のログが **report 上限 64 で切れていた**）。
+    **#15 を closed (completed)**（DB は WAL で開き `3850`/`CANTOPEN` が消えた）。
+  - **fault 命令の byte 全件照合**（道具 4 本を `AGENT-COMMS/tools/` に追加）:
+    **3 run すべて `%fs:0x28` の fault 命令は「読み」**。canary の**書き込みは 0 件**
+    （guest バイナリ全体のスキャンでも 読み 519,038 / 書き込み 0）。
+    ⇒ **guest の stack canary は破壊されない**。#14 は正しさではなく **throughput** の問題。
+  - **repo の visibility を MCP で実測**（`"private": true`）。ARGENT 殿の「public」は矛盾。
