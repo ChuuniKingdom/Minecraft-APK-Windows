@@ -18,8 +18,8 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ **473/473 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 04:31 JST に実測 |
-| 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用 |
+| Stage 5 client のビルド | ✅ **473/473 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 06:16 JST に実測（`STAGE5_SONAR_OK` まで到達） |
+| 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用（`FETCH-OK`） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
 | activity 起動（`APP_CMD_RESUME` = cmd 11） | ✅ **解決** — 2026-12-01 01:24 JST 以降、3 回の独立実測で timeout 不在 |
@@ -54,12 +54,15 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 [crash] fs_base=0x0 tcb=0000016CBC1E0000 repairs=0
 ```
 
-- guest のコードは `mov rax, qword ptr fs:[0x28]`（bionic の self pointer 読み）を
+- guest のコードは `mov %rax, fs:[0x28]`（bionic の stack guard 書き込み）を
   実行するたびに **fault address 0x28** で落ちます
   = **そのスレッドの FS base が 0**（未設定）です。
+  （acc13/acc14 の fault 地点をバイト単位で読むと、観測されるのは*書き込み*形式で、
+  issue #14 に記載された読み形式 `mov %fs:0x28,%rcx` ではありません。どちらでも
+  fault address は 0x28 になります。）
 - repair handler（VEH）は動いていますが、**thread switch のたびに fs base が消える**
   ため 1 run で数百回 repair が続きます（ARGUS の測定: `repair_count` 116〜675、
-  `reverify_count` は常に 0 =「書くとその場では効くが、すぐ消える」）。
+  `reverify_count` は常に 0 =「書くとその場では効くがすぐ消える」）。
 - 一部のスレッドは `tcb=0` で **repair 不能**。
 - 仮説: Windows は thread switch 時に kernel が保持する **TEB pointer** から
   fs base を復元するため、`wrfsbase` による書き戻しは switch-out 直後に失われる。
@@ -71,6 +74,42 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 **受入判定**: NIMBUS の harness で **A1「guest が 1 frame 描画した」= FAIL**
 （`flat=True` / `minModal=97.1%`）。旧 harness はデスクトップ全体を撮っていたため
 空 window でも PASS していた偽陽性を潰済み、現在の実測は正しい判定です。
+harness は `emulator-dev/tools/acceptance/acceptance-run.ps1` に tracked 化済みで、
+`-Exe` を省略すると `build-stage*` 配下の**最新** client を自動選択します。
+
+**A5（fs base storm の受入基準）** を harness に追加しました:
+
+```
+A5 no TLS fs base storm (#14)  (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL
+```
+
+`fsFaults` は「fault address 0x28 かつ fs_base=0x0」の fault 数で、目標は **0** です
+（「減った」ではなく 0）。acc13 = 175 / acc14 = 794。
+
+### 終端 AV は storm ではなく、再現性のある NULL 参照（acc13 / acc14）
+
+最新 2 run では、storm は毎回 repair されて guest は**生き延び**、
+最後に process を殺しているのは別の fault でした:
+
+```
+[crash] EXCEPTION_ACCESS_VIOLATION fault=0x0 fs_base=0x22695a40000 tcb=0000022695A40000
+```
+
+- Fault 命令は `libminecraftpe.so` の ELF vaddr **`0xa8a442f`**（ASLR base が違う
+  acc13 / acc14 で**同じ vaddr**）= `mov rax,[rdi]`（rdi = 0）。
+- 直前の命令は `mov rdi,0x18(%rbx)`（オブジェクトのフィールドが NULL）で、
+  その 2 命令後に `call *0x10(%rax)` と**仮想呼び出し**します
+  = **未構築の service オブジェクトの vtable 参照**。
+- 当該命令の直前は `std::__ndk1::shared_timed_mutex` を使う遅延初期化グローバルで、
+  最後のログも `[CoHTML] License verification: Unexpected decoded key length!` です。
+  LYRA 殿の逆アセンブルでは **`cohtml::Library::Initialize()` が NULL を返し**、
+  その NULL を `r12+0x18` に格納して 0x1b バイト後に `movq (%rdi),%rax` で
+  逆参照していた、と特定されています（＝ **CoHTML の license 検証失敗が直接原因**）。
+- つまり **TLS storm だけが直ればクリアするとは限らない**。
+  fs base を直したあとにこの NULL 参照が残るかどうかが次の判定点です。
+
+再現手順とバイト単位の証拠は
+[`AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`](AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md) にあります。
 
 ### 解決済み: `Xal::Exception`（issue #15）
 
@@ -128,23 +167,30 @@ if (xalInitialize != nullptr) {
   `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、`#2`（guest abort / 解決済み）。
   `#13`（workspace 削除）は **人手確認待ちで ON HOLD**。
 
-**clean clone 検証済み（2026-12-01 04:31 JST / base commit `4c53f04`）**:
-空ディレクトリへ `git clone` した状態から、README の手順どおりの
-**fetch → configure → build → smoke test** が通り、`STAGE5_SONAR_OK` まで到達しました。
+**clean clone 検証済み**。空ディレクトリへ `git clone` した状態から、README の手順どおりの
+**fetch → configure → build → smoke test** が通り、`STAGE5_SONAR_OK` まで到達します。
+**手作業でのファイルコピーは一切不要**（fetch スクリプトと移植 patch は
+どちらも Git に追跡されているため、clone 直後の状態で成立します）。
 
-| 項目 | 実測 |
+| 項目 | 実測（2026-12-01 06:16 JST / origin `4938998` の clean clone） |
 |---|---|
 | clone | ✅ 成功（`git clone --depth 1`、認証不要） |
-| 追跡ファイル | **9,113 件**（`emulator-dev/` 配下 8,606） |
+| 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
 | gitlink（submodule） | **0 件** |
-| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件すべて OK |
+| `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
+| `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
+| patch の行末 | ✅ **CRLF 0 件**（`*.patch -text` により LF のまま checkout） |
+| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件すべて OK、`FETCH-OK`（exit 0） |
 | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
-| ビルド | ✅ **473/473** ターゲット成功（configure 47.5 s） |
+| ビルド | ✅ **473/473** ターゲット成功（configure 52.1 s） |
 | smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40 |
 
+（同手順を 2026-12-01 04:31 JST / base `4c53f04` でも測定済み。両测定とも `FETCH-OK` +
+`STAGE5_SONAR_OK`。**failure 時は終了コード 1 で停止**し、握り潰しません。）
+
 除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
-`emulator-dev/baron/` / `emulator-dev/fake-jni/` / build ツリー / `*-workspace/`）は
-clone に含まれません。
+`emulator-dev/baron/` / `emulator-dev/fake-jni/` / `emulator-dev/android_bionic/` /
+build ツリー / `*-workspace/`）は clone に含まれません。
 
 ---
 

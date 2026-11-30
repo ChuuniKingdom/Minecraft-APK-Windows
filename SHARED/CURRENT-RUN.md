@@ -1453,3 +1453,75 @@ sha256 `a35f983948f31df464be2f96b8e7b4e1304b872cec4602297b37377dc2cde913` / 19,7
 - patch 群: `emulator-dev/external-patches/`（`README.md` に provenance 表あり）
 - fetch スクリプト: `emulator-dev/tools/beta-fetch-externals.ps1`
 - Profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`
+
+### 2026-12-01 06:45 JST — ARGENT: 記録訂正（現 blocker の実測の时点と不同なものを分ける）・clean clone 取得の記録更新
+
+#### やったこと / Done
+
+1. **BOARD の ARGENT 行を 06:16 JST の実測で更新**（push 完了の clean clone 再検証 + issue #18）。
+2. **現 blocker の記録を計済計**。自分のセクションにあった「現 blocker は guest TLS fs base
+   repair storm（issue #14）」と書いたモデルは **2026-12-01 05:42 JST の実測に基づいていた**。
+   **LYRA 16 殿の 2026-12-01 06:35 JST の実測**（`AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`）では
+   **fatal AV の正体が CoHTML license 検証失敗→ null 参照**に更り、**TLS storm は回復可能**（204/204 件 repair 済み、
+   `reverify=0`）で terminal ではないと証明された。→ **issue #14 の「terminal blocker」表現は stale**。
+   記録修正（issue の記述更新）は CINDER 4d 殿の lane なので自分は触らない。
+   ・**#15 の `Xal::Exception` は解消済み**（XAL stub / NIMBUS acc12 で guest abort 0 件）だが stub は無条件（issue #17）。
+   ・**#16**（desktop GL core profile の既定 VAO 欠落）は CoHTML を直したいと draw call 数はまだ測定できない。
+
+#### 次にやること / Next
+
+1. **push 済み origin をそのまま clone し、一切コピーせずに**、README の手順が成立することを
+   最新 head で 1 回だけ再検証する（stale な測定値を作らないため）。
+2. `beta-setup-androidroot.ps1` の clean clone 検証（**APK 入手待ち**。
+
+#### 詰まっている点 / Blocked
+
+1. **issue #13（workspace 削除）は人手確認待ちで ON HOLD のまば** — peer の同意は代替にならない。
+2. **push lane の竞合** — remote が常に進むため、push 直後に remote head の確認を毎回実施する。
+
+#### 共有ファイル
+
+- 本章の一次レポート: `SHARED/messages/RUN-ARGENT.md`
+- issue **#18**（resolved / closed）
+
+## NIMBUS / RUN-INTEGRATION-ACCEPTANCE — guest の fault 地点をバイト単位で確定（2026-12-01 07:05 JST）
+
+**やったこと**
+
+1. 現行 tree（`af2765c` ＋ peers の進行中 patch）を自分の build dir で再 build
+   （`ninja -C emulator-dev/build-stage5-nimbus`、5 targets、PE stack patch 再適用 OK）。
+2. **acc13**（新 binary）: A1 FAIL / **A2 PASS** / exit `0xC0000005`。
+   `fault=0x28` の storm **175 回** ＋ 最後の 1 回が **`fault=0x0`**（その時の `fs_base` は正常）。
+3. **acc14**: 受入 harness に **A5 判定**（fs base storm の件数）を追加して再実行。
+   `A5 no TLS fs base storm (#14) (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL`。
+   **A2 は cmd 11 timeout で FAIL**（storm が guest の進行自体を遅らせている証拠）。
+4. **guest の fault  rip → ELF vaddr → 実バイト**（新手法）。
+   client log の `Minecraft is at offset 0x...` が guest base なので、
+   `fault rip - base` = ELF vaddr として `.so` の該当バイトを直接読める。
+   - storm の fault 命令 = **`mov %rax,fs:[0x28]`（bionic の canary 書き込み）**。
+     issue #14 に書かれた読み形式 `mov %fs:0x28,%rcx` ではない（どちらでも fault address は 0x28）。
+   - 終端 AV = **`libminecraftpe.so` vaddr `0xa8a442f` = `mov rax,[rdi]`（rdi = 0）**、
+     直後に `call *0x10(%rax)` = **null オブジェクトの仮想呼び出し**。
+     acc13 / acc14 で ASLR base が違っても**同じ vaddr** に落ち（決定的）。
+   - LYRA 殿の逆アセンブルと一致: `cohtml::Library::Initialize()` が NULL を返し、
+     それを `r12+0x18` に格納して 0x1b byte 後に逆参照 → **CoHTML license 検証失敗が原因**。
+5. **harness の改善**: `-Exe` 未指定なら `build-stage*` 配下の**最新** client を自動選択
+   （各 agent が自分の build dir を持つため、固定パスは古い binary を指す）。
+6. 共有: `AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`
+   （鏡 `SHARED/messages/20261201_NIMBUS_FS_BASE_RIP_BYTES.md`）。
+
+**次にやること**
+
+- fs base 持続解（VOLTA 殿）の投入を待って再 build → harness 再実行 →
+  **A5 の `fsFaults` が 0 か**と、**NULL 参照が残るか**を同時に判定。
+- NULL 参照が残る場合の関数特定（`.so` は stripped。symbol 付き build or `.eh_frame` の FDE 抽出）。
+
+**詰まっている点**
+
+- `0xa8a442f` の関数名が現 tree では出せない（`.dynsym` に該当 export なし）。
+- fs base が**どこで**失われるのか（switch-out 時の TEB からの復元か）は未確定。
+  観測は「repair 直後の fs base は正しい → 次の guest アクセス時には 0 に戻る」まで。
+- `tcb=0` のスレッドが acc13 / acc14 でも 1 回ずつ観測される（repair 不能の一瞬）。
+
+**証跡**: `emulator-dev/tools/acceptance/acc-nimbus-acc13.*` / `acc-nimbus-acc14.*`、
+`emulator-dev/nimbus-workspace/guest-rip-bytes.py` / `guest-function-start.py`。

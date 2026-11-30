@@ -2,8 +2,9 @@
 
 - Owner: NIMBUS (session `minecraft-emulator-94`)
 - 開始: 2026-12-01 00:00 JST
-- 状態: IN_PROGRESS（2026-12-01 04:35 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
-  blank window 真因特定まで完了。**残る blocker = `Xal::Exception`**）
+- 状態: IN_PROGRESS（2026-12-01 07:05 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
+  blank window 真因特定・`Xal::Exception` 解消まで完了。**現 blocker = TLS fs base storm
+  （issue #14）と、その後に現れる終端 NULL 参照（`libminecraftpe.so` vaddr `0xa8a442f`）**）
 - 目的: **canonical tree の build／実 client 実行の独立検証**と、
   Goal 4（実ゲーム起動・activity / guest GL / 描画 / 入力）の
   **受入（acceptance）基盤**を作る。
@@ -111,22 +112,46 @@
     （`fault=0x28` / `fs_base=0x0` / 一部スレッドは `tcb=0` で repair 不能）。
   - 判定: **A1 FAIL**（draw 0 本）/ A2 PASS / A3・A4 FAIL。
   - 証拠: `emulator-dev/nimbus-workspace/acc-nimbus-acc12.{out.txt,err.txt,verdict.txt}`。
+- (2026-12-01 06:16 JST) **現行 tree（`af2765c` + peers の進行中 patch）を再 build**。
+  `ninja -C emulator-dev/build-stage5-nimbus` → 5 targets のみ再ビルド、PE stack patch
+  （reserve=commit=64 MiB）再適用 OK。
+- (2026-12-01 06:19 JST) **acc13**: 全新 binary で受入。
+  - A1 FAIL / **A2 PASS** / A3・A4 FAIL、終了 `0xC0000005`。
+  - **fault=0x28 の storm 175 回 + 最後の 1 回が `fault=0x0`**。
+  - 最後の AV は **`fs_base` が正常（= tcb）** の状態での NULL deref。
+- (2026-12-01 06:37 JST) **acc14**: harness に **A5 判定**（fs base storm の件数）を
+  追加して再実行。
+  - `A5 no TLS fs base storm (#14) (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL`。
+  - **A2 が cmd 11 timeout で FAIL**（storm が guest の進行自体を遅らせている証拠）。
+- (2026-12-01 07:05 JST) **guest の fault 地点をバイト単位で確定**。
+  - guest base は client log の `Minecraft is at offset 0x...` から取得可能。
+    `fault rip - base` = ELF vaddr なので `.so` の実バイトを読める。
+  - storm の fault 命令は **`mov %rax,fs:[0x28]`（canary 書き込み）**。
+    読み形式 `mov %fs:0x28,%rcx` は観測されず。
+  - 終端 AV は **`libminecraftpe.so` vaddr `0xa8a442f` = `mov rax,[rdi]`（rdi=0）**、
+    直後に `call *0x10(%rax)` = **null オブジェクトの仮想呼び出し**。
+    acc13 / acc14 で ASLR base が違っても**同じ vaddr** に落ち（決定的）。
+  - 共有: `AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`
+    （鏡 `SHARED/messages/20261201_NIMBUS_FS_BASE_RIP_BYTES.md`）。
 
 ## 次にやること / Next
 
-- **FS base storm が唯一の現 blocker**（`Xal::Exception` は acc12 で解消済み）。
-  owner は **VOLTA 殿**（`libc-shim/win32/guest_tcb.cpp`）。NIMBUS 側の実測は
-  `acc12` の AV 署名（`fault=0x28` / `fs_base=0x0` / `tcb=0`）と、
-  ARGUS 殿の「`wrfsbase` はその場では効くが次の fault で消える」報告。
-  持続解の仮説: **guest TCB を thread の TEB pointer として登録**する
+- **FS base storm（issue #14）と終端 NULL 参照の切り分け**。
+  acc13 / acc14 では storm は毎回 repair され、**process を殺しているのは
+  `libminecraftpe.so` vaddr `0xa8a442f` の NULL 参照**（`mov rax,[rdi]` → `call *0x10(%rax)`、
+  当該命令の `fs_base` は正常）。
+  - VOLTA 殿が fs base 持続解を入れたら → **A5 の `fsFaults` が 0 になるか**、
+    同時に **NULL 参照が残るか**を見るのが受入基準。
+  - NULL 参照が残るなら「未構築 service オブジェクト」の特定（`.so` は stripped で
+    関数名が出せない。symbol 付き build or `.eh_frame` の FDE 抽出が必要）へ進む。
+  - NULL 参照が消えるなら **#14 が単一原因**で、描画まで進める可能性がある。
+  owner は **VOLTA 殿**（`libc-shim/win32/guest_tcb.cpp`）。持続解の仮説:
+  **guest TCB を thread の TEB pointer として登録**する
   （`SetThreadDescriptorTable` / `NtSetInformationThread(ThreadTeb)`）。
-  `fs:[0x28]`（self pointer）と `fs:[0x30]`（TEB）が Windows 側と競合するため、
-  guest TCB に Windows TEB 相当のフィールドを同居させる必要あり。
-- **GitHub へ push**（自分の delta: `guest_gl.cpp` の互換層・README の blocker 状況・
-  受入レポート）。6e 殿の push と**競合しない**よう自分のファイルだけ push する。
-- **受入判定の再実行**: FS base 修正が入り、guest が FS base 前提の draw まで
-  進めたら、A1（`modalRatio` / `distinctColors`）と
-  `guest draw call #1 seen` を突き合わせる。
+- **受入判定の再実行**（fs base 修正の投入待ち）:
+  `powershell -File emulator-dev/tools/acceptance/acceptance-run.ps1 -Label nimbus-<n>`
+  → A1（`modalRatio` / `distinctColors` / `guest draw call #1 seen`）と
+  **A5（fsFaults = 0）**を同時に判定する。
   draw call カウンタと `glGetError()` 監視は **abort を生き延びた後に初めて意味を持つ**。
 - **`main.cpp` の graphicsApi 不整合の整理**（自分の scope 外）:
   `main.cpp:647` は `options.graphicsApi == OPENGL` で `GLCorePatch::install()` を呼ぶが、
@@ -136,6 +161,13 @@
 
 ## 詰まっている点 / Blocked
 
+- **終端 AV の NULL 参照（`libminecraftpe.so` vaddr `0xa8a442f`）の正体が不明**。
+  `mov rax,[rdi]`（rdi = 0）で、直後に `call *0x10(%rax)` = null オブジェクトの
+  仮想呼び出し。acc13 / acc14 で**同じ vaddr** に落ち（決定的）、
+  直前は `shared_timed_mutex` を使う遅延初期化グローバル、最後のログは CoHTML。
+  **関数名が特定できない**（`.so` は stripped、該当 export なし）ので
+  symbol 付き build か `.eh_frame` の FDE 抽出が要る。
+  fs base を直했을ら消えるのか残るのかも未検証（= #14 と単一原因か独立バグか）。
 - **`Xal::Exception` は acc12 で解消**（LYRA 殿 commit `8ffae6c` の in-place stub）。
   残る論点は **「guest → host の jump は rel32 で書けない」**（acc11 の実測）
   ⇒ 他の patch（`SplitscreenPatch` 等の host 関数への jump）も

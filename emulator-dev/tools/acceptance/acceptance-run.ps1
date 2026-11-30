@@ -42,7 +42,24 @@ param(
 # Repository root = <repo>/emulator-dev/tools/acceptance -> three levels up.
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 if (-not $Exe) {
-    $Exe = Join-Path $repoRoot "emulator-dev\build-stage5\client\mcpelauncher-client.exe"
+    # Every agent builds into its own directory (build-stage5, build-stage5-volta2,
+    # build-stage5-linker16, ...), so a fixed path would usually point at a stale
+    # binary.  Pick the most recently written one instead, and say which one was
+    # picked - the verdict file records it too.
+    $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "emulator-dev") -Directory -Filter "build-stage*" -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName "client\mcpelauncher-client.exe" } |
+        Where-Object { Test-Path $_ })
+    if ($candidates.Count -eq 0) {
+        Write-Host "ACC_FAILED no client executable found under emulator-dev\build-stage*\client\"
+        Write-Host "           build the tree first, or pass -Exe <path>"
+        exit 3
+    }
+    $Exe = ($candidates | Sort-Object { (Get-Item $_).LastWriteTime } -Descending | Select-Object -First 1)
+    Write-Host "using client exe: $Exe ($((Get-Item $Exe).LastWriteTime))"
+}
+if (-not (Test-Path $Exe)) {
+    Write-Host "ACC_FAILED client executable not found: $Exe"
+    exit 3
 }
 if (-not $WorkDir) {
     $WorkDir = Join-Path $repoRoot "emulator-dev\android-root\game"
@@ -144,6 +161,21 @@ $lines = @()
 foreach ($f in @($out, $errFile)) { if (Test-Path $f) { $lines += (Get-Content $f -ErrorAction SilentlyContinue) } }
 $text = $lines -join "`n"
 
+# The guest TLS fs base storm (issue #14).
+#   Every fault at address 0x28 with fs_base=0x0 is the guest touching
+#   %fs:0x28 - bionic's stack guard - with no fs base.  The repair handler
+#   mends the base each time, so the guest keeps running, but one fault per
+#   thread switch means hundreds of them per run.  Counting them makes the
+#   fix measurable: the target is 0, not "fewer than before".
+$fsStorm = ([regex]::Matches($text, "fault=0x28 fs_base=0x0")).Count
+$maxRepairs = 0
+foreach ($m in [regex]::Matches($text, "repairs=(\d+)")) {
+    $r = [int]$m.Groups[1].Value
+    if ($r -gt $maxRepairs) { $maxRepairs = $r }
+}
+$fsStormOther = ([regex]::Matches($text, "fault=0x28")).Count - $fsStorm
+$nullDeref = ([regex]::Matches($text, "fault=0x0")).Count
+
 $checks = [ordered]@{
     "guest library loaded      (Loaded Minecraft library)" = $text -match "Loaded Minecraft library"
     "guest android_main        (android_main starting)"    = $text -match "android_main starting"
@@ -156,6 +188,8 @@ $checks = [ordered]@{
     "GL swap evidence          (swapBuffers/eglSwap)"      = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
     "guest draw call          (guest draw call #1 seen)"   = $text -match "guest draw call #1 seen"
     "input path evidence       (MotionEvent|InputQueue)"   = $text -match "MotionEvent|InputQueue|inputQueue"
+    "TLS fs base storm        (fault=0x28 fs_base=0x0)"   = ($fsStorm -gt 0)
+    "guest null deref         (fault=0x0)"                = ($text -match "fault=0x0")
 }
 
 # --- acceptance criteria ---------------------------------------------------
@@ -253,6 +287,9 @@ $A3 = ($inputSent -ne "")
 # A4 the guest reacted to the input (content changed after the injection).
 $A4 = ($inputSent -ne "") -and ($diffAfterInput -gt 0.5)
 
+# A5 the guest TLS fs base storm (issue #14) - the target is zero storms.
+$A5 = ($fsStorm -eq 0)
+
 # Hard blocker: the client itself died. Every other criterion is meaningless
 # once the process is gone, so report it separately instead of hiding it.
 $clientAlive = -not ($stopReason -match "client exited")
@@ -278,6 +315,7 @@ $v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff=
 $v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
 $v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
 $v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))
+$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} nullDeref={2})          : {3}" -f $fsStorm, $maxRepairs, $nullDeref, $(if ($A5) { "PASS" } else { "FAIL" }))
 $v += ""
 $v += "--- log signatures ---"
 foreach ($kv in $checks.GetEnumerator()) {
