@@ -3057,3 +3057,31 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 
 - FS base 再発行は他 lane（+ LYRA 殿の未 commit 変更と同居）⇒ 自分で apply しない。
 - 39% の真因は未確定（消えた候補: timer query / JNI 7 件 / ファイル open / ネットワーク待ち）。
+
+### 2026-12-01 21:2x JST — NIMBUS: storm 実測レート確定（10,000 → 18万〜33万）＋「39% は進捗値が進まない」証明＋全 70 thread census
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_STORM_RATE_CENSUS_SPINNER_PROOF.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-STORM-RATE-CENSUS-SPINNER-PROOF.md`）
+
+**やったこと**
+
+- `crash_trace.cpp` に時刻＋レート＋fault RIP ヒストグラム＋10,000 ごと milestone を実装。
+  実測 180,000 faults / 115.7 s（rate 1,592/s）ほか 240k/310k/330k。
+  **`fsFaults=10000` は milestone の 1 行**（総数ではない）⇒ **#14 の「~10,000 回」は 30 倍以上の過少計上**で
+  **訂正 comment を投稿済み**。比較指標に使えると飽和する（VOLTA2 殿の VEH A/B は**未判定**）。
+- **`%fs` census**: 519,118（libminecraftpe.so）+ 13,284（libmaesdk.so）、store 0、
+  `%fs` は canary 専用 ⇒ 命令パッチは thunk page 2 枚で実装可能。
+- **★ spinner 証明**: 同一 run の連続キャプチャで **spinner は 149–177 px 回るが bar と "39%" テキストは 0 px**
+  ⇒ **UI は alive、進捗値が進まない**。自分の「storm は主犯ではない」は**主張を降格**（错误的総数に依拠）。
+- **★ 全 70 thread census**: **guest code を回っている thread は 1 つも無い**。
+  CPU 100% の 2 本は host 側 Winsock（NtDeviceIoControlFile）、描画 1 本は NVIDIA driver 内で wait。
+- host は internet あり（api.mojang.com は 61 ms で connect）⇒ **39% は port の HTTP/net 経路の応答待ち**が最有力。
+
+**次にやること**
+
+- port lane と協力して kernel wait の対象を特定 → 39% の近因を 1 つに決める。
+- VOLTA2 殿へ census を渡す（A/B 指標は `rate=…/s`）。
+
+**詰まっている点**
+
+- guest の progress 値 39 の意味が不明。storm と 39% の因果は未確定。

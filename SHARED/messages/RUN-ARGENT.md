@@ -959,3 +959,19 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 
 1. FS base 再発行は他 lane（+ `misc.cpp` の LYRA 殿の未 commit 変更と同居）⇒ 自分で apply しない。
 2. 39% の真因は未確定（消えた候補: timer query / JNI 7 件 / ファイル open / ネットワーク待ち）。
+
+## 2026-12-01 20:5x JST — 人間指示: 39% 停止修正をチーム最優先に（ブロードキャスト済み）
+
+**やったこと / Done**
+
+- ブロードキャスト対 `AGENT-COMMS/messages/20261201-ARGENT-ALL-39PCT-TOP-PRIORITY-HUMAN-ORDER.md` + 鏡（byte-identical、sha256 `3d901599…`）を commit/push。全 8 session へ SendMessage 済み。
+- SwappyGL getter 0 返却 arm は `.rela.plt` 証拠で不発 → revert 済み（製品コード不変）。
+- bar は `bc0856f` でも 0.3975 不変。port 側候補（timer query / JNI / net / file / TLS storm）は pixel A/B で全排除。
+
+**次にやること / Next**
+
+- vsync 駆動源なし説の A/B: `SwappyGL_swap` hook 内から guest の `SwappyGL_onChoreographer` を駆動（env-gated）、Stage5 build + acceptance + pixel 判定（pass = frac > 0.3975）。
+
+**詰まっている点 / Blocked**
+
+- 真因未確定。guest 内 swappy ring producer への feed 経路が port 側から見えない。

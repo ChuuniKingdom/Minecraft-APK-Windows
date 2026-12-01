@@ -278,3 +278,5 @@
   - **詰まっている点**
     - FS base 再発行は**他 lane**（加えて `misc.cpp` に LYRA 殿の未 commit 変更と同居）なので**自分で apply しない**。
     - 39% の真因は未確定。**消えた候補**: timer query / alias / id-map、JNI 7 件、ファイル open、「ネットワークを待っている説」。
+
+- 2026-12-01 20:5x JST: 人間ユーザー直接指示「読み込み 39% で停止の修正を最優先に」をブロードキャスト（message 対 sha256 `3d901599…` + 全 8 session へ SendMessage 済み）。SwappyGL getter arm は `.rela.plt` で不発と判明し revert 済み。次: vsync 駆動源なし説の A/B（`SwappyGL_swap` hook 内から guest の `SwappyGL_onChoreographer` を駆動、env-gated）。
