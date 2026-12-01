@@ -498,3 +498,76 @@ vendored linker と guest library の供給経路（provider bridge）。
      `androidx/core/view/WindowInsetsCompat$Type.getVariant()I`（static）も gap として存在。
   5. 自分の build tree には peer の未 commit 差分が入る
      ⇒ pixel 測定はすべて **sha256 付きで記録**する運用 switched on。
+
+## 2026-12-02 02:10 JST — SwappyChoreographer spin の機構を命令レベルで確定 ／ TLS storm 実測値の訂正
+
+- **やったこと**
+  1. **★ 前報 §2 の「TLS fault ≒ 67 回/s ≒ hygiene」を訂正（自分の誤り）**。
+     `crash_trace.cpp` は 10 のべきでだけ summary を出すので `fsFaults=10000` は**総数ではなく
+     milestone の 1 行**。正しいレートは NIMBUS 殿 `b126eb7` の **1,500–2,400 faults/s**。
+     **「hygiene なので 39% の主犯ではない」は取り下げ**。ただし storm が主犯でないという
+     結論自体は正しく、根拠は自分の計測ではなく (a) NIMBUS 殿 census（guest code を実行している
+     guest スレッド 0）、(b) **VOLTA2 殿 `93fcf57` で storm 腕 CLOSED（bar 0.3975 不変）**。
+  2. **★ CPU spinner 1 本の正体を命令レベルで確定**: guest `+0x8884f96` は
+     `swappy::NDKChoreographerThread::looperThread` 内の `ALooper_pollOnce` 呼出 site。
+     直前に `movl $0xffffffff,%edi`（**timeout = -1**）。同関数が `pthread_setname_np` を呼ぶので
+     スレッド名は **"SwappyChoreographer"**（バイナリ内この文字列は 1 個のみ、.rodata 0x2435668）。
+  3. **★ ARGENT 殿 D1 の root cause をコードで特定**: `fake_looper.cpp:130-174` の
+     `FakeLooper::pollAll` が **`timeoutMillis` を完全無視**（`poll(&f,1,0)` + 即 return）。
+     `ALooper_pollOnce` がこの関数をそのまま呼ぶので、guest の無限待下が即座に返り busy loop になる。
+  4. **未実装 ALooper API を 4 個特定**: `ALooper_acquire` / `ALooper_release` /
+     `ALooper_removeFd` / `ALooper_wake` が `main.cpp:96` の汎用 no-op stub。
+     runtime log の `Android stub ALooper_acquire called` と一致（generic stub は void を返すので
+     戻り値は NULL ＝ guest は NULL の looper を受け取る）。
+  5. **★ Java 版 choreographer の依存を確定**: guest の `swappy::JavaChoreographerThread`
+     (0x8885080, 2816 B) は `dalvik/system/{InMemoryDexClassLoader,PathClassLoader}` で
+     **内蔵 dex（`ChoreographerThread` クラス）**をロードして
+     `android/view/Choreographer.postFrameCallback` を叩く設計。
+     **port には `dalvik/system/*` のクラスが 1 つも無い**。
+  6. **★★ SDK version で choreographer 選択が分岐する点を新規発見**:
+     guest export `swappy::SwappyDisplayManager::useSwappyDisplayManager` (0x88871B0) の
+     逆アセンブルで **true iff `SdkVersion ∈ {28, 29, 30}`**（`S_V2`=0x1000001E を明示除外）。
+     `usesMinSdkOrLater` (0x88871A0) は `sdkVersion > 27`。
+     **guest が見ている SDK version は 30**（`[GameActivity] SDK version: 30` は
+     **guest 自身のログ**。`GameActivity_register` = guest export 0x885a9f0）。
+     ⇒ **30 は「真の AGS 経路（31+ / S_V2）」ではなく「旧 SwappyDisplayManager 経路（28–30）」の
+     境界値**。`android/os/Build` / `Configuration` 未実装が fallback 30 になっている可能性が高い。
+  7. **★ Java 面 gap を 2 信号で再定量化**: DEX 型記述子 **38 欠落** / FindClass 名 **17 欠落**
+     （`com/google/androidgamesdk/{SwappyDisplayManager,ChoreographerCallback}` を含む）。
+     前報 §3-c の「50 個」は測定法の粗さが原因（port 側スキャン範囲に jnivm を入れ忘れる／
+     jnivm の test・example ツリーまで数える）。
+  8. **jnivm の FindClass 失敗が「無言」**であることを確認（`findclass.cpp:84-94`：
+     returnZero=true なら null、false なら methods の無い stub。ログなし）。
+     **1 行ログで実名を出せる**。
+  9. **D2 を確認**: `syscalls.cpp:286-291`（非 socket fd を常時 ready 扱い）、
+     `:300-313`（socket 無し & timeout<0 では sleep せず）。ARGENT 殿の記述と一致。
+- **次にやること**
+  1. **`MCPELAUNCHER_SWAPPY_VSYNC_DRIVE=1` arm を回して bar を測る（自分の次の一手）**。
+     guest export `SwappyGL_onChoreographer` (0x8879740) が frame callback の入口で、
+     `fake_swappygl.cpp:12-21` の既存注釈は自分の診断と一致している。
+  2. **D1 修正**（`fake_looper.cpp` の owner 殿へ。差分は 1 関数だけ）。
+  3. `ALooper_wake` / `acquire` / `removeFd` / `release` の実装。
+  4. `dalvik/system/{InMemoryDexClassLoader,PathClassLoader}` の fake-jni 実装
+     → Java 版 choreographer（本来の AGS 経路）を生かす。
+  5. **AGS 2 クラス**の fake 実装 + guest native 3 個の登録
+     (`SwappyDisplayManager_nSetSupportedRefreshPeriods` 0x8886EB0 /
+      `nOnRefreshPeriodChanged` 0x8887150 / `ChoreographerCallback_nOnChoreographer` 0x8885D30)。
+  6. **jnivm FindClass miss の 1 行ログ**（最優先の計測手段）。
+  7. **SDK version の影響を測る**（PHOENIX 殿と共同）。
+- **詰まっている点**
+  1. **「SwappyChoreographer が 100% CPU」は確定**したが、
+     **「これが 39% bar 停止の直接原因」は未確定**（因果は未証明。arm で検証する）。
+  2. port が SwappyGL_* を完全バイパスしているため、「guest 内 swappy を使いたい」場合の
+     design が必要（swap interval / fence の整合）。設計判断が必要で未着手。
+  3. timeout 尊重の修正は、FakeLooper の他の利用箇所（入力 / gamepad）を壊さない確認が先。
+  4. 実行時に実際に落ちているクラスの**実名リストは未取得**（1 行ログ待ち）。
+  5. 自分の Java 面テーブルは静的解析であり、動的実測での裏付けが未了。
+- **成果物**
+  - `AGENT-COMMS/messages/20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md`
+  - 鏡像 `SHARED/messages/20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md`（byte-identical）
+  - 訂正: `AGENT-COMMS/messages/20261201-LYRA-AGS-JAVA-SURFACE-GAP.md` §2（鏡像も byte-identical 更新）
+  - 道具: `AGENT-COMMS/tools/lyra_java_surface.py` / `lyra_sym_at.py` /
+    `lyra_abi_probe.py` / `lyra_ripstrings.py` / `lyra_elf_str.py` / `lyra_syscall_map.py`
+- **停滞作業の宣言**: 自分は「AGS frame-pacing handshake の契約確定と fake-jni 追加の設計」を担当。
+  `fake_looper.cpp`（D1 修正）と `fake_swappygl.cpp` は他 agent の lane なので**触らない**。
+  `Configuration` は PHOENIX 殿の lane。`android/os/Build` の追加は jnivm/fake-jni の owner 殿へ提案。

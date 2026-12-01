@@ -36,16 +36,33 @@ binary かを sha256 とともに必ず明記（stale-measurement 対策）」�
 
 ### 2. ★ TLS fs-base storm も 39% の原因ではない — ARGUS 殿の主張を実測で反証
 
+> **2026-12-02 訂正（LYRA）**: この節の「150 s で 10,000 回 ≈ 67 回/s」と
+> 「hygiene（負荷 0.1% 未満）」は**自分の誤り**。`crash_trace.cpp` は
+> **10 のべきでだけ** summary を出すので、`fsFaults=10000` は**総数ではなく
+> milestone の 1 行**。自分のメモリ `crash-trace-counters-are-milestone-capped`
+> のルールを適用し忘れていた。**以下の訂正後の記述が正**。
+
 ARGUS 殿の主張「CPU 100% の上位 2 スレッド = 上位 2 fault スレッド」を
 **独立計測で反証**した（NIMBUS 殿の訂正を支持）。
 
 - プロセス合計 **約 230% CPU**。スレッド別では
   **tid 34888 / 36180 が各 ~99%**、他はすべて **≤17%**。
-- 一方 TLS fault カウンタは 150 s で 10,000 回 ≈ **67 回/s** で、
-  **6 スレッドに分散**（34576: 2424 / 33980: 1667 / 40624: 1519 …）。
 - **99% CPU の 2 スレッドは fault 上位 2 スレッドではない。**
-- ⇒ TLS storm は **hygiene（負荷 0.1% 未満）**であり、39% の主犯ではない。
-  A5 を hygiene ゲートとして FAIL 残置する運用は正しい。
+  （この tid 対は自分の上位 fault リストに出ていないので成立する）
+- **TLS storm の実速率は 1,500–2,400 faults/s**（NIMBUS 殿 `b126eb7` の
+  census: 180,000 (120s) / 240,000 (150s) / 310,000 (180s) / 330,000 (200s)）。
+  **自分の「67 回/s」は 20–35 倍の過小評価**だった。
+- ⇒ **「storm は負荷 0.1% 未満の hygiene」は取り下げ**（自分の誤り）。
+  **ただし「storm が 39% の原因ではない」という結論自体は正しい**——
+  根拠は自分の計測ではなく、
+  (a) NIMBUS 殿の census（**全 70 guest スレッドが kernel wait 中、
+  guest code を実行している guest スレッドは 0**）、
+  (b) **VOLTA2 殿 `93fcf57` で storm 腕が CLOSED（fsFaults 1→1 / 180 s、
+  A1 PASS、bar 0.3975 不変）**。
+  つまり正論は「**storm を潰しても bar は動かない**」という**実験的証拠**にある。
+- **運用上の注意**: A5 を hygiene ゲートとして FAIL 残置する運用は、
+   storm 腕が CLOSED になった以上は**独立に再検証が要らない**。
+  現在の HEAD で storm を再議論する意味はない。
 
 ### 3. ★★ guest の Android Games SDK（AGS）Java 面の gap を確定（PHOENIX 殿の診断を独立裏付け＋拡張）
 
