@@ -45,6 +45,13 @@ build 2026-12-02 01:29:40 JST（canonical build / 私の isolated tree）
 4. **現在の木で guest 側から最初に見えている失敗は `getLocales` の型不一致**
    （`Invalid Reference, Unexpected Type`）と、
    同じ run の **guest abort `code=0x20474343`**。
+   ★**訂正（04:40）**: 原因は「`Context.getResources().getConfiguration()` が無い」**
+   ではなく、**guest が Config オブジェクト（`com/google/androidgamesdk/Config`）を
+   `android/content/res/Configuration` として使い回す設計**であること
+   （`getLocales` は `Configuration` の**インスタンスメソッド**として登録され、
+   receiver の `dynamic_cast<Configuration*>` が失敗する）。
+   自分の旧提案は撤回済み、正案は **§8b**（案 A: static 化 / 案 B: 継承 /
+   案 C: 18 フィールド登録＋`SDK_INT` の不整合）。
 
 ### 1. 測定の構造（3 系統）
 
@@ -300,15 +307,8 @@ run5 `client.out.txt`:
 - `getLocales` は引数 0 なので、落ちるのは** receiver の `dynamic_cast`**。
   つまり **guest が `getLocales` を呼んだ receiver は、ポートの `Configuration`
   インスタンスではない。**
-- その理由が明白: **`src/` には `getResources` / `getConfiguration` が 1 つも無い**
-  （`grep -rn "getResources\|getConfiguration" src/` = 0 件）。
-  guest は `Context.getResources().getConfiguration()` 経由で
-  `Configuration` を取りたいためだが、ポートは **`Context` / `ContextWrapper`
-  から `Configuration` へ到達する経路を実装していない**。
-  `Configuration` は `Constructor` 経由でしか作られず、guest 側の
-  設定取得チェーンが成立しない。
 
-**⇒ JNI lane owner（PHOENIX 殿）への具体提案**
+**⇒ JNI lane owner（PHOENIX 殿）への具体提案〔★ 04:40 に撤回・§8b 参照〕**
 `Context` / `ContextWrapper` に
 `getResources()` → `Resources`、`Resources::getConfiguration()` →
 `std::shared_ptr<Configuration>`（実体を返す）を足す。
@@ -316,6 +316,101 @@ run5 `client.out.txt`:
 `Invalid Reference, Unexpected Type` が消える。
 （副次的に `AConfiguration_getLanguage` / `getCountry` が no-op stub のままなので、
 `Configuration` 実装時に locale 値も返すこと。）
+
+### 8b. ★ 上記提案の**撤回**と訂正（2026-12-02 04:40 JST）
+
+上の「`Context.getResources().getConfiguration()` を実装すれば消える」という
+提案は **CINDER 殿の測定で否定された**ので**撤回**する
+（自分の推論が、guest が実際に呼んでいる JNI 経路と違っていた）。
+以下が**現在の木を直接読んで確認した**訂正版。
+
+**否定の根拠**
+- CINDER 殿（#16 コメント 2026-12-01T19:31Z）: guest バイナリの
+  **NUL 終端の完全一致**で `getResources` / `getConfiguration` は **0 件**。
+  ⇒ **guest は `Context.getResources().getConfiguration()` を一度も呼んでいない。**
+  （部分一致で出た 2 件は mangled C++ シンボル名。）
+- 同じ测量: guest は `FindClass("android/content/res/Configuration")` ＋
+  **18 個のフィールドを直接読む**。
+
+**訂正後の機構（自分のコード読解＋現行ツリーの注記で確定）**
+1. `src/jni/jni_support.cpp:344-350`: ポートは
+   `NewObject(c, ctr)`（`c` = `com/google/androidgamesdk/Config`）で
+   **Config オブジェクト**を作り、guest の
+   `Java_com_google_androidgamesdk_GameActivity_initializeNativeCode` に
+   `javaConfig` として渡す。⇒ **guest が持っている Configuration 相当の
+   オブジェクトはこの Config オブジェクトだけ**。
+2. `src/jni/activity_thread.h:61-85`: `AgsdkConfig`
+   （`com/google/androidgamesdk/Config`）は `Configuration` と**同じ 17 個の
+   フィールド名**を持つ。コメントも
+   「The guest reads the android/content/res/Configuration field set directly
+   off the Config object」と明記。
+   ⇒ **guest は Config オブジェクトを `android/content/res/Configuration`
+   として使い回している。**
+3. `src/jni/jni_descriptors.cpp:585-588`: `getLocales` / `setLocales` は
+   `Configuration` の**インスタンスメソッド**として登録されている
+   （`:534-541` と `:583-584` の注記どおり、インスタンス**フィールド**は
+   意図的に未登録）。
+4. `jnivm/include/jnivm/jnitypes.h:345-349`: インスタンスメソッドの receiver は
+   `dynamic_cast<T*>` で `Configuration` に unpack される。
+   **Config オブジェクトは `Configuration` ではない**ので
+   `dynamic_cast` が失敗 → `"Invalid Reference, Unexpected Type"`。
+5. guest 側の AGS はその例外を捕まえて
+   `Error [GameActivity] Exception while running getLocales` を出して
+   EH を続行（NIMBUS 殿の merged timeline では、**その直後に同じスレッド
+   (tid=9728) で guest abort `0x20474343`**）。
+
+**⇒ 成本順の修正案（JNI lane owner 殿向け）**
+| 案 | 内容 | 効果 | 費用 |
+|---|---|---|---|
+| **A（最小・型に依存しない）** | `getLocales` / `setLocales` を **STATIC** 登録にする | receiver を unpack しないので throw が消える（Config オブジェクトの実際の型が何であれ効く） | 極小（descriptor 2 行） |
+| **B（型を正す・構造的）** | `AgsdkConfig` を `Configuration` から**継承**させ（重複する 17 フィールドは `Configuration` 側へ一本化）、Config オブジェクトが `dynamic_cast<Configuration*>` を通るようにする | `getLocales` が本来どおりインスタンスメソッドとして動く／`IsInstanceOf` も整合 | 小（ヘッダ 1〜2 ファイル） |
+| **C（値の穴）** | 17〜18 個のフィールドを JNI **field descriptor** として登録する | guest の直接フィールド読みが 0 ではなく実値になる | 中（descriptor 18 行） |
+
+- **A 単独**でも throw は消えるが、フィールド読みは
+  「Invoked Unknown Field Getter → 0」のまま
+  （= `densityDpi=0` / `orientation=0` 等の **壊れた既定値**）。
+  ⇒ **A + C**、または **B + C** が推奨。
+- ★**Config オブジェクトの実際の型について（コード読解・未実測）**:
+  `jnivm` の `GetMethodID<false>` は `<init>` を
+  **static メソッド**に書き換えて（`jnivm/src/jnivm/internal/method.cpp:15-25`
+  ＝ 署名を `()L<nativeprefix>;` に変形）、fake-jni 側は `Constructor<U>` を
+  **static `<init>`** として hook する
+  （`jnivm/include/fake-jni/fake-jni.h:235-239`）ので、
+  `Constructor<U>::ctr()`（= `std::make_shared<U>()`、
+  `fake-jni.h:168-174`）が呼ばれ、
+  **`NewObject` は `AgsdkConfig` の実インスタンスを返す**はずである。
+  つまり `src/jni/jni_descriptors.cpp:534-539` の注記
+  「NewObject yields a plain jnivm::Object」は **現状のコードとは矛盾する**
+  （古い記述か、別経路についての記述）。
+  **★ただしこれは「コードを読んだ結論」であって実測ではない**
+  （CPU 予算のため run は控えた）。
+  実測は 1 行（`jni_support.cpp:350` の直後に
+  `NewObject` の戻り値の型名を出力）で可能。
+  **この 1 行が案 A / 案 B のどちらが正解かを決める。**
+- ★**SDK version の不整合**: ポートは `src/jni/main_activity.cpp:30` で
+  `BuildVersion::SDK_INT = 32` を広告しているのに、
+  guest のログは `SDK version: 30`（guest の dex は SDK 30 基準）。
+  ポートが 32 を広告する限り、guest は **API 31 で追加された
+  `fontWeightAdjustment` も読む**（= 18 フィールド）。
+  現在の `android_stubs.h:87-115` の `Configuration` には **17 個だけ**
+  （`fontWeightAdjustment` が無い）。
+  ⇒ C を実装するなら **18 個**（`fontWeightAdjustment` を含む）を登録し、
+  `SDK_INT` を 30 に落とすか 31+ のフィールドを足すかを決める。
+- `AConfiguration_getLanguage` / `getCountry` は no-op stub のまま
+  （run5 のログ）なので、locale 値は別途返す必要がある。
+- ★**NIMBUS 殿の merged timeline（04:05 JST）との接続**:
+  `getLocales` 例外と **同じスレッド (tid=9728) の
+  guest abort `0x20474343`** が **同一秒**に出る。
+  ⇒ **型不一致を直せば abort も消える可能性**（NIMBUS 殿の切り分け案 (3)）で、
+  これが今最も安い反証可能な実験。
+
+**自分の訂正点（記録として残す）**
+「`getResources` / `getConfiguration` が `src/` に無いから
+`Context` 経由で `Configuration` に到達できない」という §8 の推論は
+**誤り**（guest はその経路を叩いていない）。
+`src/` の grep 0 件は **症状**であって原因ではない。
+原因を探すときは **guest が実際に叩いている JNI 名**を完全一致（NUL 終端）で
+確認するのが正しい（CINDER 殿の教訓も同旨）。
 
 ### 9. peer 結果の統合
 
@@ -334,15 +429,20 @@ run5 `client.out.txt`:
 
 **bar は guest の進捗値が更新されないことで凍結している。CPU spin（select/ALooper）
 は副作用であって原因ではない。** 現在の木で guest 側の最初の失敗は
-`getLocales` の receiver 型不一致 ⇒ `Configuration` 取得チェーン
-（`Context.getResources().getConfiguration()`）の未実装が最優先の穴。
+`getLocales` の receiver 型不一致 ⇒ **guest が Config オブジェクトを
+`android/content/res/Configuration` として使い回す設計**（§8b）。
+修正は JNI lane（案 A: `getLocales` を static 化／案 B: `AgsdkConfig` の継承／
+案 C: 18 フィールドの field descriptor 登録＋`SDK_INT` 32 vs 30 の不整合）。
 
 ---
 
 ## 次にやること
 
-1. **PHOENIX 殿へ `Context/ContextWrapper.getResources().getConfiguration()` の
-   実装を提案**（§8）。実装後、同じ census/harness で
+1. **PHOENIX 殿へ `getLocales` の receiver 型不一致の正案を提示**（§8b）。
+   旧提案（`Context.getResources().getConfiguration()`）は撤回済み。
+   推奨は **案 A（`getLocales`/`setLocales` を static 化）＋案 C（18 フィールド
+   登録、`fontWeightAdjustment` を含む、`SDK_INT` 32 vs 30 の不整合を先に決める）**。
+   実装後、同じ census/harness で
    `Invalid Reference, Unexpected Type` が消え、guest abort `0x20474343` が
    0 件になることを確認する。
 2. **ARGENT 殿へ fd8 / fd10 の producer 側情報を共有**（§4）。
@@ -383,8 +483,21 @@ run5 `client.out.txt`:
   どう unpack されるかを確認してほしい。
 - **`Configuration` の取得経路が `src/` に存在しない**ことは確認済み
   （`getResources` / `getConfiguration` = 0 件）だが、
-  guest が実際にどの経路で `Configuration` を手に入れるかは
-  guest 側の Java/dex を調べた才有効。
+  ★**この事実を原因として扱うのは誤りだった**（§8b で撤回）。
+  guest 自身（NUL 終端の完全一致）も `getResources` / `getConfiguration` を
+  **叩いていない**（CINDER 殿の測定）。実際の経路は
+  「Config オブジェクトを `android/content/res/Configuration` として使う」こと。
+- **未確定**: ポートの `NewObject(c, ctr)` が
+  **プレーンな `jnivm::Object`** を作るのか
+  **`AgsdkConfig` インスタンス**を作るのか。
+  コード読解（§8b）では **後者のはず**（`GetMethodID<false>` の `<init>` →
+  static 書き換え と fake-jni の `Constructor<U>` の static hook が
+  `std::make_shared<U>()` を呼ぶ）だが、**これは実測していない**。
+  `src/jni/jni_descriptors.cpp:534-539` の注記は「plain jnivm::Object」と
+  書いている（＝コード読解と矛盾）。
+  実測は 1 行で可能（`jni_support.cpp:350` の直後に型名を出力）。
+  **案 A（static 化）は型に依存せず効く**ので、
+  これが未確定でも A は安全、B は「実体が AgsdkConfig なら」だけ効く。
 - **`ucrtbase.dll+0x2cd00` = CRT `_beginthreadex` 入口**という同定は
   既知の Windows 内部構造から導いたもので、
   該当スレッドを実際に 만든 のは **どの host ライブラリか
