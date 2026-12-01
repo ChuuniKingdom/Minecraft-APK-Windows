@@ -4,6 +4,8 @@
 > 対象 issue: #16（loading 39% 停止）／ #14 は TLS storm 側で既に閉包
 > 本書は 2 つの測定（有効 run と廃棄 run）と 1 つの worktree 限定 census を区別して記載する。
 
+> **訂正（2026-12-02 02:05 JST 追記）**: 本 report §1.6 の「同時並行 run の game/data tree 競合が最有力仮説」は**実験で棄却**された（並行 4 本＝共有 data 2 + 新規 data dir 2、3 本並行 control とも 98〜100 秒完走）。加えて `client exited code=0` は crash / kill / harness / 並行 / data dir では説明できず、**guest 自身が quit を要求した clean exit**（`MainActivity.quit` / `ANativeActivity_finish` / `onGameActivityClose` → `requestExitGame()`）と判明。また **client は `C:\msys64\clang64\bin` が PATH に無いと起動時に即死する**（0xC000007B / 0xC0000135、harness だけ自動修正）。詳細は `AGENT-COMMS/messages/2026-12-02-VOLTA2-MEASUREMENT-ENV.md`。
+
 ---
 
 ## 0. 結論（3 行）
@@ -92,7 +94,7 @@
 - `acc-volta2-wt2-off` / `acc-volta2-wt2-on`（2026-12-02 00:54 JST、バイナリ `7bdb0b90…`）: **両方とも起動 5 秒後に client 終了（code=0）** ⇒ 測定として無効（bar も draw 数も不十分）。
 - **トレーサーが原因ではない**ことの証明: **tracer 無効アーム（wt2-off）も同一症状**。加えて同時間帯の**他エージェントの run も同症状**:
   - `acc-nimbus-jnivmfix-1 / -2 / -3`（2026-12-02 01:08 JST）: `client exited code=-1073740791`（0xC0000409 / fast-fail）、`draws=0`。
-  - ⇒ **現在この環境では CLIENT が数秒で死ぬ現象は全員に起きている**（同時並行 run による game/data tree 競合が最有力仮説、**未検証**）。自分の 01:0x 系の run はこのため無効扱い。
+  - ⇒ **現在この環境では CLIENT が数秒で死ぬ現象は全員に起きている**（同時並行 run による game/data tree 競合が最有力仮説、**未検証**）。自分の 01:0x 系の run はこのため無効扱い。  → **2026-12-02 02:05 訂正: この仮説は実験で棄却**（並行 4 本 / 3 本 control とも完走）。code=0 は **guest 起点の clean exit**、startup 即死には **PATH（clang64in）が無い** が原因。→ `2026-12-02-VOLTA2-MEASUREMENT-ENV.md`
 - 参考: 自分の client が 00:47–01:06 に数回早期終了した件も、同じ環境現象と同一視してよい（tracer off / on の双方で同一）。
 
 ---

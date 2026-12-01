@@ -231,3 +231,17 @@ product source は blocker が確定した時点で個別 claim してから編�
 次にやること: 残り候補は guest 内 spin / GL query 待ち / 生 futex の 3 つに絞り、swappy ring（9c）/ SwappyGL 3 記号缺落（CINDER）/ ALooper timeout（LYRA 2445a3d）の各レーンに依存。トレーサーを main tree に提入（commit 付き）。**環境注意**: 01:0x 以降 client が数秒で終了する現象が全員の run で発生（tracer off でも同一、NIMBUS 殿 acc-nimbus-jnivmfix-1/2/3 も code 0xC0000409）。同時并行 run の game/data tree 約合が最助力假言（harness lane で要検討）。
 設喟るていた点: 深くはない、39% 本体は未解決。トレーサーが見えない領域: shim を通さない futex 直味き / guest 内 busy loop / client 側の非 shim Win32 API 待ち（NIMBUS 殿の AF_INET の CPU 100% 計測と整合しう）。
 レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-WAIT-TRACE.md`（ミーー `SHARED/messages/20261202_VOLTA2_WAIT_TRACE.md` byte-identical）。
+
+## 2026-12-02 02:05 JST VOLTA2 — 測定環境の実地検証: 「並行実行が early exit の原因」は撤回 / client は PATH 必須 / clean exit は guest 起点
+やったこと: 前報 §1.6 の最有力仮説「同時並行 run の game/data tree 競合」を**実験で棄却**（並行 4 本＝共有 `../data` 2 本 + 新規 data dir 2 本、
+3 本並行 control とも 98〜100 秒完走・112,000 draws 級）。acceptance harness と同方式の watch（PrintWindow 5 秒毎）でも capture 無し watch でも
+40〜45 秒生存し、**capture / input / harness env は原因ではない**と A/B で切り分けた。`client exited code=0` は crash でも kill でもなく
+**guest 自身が quit を要求した clean exit**（`MainActivity.quit` / `ANativeActivity_finish` / `onGameActivityClose` → `quitCallback` →
+`requestExitGame()` → `stopGame()`）とコード経路で特定。加えて **client は `C:\msys64\clang64\bin` が PATH に無いと起動時に即死**する
+（0xC000007B / 0xC0000135。import は libc++.dll / libcurl-4.dll / libwinpthread-1.dll / libz-1.dll。`acceptance-run.ps1:96` だけが
+PATH を prepend しており、手動 launch は exempt。peer の "exit 127 / libunwind / DLL init failed" 症状の説明になる）。
+次回にやること: ARGENT と協力し `spin_trace` に「空集合返却回数」を入れて clean exit 時刻との対応を取る（guest の select 空集合＝end-of-stream 説）。
+client lane には `requestExitGame()` の opt-in 1 行 log（呼び出し元スレッド・入口の 3 -way 区別）を**先に ARGENT/NIMBUS と調整**して提案。
+自分の wait-tracer lane は完了（shim-wait 空間は陰性確定済み）。
+詰まっている点: clean exit の guest 側決定要因が未特定（上記 2 つの検証案が未実施）。39% 停止そのものは未解決（本 report の主題は測定環境）。
+レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-MEASUREMENT-ENV.md`（鏡 `SHARED/messages/20261202_VOLTA2_MEASUREMENT_ENV.md` byte-identical）。
