@@ -352,6 +352,24 @@ bool guestQueryIsStuck(unsigned int guestId) {
     return it != guestQueryStuck.end() && it->second;
 }
 
+// A/B arm (env MCPELAUNCHER_GL_QUERY_FORCE_AVAIL=1): mark a host query as
+// complete on the first "not available" answer, in every glGetQueryObject*
+// variant. Default off: only the iv variant has the 512-poll timeout forcing;
+// the ui64v/i64v/uiv variants answer 0 forever for a host query that never
+// completes, so a guest polling availability through them spins forever.
+bool forceAvailEnabled() {
+    static int v = [] {
+        const char *e = std::getenv("MCPELAUNCHER_GL_QUERY_FORCE_AVAIL");
+        return (e != nullptr && e[0] == '1') ? 1 : 0;
+    }();
+    return v == 1;
+}
+
+void forceQueryAvailable(unsigned int guestId) {
+    std::lock_guard<std::mutex> lock(timerQueryLock);
+    guestQueryStuck[guestId] = true;
+}
+
 // Monotonic nanosecond counter, used when the host cannot answer a timer
 // query at all: the guest only needs a plausible elapsed time, and a stalled
 // poll is much worse than an approximate one.
@@ -424,7 +442,10 @@ void *makeGetQueryObjectivEXT() {
                 if(*params == 0) {
                     // The host will not complete this query: answer it here
                     // instead of letting the guest spin for ever.
-                    if(availabilityPollTimedOut(id))
+                    if(forceAvailEnabled()) {
+                        forceQueryAvailable(id);
+                        *params = 1;
+                    } else if(availabilityPollTimedOut(id))
                         *params = 1;
                 } else {
                     resetAvailabilityPolls(id);
@@ -451,6 +472,10 @@ void *makeGetQueryObjectui64vEXT() {
             return;
         if(host.getQueryObjectui64v != nullptr && guestQueryKnown(id) && !guestQueryIsStuck(id)) {
             host.getQueryObjectui64v(hostQueryIdFor(id), pname, params);
+            if(pname == kGlQueryResultAvailable && *params == 0 && forceAvailEnabled()) {
+                forceQueryAvailable(id);
+                *params = 1;
+            }
             noteTimerQueryPoll("glGetQueryObjectui64vEXT", id, pname, (long long)*params);
             return;
         }
@@ -469,6 +494,10 @@ void *makeGetQueryObjecti64vEXT() {
             return;
         if(host.getQueryObjecti64v != nullptr && guestQueryKnown(id) && !guestQueryIsStuck(id)) {
             host.getQueryObjecti64v(hostQueryIdFor(id), pname, params);
+            if(pname == kGlQueryResultAvailable && *params == 0 && forceAvailEnabled()) {
+                forceQueryAvailable(id);
+                *params = 1;
+            }
             noteTimerQueryPoll("glGetQueryObjecti64vEXT", id, pname, *params);
             return;
         }
@@ -487,6 +516,10 @@ void *makeGetQueryObjectuivEXT() {
             return;
         if(host.getQueryObjectuiv != nullptr && guestQueryKnown(id) && !guestQueryIsStuck(id)) {
             host.getQueryObjectuiv(hostQueryIdFor(id), pname, params);
+            if(pname == kGlQueryResultAvailable && *params == 0 && forceAvailEnabled()) {
+                forceQueryAvailable(id);
+                *params = 1;
+            }
             noteTimerQueryPoll("glGetQueryObjectuivEXT", id, pname, (long long)*params);
             return;
         }
