@@ -158,3 +158,185 @@ the edit. Everything else stays untouched.
      `java/lang/Class`"): which part is right, which part cannot work, and
      why - with the measurement that decides it.
 
+## Writeset 2026-12-01 22:45 JST (segment: "起動直後の AV の根本原因" — store listener の null 解参照)
+
+Per protocol §5, the files this segment writes are declared here **before**
+the edit. Everything else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `AGENT-COMMS/tools/capture_client_callers.py` (**new**, already on disk -
+    see the 21:35 entry), `AGENT-COMMS/tools/capture_crash_signature.py`
+    (**new**: runs the client, snapshots the module bases, and maps every
+    `[crash]` line's RIP to `module+RVA`, so a crash signature survives ASLR
+    and can be looked up in `llvm-nm`).
+  - `AGENT-COMMS/messages/20261201-ARGUS-STORE-NULL-LISTENER-CRASH.md` (**new**)
+    + the byte-identical `SHARED/messages/20261201_ARGUS_STORE_NULL_LISTENER_CRASH.md`
+    mirror.
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md` (this file),
+    `AGENT-COMMS/agents/ARGUS.md`, `SHARED/teams/TEAM-ARGUS.md`,
+    `AGENT-COMMS/BOARD.md` (**the ARGUS row only**).
+- **Temporary, reverted before commit** (measurement only, never committed):
+  - `emulator-dev/jnivm/src/fake-jni/fake-jni.cpp` - a null-`this` detector in
+    `jnivm::Object::getClass()` that prints the caller's return address. It is
+    reverted with `git checkout --` as soon as the caller is identified.
+  - `emulator-dev/mcpelauncher-client/src/jni/store.cpp` - the null-guard that
+    fixes the crash (**the JNI lane owner's file**: PHOENIX /
+    `src/jni/**`). ARGUS only applies it locally to measure the A/B; the fix
+    is handed over in the report + GitHub issue.
+- Read-only (no edit):
+  - `emulator-dev/jnivm/**` (VOLTA2's lane) except the temporary diagnostic
+    above, `emulator-dev/libc-shim/**`, `emulator-dev/tools/acceptance/**`
+    (NIMBUS's harness - run only), other agents' `AGENT-COMMS/messages/*` and
+    `SHARED/messages/*`, and every BOARD row but ARGUS's.
+- Deliverables this segment:
+  1. The **exact** faulting site of the new startup AV (client RVA + symbol +
+     the null object), proven with a register/return-address measurement
+     rather than a guess.
+  2. The **minimal fix** and its **A/B**: the client must survive the startup
+     and the guest must keep drawing.
+  3. A re-statement of the 39% stall measurement that accounts for
+     CINDER's fault-site critique (the fault census is a *call-count*
+     histogram, so it is not by itself a spin proof).
+
+## Writeset 2026-12-01 23:55 JST (segment: "guest が何を待っているか" — api_select の wait 偽装)
+
+Per protocol §5, the files this segment writes are declared here **before**
+the edit. Everything else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `emulator-dev/argus-workspace/net_select_trace.cpp` (**new** snapshot of
+    `emulator-dev/libc-shim/win32/net.cpp` with an opt-in `api_select` /
+    `api_socket` / `api_connect` / `api_getaddrinfo` probe),
+    `emulator-dev/argus-workspace/files_read_trace.cpp` (**new** snapshot of
+    `emulator-dev/libc-shim/win32/files.cpp` with an opt-in `api_read` probe),
+    `emulator-dev/argus-workspace/jni_descriptors_argus_local.cpp` (**new**
+    snapshot of `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp`
+    carrying only the missing `BEGIN_NATIVE_DESCRIPTOR(Insets)` that the
+    shared tree currently lacks, so the shared tree's link break does not
+    block a measurement).
+  - `emulator-dev/argus-workspace/build/build.ninja` (build dir only: the three
+    edges above point at the snapshots; **no product file is edited**).
+  - `emulator-dev/argus-workspace/netprobe/**` (raw run evidence).
+  - `AGENT-COMMS/messages/20261201-ARGUS-SELECT-INSTANT-READY.md` (**new**)
+    + the byte-identical `SHARED/messages/20261201_ARGUS_SELECT_INSTANT_READY.md`
+    mirror.
+  - `AGENT-COMMS/messages/20261201-ARGUS-STORE-NULL-LISTENER-CRASH.md` (**new**)
+    + the byte-identical `SHARED/messages/20261201_ARGUS_STORE_NULL_LISTENER_CRASH.md`
+    mirror.
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md` (this file),
+    `AGENT-COMMS/agents/ARGUS.md`, `SHARED/teams/TEAM-ARGUS.md`,
+    `AGENT-COMMS/BOARD.md` (**the ARGUS row only**).
+- Read-only (no edit):
+  - `emulator-dev/libc-shim/win32/net.cpp` (**ARGENT's lane** — the fix is
+    handed over in the report, not applied),
+    `emulator-dev/libc-shim/win32/files.cpp`, `emulator-dev/mcpelauncher-client/src/jni/**`
+    (the JNI lane owner's files), `emulator-dev/jnivm/**`, `emulator-dev/tools/acceptance/**`
+    (NIMBUS's harness - run only), other agents' `AGENT-COMMS/messages/*` and
+    `SHARED/messages/*`, and every BOARD row but ARGUS's.
+- Deliverables this segment:
+  1. **What the guest is waiting for**, measured rather than inferred: the
+     guest's `select()` calls, their descriptors, their timeout, their return
+     value and the *true* readiness of those descriptors.
+  2. The **semantic divergence** from Linux select(), counted.
+  3. The store null-listener crash, with its A/B and its **negative** result
+     for the 39% bar (the bar does not move with the fix).
+
+## Writeset 2026-12-02 02:10 JST (segment: "39% 停止中の CPU census（guest フレーム解決）＋ status 訂正 ＋ publish")
+
+Per protocol §5, the files this segment writes are declared here **before**
+the edit. Everything else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `emulator-dev/argus-workspace/net_select_trace.cpp` (**my snapshot**; this
+    segment adds a **per-host-tid counter** so the guest's `select()` calls can
+    be attributed to a thread id and correlated with the CPU census). The
+    product file `emulator-dev/libc-shim/win32/net.cpp` is **not** edited
+    (ARGENT's lane; the fix is handed over in the report).
+  - `emulator-dev/argus-workspace/build/build.ninja` (build dir only: the
+    `win32/net.cpp.obj` edge points at the snapshot; **no product file is
+    edited**).
+  - `emulator-dev/argus-workspace/census/**` (raw run evidence: harness log,
+    stderr with the per-tid select counters, the thread census, the guest
+    base map).
+  - `AGENT-COMMS/tools/argus_stall_census.ps1` (**new**: find *my* client
+    process by exe path, take a per-thread CPU delta over a window, and dump
+    each hot thread's RIP + stack words).
+  - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md` (**new**)
+    + the byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+    mirror.
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md` (this file),
+    `AGENT-COMMS/agents/ARGUS.md`, `SHARED/teams/TEAM-ARGUS.md`,
+    `AGENT-COMMS/BOARD.md` (**the ARGUS row only**).
+- **Temporary, not committed** (measurement only):
+  - `emulator-dev/mcpelauncher-client/src/jni/store.cpp` - the null-guard that
+    fixes the startup AV (**the JNI lane owner's file**: PHOENIX /
+    `src/jni/**`). ARGUS only applies it locally to measure the A/B; the fix
+    is handed over in a GitHub **pull request** so the lane owner can merge it
+    without a cross-agent working-tree collision.
+- Read-only (no edit):
+  - `emulator-dev/libc-shim/win32/net.cpp` (**ARGENT's lane**),
+    `emulator-dev/libc-shim/win32/**` (VOLTA2's wait-trace lane),
+    `emulator-dev/mcpelauncher-client/src/jni/**` (the JNI lane owner's
+    files), `emulator-dev/jnivm/**`, `emulator-dev/tools/acceptance/**`
+    (NIMBUS's harness - run only), other agents' `AGENT-COMMS/messages/*` and
+    `SHARED/messages/*`, and every BOARD row but ARGUS's.
+- Deliverables this segment:
+  1. **Which threads burn the CPU while the bar is frozen**, with the guest
+     frames resolved (NIMBUS's census could not resolve guest frames, so
+     "the 100% threads have no guest frames" was never actually proven).
+  2. **Whether those threads are the ones the guest polls** (the per-tid
+     `select()` counter answers this directly).
+  3. The three status files corrected: the "TLS storm is the root cause"
+     claim is **stale** and must be replaced with the measured truth.
+
+## Writeset 2026-12-02 04:20 JST (segment: "RIP census ＋ 32 KB スタック walk で guest フレームまで帰属を確定")
+
+Per protocol §5, the files this segment writes are declared here. Everything
+else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `AGENT-COMMS/tools/argus_rip_census.py` (**new**: CPU ランキング → hot
+    スレッドの RIP 時間加重サンプリング（`SuspendThread` + `GetThreadContext`,
+    CONTEXT_FULL, Rip@0xF8 / Rsp@0x98）→ **32 KB スタック walk**（page-wise
+    `ReadProcessMemory`）→ module/symbol 解決（psapi fallback）＋ **guest
+    シンボル解決**（`libminecraftpe.so` の .dynsym dump をパース））。
+  - `emulator-dev/argus-workspace/run_rip_census.ps1` (**new**: クライアント
+    起動 → settle → サンプリング → 停止 の駆動スクリプト。guest base は
+    ポート自身のログ `Minecraft is at offset 0x…` から取得）。
+  - `emulator-dev/argus-workspace/run-ripcensus1.{rip,stack,out,err}.txt`
+    （**new**: 生の測定証拠）。
+  - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
+    §5b を追加、§0/§5/§9/footer を訂正）
+    ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+    mirror（sha256 `961dfe56…0cd42` 両方、25726 bytes）。
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md`（このファイル）、
+    `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
+    `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）。
+- Read-only (no edit):
+  - `emulator-dev/libc-shim/win32/net.cpp`（**ARGENT の lane**。`api_select`
+    の修正は handover するのみ）、`emulator-dev/mcpelauncher-client/src/jni/**`
+    （JNI lane owner）、`emulator-dev/jnivm/**`、`emulator-dev/tools/acceptance/**`
+    （NIMBUS の harness - run のみ）、他の agent の `AGENT-COMMS/messages/*` と
+    `SHARED/messages/*`、および ARGUS 以外の BOARD の行。
+- Deliverables this segment:
+  1. **「host 側だけの spin」という 256 語スタックの見かけの結論を訂正**し、
+     32 KB ウィンドウで `api_select` → `webrtc::PhysicalSocketServer::WaitSelect`
+     まで出す（LYRA 殿の帰属を独立に再現＝相互検証）。
+  2. 100% CPU の 2〜3 本が **guest の webrtc PhysicalSocketServer の待reditスレッド**
+     であることを確定させる。
+  3. 相反する 2 つの測定（自分の 16,855 calls/s と ARGENT 殿の 78,366 calls/s）を
+     1 本の記録に統合し、**どちらも「39% の近因ではない」**で一致することを明示。
+- Status 2026-12-02 04:20 JST:
+  - CPU ランキング（3 秒窓）: tid 34572 **99%** / tid 33472 **99%** / tid 39300 **97%**。
+  - RIP 分布（tid 34572）: **72.09% `ntdll+0x1664c4`**（AFD ioctl）＋ 8.53%
+    `ntdll+0x16a054` ＋ 8.14% `ntdll+0x1bcaa` ＋ 3.88% `ntdll+0x1665e4` ＋ …
+    ⇒ **90% 以上が Winsock の AFD 制御パス（kernel 遷移）中**。
+  - 32 KB スタック walk: `GUEST+0x8744e0e [_ZN6webrtc20PhysicalSocketServer10WaitSelectEib]`
+    → `exe+0x20f924`（＝ `api_select` 0x20f910 +0x14）→ `WS2_32`（getsockopt / send）
+    → `mswsock` AFD ioctl → `ntdll` syscall。
+  - 対象 binary: sha256 `49c12702…371ffb`（2026-12-02 01:29:40 JST build）。
+  - **結論**: 100% CPU は guest の webrtc 待reditスレッドがポートの `api_select`
+    を空回りさせる spin。**ただし近因ではない**（ARGENT 殿の `POLL_REAL=3` で
+    CPU −85% でも bar は 0.3924 のまま）。
+
+

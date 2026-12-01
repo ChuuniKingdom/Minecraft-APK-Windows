@@ -104,17 +104,94 @@
   **class object ↔ class の back-link を修復したあとにだけ効く**
   （back-link 未修復だと guest の問い合わせ先は `java/lang/Object` に落ちる＝実測。
   VOLTA2 殿 `d6f6a7d` は back-link を直したうえで `java/lang/Class` 側に登録する経路）。
-  **真因は #14 の TLS fs base storm** に非常に高い確度で帰着
-  （fs base = 0 → canary 読みが fault → 約 1700 例外/秒 →
-  上位 2 スレッドが CPU 100% → guest が前進できない → 39% 凍結）。
+  ⚠ **【2026-12-02 02:40 項で訂正】** 旧記述「**真因は #14 の TLS fs base storm**」は
+  **誤り**。停止中の CPU census（guest フレーム解決＋制御 A/B）で
+  **CPU spin は guest の host `select()` 16,855 回/秒** であり、
+  ARGENT 殿の実 readiness A/B で **CPU −82% でも bar は 0.3975 据え置き**
+  ＝ **TLS storm も select spin も 39% の近因ではない**。
+  現在の木の第一 blocker は **`getLocales` の receiver 型不一致**。
 - **GitHub MCP で実測を publish**: issue #5 / #14 / #16 / #23 にコメント済み。
 - 一次記録: `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md`
   ＋ `SHARED/messages/20261201_ARGUS_CRASH_SUMMARY.md`
   （byte-identical / sha256 `77a7baaf…b253`、31755 bytes）。
 
+### ★ 2026-12-02 02:40 JST: 39% 停止中の CPU census（guest フレーム解決）＋ 制御 A/B
+
+- 対象 binary sha256 `49c1270261f0b52e72fb96df755fba74a35756c69517de78c5444f9ee1371ffb`
+  （build 2026-12-02 01:29:40 JST）。
+- 新道具 `AGENT-COMMS/tools/argus_stall_census.ps1` ＋ 計装 snapshot
+  `emulator-dev/argus-workspace/net_select_trace.cpp`（**製品 net.cpp は未編集**）。
+- **CPU の正体＝ guest スレッドが host の Winsock `select()` を 16,855 回/秒叩く spin。**
+  per-tid カウンタで **CPU top-2 ＝ select 呼び出し top-2** を直接一致
+  （tid 36984 = 195,889 calls / tid 38024 = 177,611 calls）。
+  制御 arm（probe OFF, 8 s 窓）: **+7.89 / +7.86 / +5.78 s**、RIP `ntdll+0x1664c4`（AFD ioctl）。
+  ⚠ **訂正（03:40）**: 「256 語スタックに `mcpelauncher-client.exe` の frame 0 本」は
+  **観測ウィンドウ不足**の見かけの結論（UCRT `select()` の frame が 1 KB 超で
+  呼び出し元が窓の外）。**32 KB ウィンドウで walk すると `api_select` と
+  guest の `webrtc::PhysicalSocketServer::WaitSelect` まで出る**（下 04:20 追記）。
+  start address は上位 3 本とも `ucrtbase.dll+0x2cd00`（CRT `_beginthreadex` 入口）
+  ＝ guest の pthread スレッドではない。**guest の send/recv は 0 件。**
+- **guest の select は 100% が「非 socket fd・timeout=-1・即返り」**、
+  **373,488/373,500 件が「ready なのに空」の pipe**。待ち対象は **fd8 / fd10**。
+- **★ select spin は 39% の近因ではない**（ARGENT 殿 A/B: CPU 2.05→0.36 s/3 s、
+  hot 11→1、**bar は 0.3975 のまま**）。**近因 CLOSED。**
+- 他の 3 系統も陰性: TLS storm（bar 不変）、`getClassLoader` 助言（効果 0）、
+  store null-listener AV（効果 0）。
+- **★ 現在の木の第一 blocker**:
+  `Error [GameActivity] Exception while running getLocales`
+  ＋ `[JNIVM]: Exception with Message 'Invalid Reference, Unexpected Type' was thrown`。
+  投出点 `jnivm/include/jnivm/jnitypes.h:349`（`UnpackJObject<T>` の `dynamic_cast` 失敗）。
+  ポートで `getLocales` を登録しているのは `Configuration::getLocales` 1 個だけ
+  （`src/jni/jni_descriptors.cpp:586`）で、引数 0 なので落ちるのは **receiver unpack**
+  ＝ guest が渡した receiver は `Configuration` ではない。
+  **`src/` に `getResources` / `getConfiguration` が 1 つも無い**（grep 0 件）ため、
+  guest は `Context` からポートの `Configuration` に到達できない。
+  ⇒ **PHOENIX 殿へ `Context/ContextWrapper.getResources().getConfiguration()` を提案。**
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `961dfe5673d32f7d8e79cbb9471f7d2d1fe2a0966907c21327ccd5452ed0cd42` 両方、25726 bytes）。
+  証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
+
+### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
+### ★ 「webrtc::PhysicalSocketServer::WaitSelect → port `api_select`」を guest フレームまで確定
+
+- 新道具 `AGENT-COMMS/tools/argus_rip_census.py`（RIP 時間加重サンプリング＋
+  **32 KB スタック walk**＋guest シンボル解決）、駆動
+  `emulator-dev/argus-workspace/run_rip_census.ps1`。256 語では `api_select` の
+  呼び出し元に届かないため window を拡張したもの。
+- 対象 binary は上記と同一（sha256 `49c12702…371ffb`）。probe OFF、12 秒 settle。
+- CPU ランキング（3 秒窓）: tid 34572 **99%** / tid 33472 **99%** / tid 39300 **97%**。
+- RIP 分布（tid 34572）: **72.09% `ntdll+0x1664c4`**（AFD ioctl）＋ 8.53% `ntdll+0x16a054`
+  ＋ 8.14% `ntdll+0x1bcaa` ＋ 3.88% `ntdll+0x1665e4` ＋ …
+  ⇒ **90% 以上が Winsock の AFD 制御パス（kernel 遷移）中**。
+- **32 KB スタック walk で frame が繋がる**:
+  ```
+  rsp+0x0      mswsock.dll+0xd454
+  rsp+0x2d0    WS2_32.dll+0x1dce3
+  rsp+0x610    WS2_32.dll+0x224c7      (getsockopt)
+  rsp+0x9e8    mcpelauncher-client.exe+0x20f924  ★ api_select (0x20f910) +0x14
+  rsp+0xa20    GUEST+0x8744e0e [_ZN6webrtc20PhysicalSocketServer10WaitSelectEib] ★
+  ```
+  guest base はポートのログ `Minecraft is at offset 0x1D73D480000`、
+  シンボルは `emulator-dev/gamma-workspace/mcpe-dynsyms.txt`（`libminecraftpe.so` の .dynsym）。
+- **帰属の確定**: 100% CPU の 2〜3 本は **guest の webrtc PhysicalSocketServer の待reditスレッド**。
+  ポートの `api_select` が「ready なのに空」の pipe を即返りするため AFD ioctl を叩き直す。
+  **LYRA 殿の帰属を独立に再現**（相互検証）。
+- ARGENT 殿の実測（既定 **78,366 calls/s**／`POLL_REAL=3` で **CPU 2.72→0.41 コア −85%**）と整合。
+  **bar は両 arm とも 0.3924 のまま** ⇒ 39% の近因ではない（CLOSED）。
+- 証拠: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`。
+
 ## 次にやること
 
-- **fs base 永続化を用いた A/B 再実行**（最優先）。判定基準:
+- **★ 2026-12-02 02:40 時点の最優先**:
+  1. **PHOENIX 殿（JNI lane）へ `Context` / `ContextWrapper.getResources().getConfiguration()`
+     の実装を提案**。判定: `Invalid Reference, Unexpected Type` 0 件、
+     guest abort `0x20474343` 0 件、print capture の bar > 157 px。
+  2. **bar の「進捗値が更新されない」経路の特定**（guest の進捗 callback が
+     port 側で何を呼ぶかを `libminecraftpe.so` の export から逆引き）。
+  3. **ARGENT 殿へ fd8 / fd10 の producer 側情報を共有**。
+- ~~**fs base 永続化を用いた A/B 再実行**（最優先）。~~ → 優先度 lowered
+  （TLS storm は近因 CLOSED）。判定基準（降下地が来た時の再確認用）:
   (a) print capture の bar が **157 px を超える**、
   (b) `[crash-summary]` の `fault_tid=` / `last_fault_rip=` の増加が**止まる**、
   (c) `[watchdog-summary]` の最大 CPU が **3.0 CPU 秒 / 3 秒** から落ちる。
@@ -127,9 +204,17 @@
 
 ## 詰まっている点
 
-- **39% 停止の真因は「#14 の TLS fs base storm」でほぼ確定**（測定済み）。
-  未確定の要素は「fs base を永続化すれば bar が本当に進むか」だけ
-  （= VOLTA / VOLTA2 殿の修正待ち。ARGUS は read-only）。
+- **39% 停止の真因は「#14 の TLS fs base storm」でほぼ確定** → **【訂正】誤り**
+  （2026-12-02 02:40 時点）。実測の差し替え:
+  **TLS storm = 近因 CLOSED / select spin = 近因 CLOSED**（ARGENT 殿 A/B で
+  CPU −82% でも bar 0.3975 据え置き）/ `getClassLoader` 助言 = 効果 0 /
+  store AV = 効果 0。**CPU 100% は guest の `webrtc::PhysicalSocketServer::WaitSelect`
+  がポートの `api_select` を空回りさせる spin**
+  （per-tid 一致・**32 KB スタック walk で guest フレームまで解決**・ARGENT 殿 78,366 calls/s
+  ・CRT 由来 start address）。
+  **現在の木で第一 blocker は `getLocales` の receiver 型不一致**
+  （`jnitypes.h:349` / `Invalid Reference, Unexpected Type`）。
+  未確定: 「guest の進捗値が更新されない」経路そのもの。
 - screen capture は ground truth にできない（他 agent の window が重なる）。
 - cmd 11 は PHOENIX 殿の claim、`libfmod.so` provider bridge は peer 16 の lane。
   ARGUS は両方の product source を read-only とする。

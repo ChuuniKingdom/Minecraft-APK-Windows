@@ -1,6 +1,6 @@
 # エージェント ARGUS
 
-最終更新: 2026-12-01 18:40 JST
+最終更新: 2026-12-02 02:40 JST
 
 ## 担当
 
@@ -265,13 +265,121 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   例外ディスパッチ ＋ `VirtualQuery`（`guest_tcb.cpp:143`））→ 上位 2 スレッドが
   CPU 100% → guest は前進できない → 39% で凍結。
   **#14 が #16 の直接原因である可能性が高い**（#5 は実在するが別問題で、すでに塞がれた）。
+  ⚠ **【2026-12-02 02:40 項で訂正】** この「真因は TLS storm」は**誤り**。
+  停止中の CPU census（guest フレーム解決＋制御 A/B）で
+  **CPU spin は guest の `select()` 16,855 回/秒** であり、
+  ARGENT 殿の実 readiness A/B で **CPU −82% でも bar は 0.3975 据え置き**
+  ＝ **TLS storm も select spin も 39% の近因ではない**。
+  現在の木の第一 blocker は **`getLocales` の receiver 型不一致**。
 - 一次記録: `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md`
   ＋ byte-identical `SHARED/messages/20261201_ARGUS_CRASH_SUMMARY.md`
   （sha256 `77a7baaf…b253` 両方、31755 bytes）。
 
+### ★ 2026-12-02 02:40 JST: 39% 停止中の CPU census（guest フレーム解決）＋ 制御 A/B
+
+**【前の結論の訂正】** 18:40 時点の「**真因は #14 の TLS fs base storm**」は
+**誤り**（陳腐化）。以下が実測による差し替え。
+
+- 対象 binary: `emulator-dev/argus-workspace/build/client/mcpelauncher-client.exe`
+  sha256 `49c1270261f0b52e72fb96df755fba74a35756c69517de78c5444f9ee1371ffb`
+  （build 2026-12-02 01:29:40 JST）。
+- 新道具: `AGENT-COMMS/tools/argus_stall_census.ps1`
+  ＋ 計装 snapshot `emulator-dev/argus-workspace/net_select_trace.cpp`
+  （**製品 `libc-shim/win32/net.cpp` は未編集**。ARGENT 殿の lane）。
+- **CPU の正体＝ guest スレッドが host の Winsock `select()` を 16,855 回/秒叩く spin。**
+  per-host-tid カウンタで **「CPU top-2 スレッド ＝ select 呼び出し top-2 スレッド」**
+  を直接一致（tid 36984 = 195,889 calls / tid 38024 = 177,611 calls）。
+  制御 arm（probe OFF, 8 s 窓）: **+7.89 s / +7.86 s / +5.78 s**（2 コア超）、
+  RIP は `ntdll+0x1664c4`（AFD ioctl）。
+  ⚠ **訂正（03:40）**: 「256 語スタックに `mcpelauncher-client.exe` の frame が 1 本も出ない」
+  は **観測ウィンドウ不足**による見かけの結論だった。UCRT の `select()` は 3 個の
+  fd_set をコピーするためフレームが 1 KB を超え、256 語（2 KB）ウィンドウでは
+  その上の呼び出し元（`api_select` と guest の webrtc フレーム）が窓の外。
+  **32 KB ウィンドウで walk すると `api_select` → `webrtc::PhysicalSocketServer::WaitSelect`
+  まで出るので、「host 側だけの spin」という見立ては撤回**（下 §02:40→04:20 の追記参照）。
+  thread start address は上位 3 本とも `ucrtbase.dll+0x2cd00`（CRT `_beginthreadex` 入口）
+  ＝ **guest の pthread スレッドではない**。
+- **guest の select は 100% が「socket を含まない fd 集合・timeout=-1・即返り」**、
+  その **373,488/373,500 件が「ready なのに中身は空」の pipe**。
+  待ち対象は **fd8（片側）と fd10（もう片側）**。
+  guest の **send/recv は 0 件**（ソケットはプロセス内に 1 個だけ: fd=13）。
+- **★ select spin は 39% の近因ではない**（ARGENT 殿の A/B:
+  `MCPELAUNCHER_POLL_REAL=1` で CPU 2.05→0.36 s/3 s（−82%）・hot 11→1
+  にも **bar は 0.3975 のまま**）。**近因として CLOSED。**
+- 他の 3 系統も陰性（再確認）: TLS fs base storm（bar 不変／本次 run は
+  `tls_faults=1〜4` でほぼ無しでも 39% で止まる）、`getClassLoader` 助言
+  （実装済み・効果 0）、store null-listener AV（修正済み・効果 0）。
+- **★ 現在の木で guest 側の最初の失敗を名指し**:
+  `01:56:11 Error [GameActivity] Exception while running getLocales`
+  ＋ `[JNIVM]: Exception with Message 'Invalid Reference, Unexpected Type' was thrown`。
+  投出点 `jnivm/include/jnivm/jnitypes.h:349`（`UnpackJObject<T>` の
+  `dynamic_cast<T*>` 失敗）／入口 `jnitypes.h:393` の `JNICast`。
+  ポートで登録されている `getLocales` は `Configuration::getLocales` 1 個だけ
+  （`src/jni/jni_descriptors.cpp:586`）。引数 0 なので落ちるのは **receiver の
+  unpack**、すなわち **guest が渡した receiver はポートの `Configuration` では
+  ない**。理由は明白: **`src/` に `getResources` / `getConfiguration` が 1 つも無い**
+  （grep 0 件）＝ `Context` → `Configuration` への経路が未実装。
+  ⇒ **PHOENIX 殿（JNI lane）へ `Context/ContextWrapper.getResources().getConfiguration()`
+  の実装を提案**（`LocaleList` / `Locale` は `vm.registerClass<>` 済み・クラス名重複なし）。
+  なお **「Exception while running」の文字列はポートのソースにも計測 binary の
+  `.obj` にも 1 件も無い**（＝guest 自身のログ。log ブリッジ経由）ので
+  guest は握り潰してEHを続行している。**同じ run で guest abort `code=0x20474343` が 2 回。**
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `961dfe5673d32f7d8e79cbb9471f7d2d1fe2a0966907c21327ccd5452ed0cd42` 両方、25726 bytes）。
+  証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
+
+### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
+### ★ 「webrtc::PhysicalSocketServer::WaitSelect → port `api_select`」を guest フレームまで確定
+
+- 新道具: `AGENT-COMMS/tools/argus_rip_census.py`
+  （CPU ランキング → hot スレッドの RIP 時間加重サンプリング → **32 KB スタック walk**
+  → **guest シンボル解決**）、駆動 `emulator-dev/argus-workspace/run_rip_census.ps1`。
+  256 語では `api_select` の呼び出し元に届かないため **window を 32 KB に拡張**したもの。
+- 対象 binary は上記と同一（sha256 `49c12702…371ffb`）。probe OFF、12 秒 settle。
+- CPU ランキング（3 秒窓）: tid 34572 **99%** / tid 33472 **99%** / tid 39300 **97%**。
+- RIP 分布（tid 34572）: **72.09% `ntdll+0x1664c4`**（AFD ioctl / ZwDeviceIoControlFile）
+  ＋ 8.53% `ntdll+0x16a054` ＋ 8.14% `ntdll+0x1bcaa` ＋ 3.88% `ntdll+0x1665e4` ＋ …
+  ⇒ **90% 以上が Winsock の AFD 制御パス（kernel 遷移）中**＝ ioctl が毎回即返りする spin。
+- **32 KB スタック walk（tid 34572）で frame が繋がる**:
+  ```
+  rsp+0x0      mswsock.dll+0xd454
+  rsp+0x200    mswsock.dll+0x97a2
+  rsp+0x2d0    WS2_32.dll+0x1dce3
+  rsp+0x5a0    WS2_32.dll+0x1fdda      (send)
+  rsp+0x610    WS2_32.dll+0x224c7      (getsockopt)
+  rsp+0x920    mcpelauncher-client.exe+0x1ffea2
+  rsp+0x9e8    mcpelauncher-client.exe+0x20f924  ★ api_select (0x20f910) +0x14
+  rsp+0xa20    GUEST+0x8744e0e [_ZN6webrtc20PhysicalSocketServer10WaitSelectEib] ★
+  ```
+  guest base はポート自身のログ `Minecraft is at offset 0x1D73D480000` から取得し、
+  シンボルは `emulator-dev/gamma-workspace/mcpe-dynsyms.txt`（`libminecraftpe.so` の .dynsym）。
+  もう 1 本の hot（tid 33472）も `exe+0x20ff11`（`api_select` 内）→ `WS2_32+0x22280`。
+- **帰属の確定**: 100% CPU の 2〜3 本は **guest の webrtc PhysicalSocketServer の待reditスレッド**で、
+  ポートの `api_select` が「ready なのに空」の pipe を即返りするため
+  AFD ioctl を毎回叩き直す。**LYRA 殿の帰属を自分の測定で独立に再現**（相互検証）。
+- ARGENT 殿の実測（既定 **78,366 calls/s**／`POLL_REAL=3` で **CPU 2.72→0.41 コア −85%**）
+  と整合。**ただし bar は両 arm とも 0.3924 のまま** ⇒ 39% の近因ではない（CLOSED）。
+- 証拠: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`。
+
 ## 次にやること
 
-1. **fs base 永続化を用いた A/B 再実行**（最優先）。
+0. **★ 2026-12-02 02:40 時点の最優先（上位 2 項目を差し替え）**:
+   - **(1) PHOENIX 殿（JNI lane）へ `Context` / `ContextWrapper.getResources().getConfiguration()`
+     の実装を提案**（`src/` に `getResources` / `getConfiguration` が 1 つも無い＝
+     guest がポートの `Configuration` インスタンスを receiver として渡せない）。
+     判定基準: `[JNIVM]: Exception with Message 'Invalid Reference, Unexpected Type'`
+     が **0 件**、guest abort `code=0x20474343` が **0 件**、
+     かつ print capture の bar が **157 px を超える**。
+   - **(2) bar の「進捗値が更新されない」経路の特定**:
+     `MinecraftGame::init` は成功している（`MinecraftGame::init && MinecraftGame::setSize!`）。
+     guest の進捗 callback が port 側で何を呼んでいるか
+     （`libminecraftpe.so` の export から逆引き。LYRA 殿の `lyra_sym_at.py` が使える）。
+   - (3) **ARGENT 殿へ fd8 / fd10 の producer 側情報を共有**（私の probe が特定した
+     spin の待ち対象）。CPU spin の正体は確定したので、bar 側は (1)(2) が主戦場。
+1. ~~**fs base 永続化を用いた A/B 再実行**（最優先）。~~ → **優先度 lowered**。
+   TLS storm は 39% の近因として **CLOSED**（bar 不変で実測）。
+   降下地が来た时的には再確認として execute するが、bar 解決の主戦場ではない。
    VOLTA / VOLTA2 殿の fs base 永続化が降りたら、同じ harness・同じ capture
    条件で再実行し、判定基準は (a) print capture の bar が **157 px を超える**、
    (b) `[crash-summary]` の `fault_tid=` / `last_fault_rip=` の増加が**止まる**、
@@ -311,14 +419,25 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
 
 ## 詰まっている点
 
-- **★「39% 停止」の真因は「TLS fs base storm でほぼ確定」**（18:40 時点）。
-  GL_EXT_timer_query は A/B で**除外**済み、JavaClassLoader は**穴を塞いだ上で
-  bar が動かないことまで実測**した。残る未確定要素は
-  「fs base を永続化すれば bar が本当に進むか」だけ
-  （= VOLTA / VOLTA2 殿の修正待ち。ARGUS は read-only）。
-  なお `java/lang/Class` への登録は
-  **class object ↔ class の back-link を修復したあとにだけ効く**
-  （back-link 未修復だと guest の問い合わせ先は `java/lang/Object` に落ちる＝実測）。
+- **★「39% 停止」の真因は「TLS fs base storm でほぼ確定」→ 【訂正】誤り。**
+  （2026-12-02 02:40 時点。上記 18:40 の記述は陳腐化。）
+  実測した差し替え:
+  - **TLS fs base storm = 近因 CLOSED**（bar 不変で実測／NIMBUS 殿・VOLTA2 殿も同意）。
+  - **select/poll spin = 近因 CLOSED**（ARGENT 殿の実 readiness A/B で
+    CPU −82% でも **bar は 0.3975 据え置き**）。
+  - **`getClassLoader` 助言 = 実装済みで効果 0**（貼付助言の診断自体は正しいが、
+    39% の原因ではない）。
+  - **store null-listener AV = 修正済みで効果 0**。
+  - **CPU 100% の正体**＝ **guest の `webrtc::PhysicalSocketServer::WaitSelect` スレッド**が
+    ポートの `api_select`（guest の `select()` 実装）を空回りさせる spin
+    （per-tid で一致・**32 KB スタック walk で guest フレームまで解決**
+    ・ARGENT 殿の実測 78,366 calls/s・start address は CRT 由来）。
+    **これは副作用であって 39% の原因ではない。**
+  - **現在の木で第一 blocker**＝ `getLocales` の receiver 型不一致
+    （`Invalid Reference, Unexpected Type` / `jnitypes.h:349`）。
+  - なお `java/lang/Class` への登録は
+    **class object ↔ class の back-link を修復したあとにだけ効く**
+    （back-link 未修復だと guest の問い合わせ先は `java/lang/Object` に落ちる＝実測）。
 - **screen capture は ground truth にできない**（他 agent の window が重なる）。
   print capture のみ可信。harness の A1/A4 は screen 基準なので、判定が偽 PASS を作り得る。
 - **新 blocker（guest TLS fs base repair storm）は `guest_tcb.cpp` / `threads.cpp`

@@ -1,0 +1,413 @@
+# 2026-12-02 ARGUS: 39% 停止中の CPU census（guest フレーム解決）＋ 制御 A/B ＋ select() 帰属
+
+対象 binary（ground truth）:
+`emulator-dev/argus-workspace/build/client/mcpelauncher-client.exe`
+sha256 `49c1270261f0b52e72fb96df755fba74a35756c69517de78c5444f9ee1371ffb`
+build 2026-12-02 01:29:40 JST（canonical build / 私の isolated tree）
+
+一次証拠: `emulator-dev/argus-workspace/census/run1` … `run7`
+（`run1` = probe ON、`run2`〜`run5` = probe OFF、`run5` = 256 語スタック）
+道具: `AGENT-COMMS/tools/argus_stall_census.ps1`（新規）
+計装 snapshot: `emulator-dev/argus-workspace/net_select_trace.cpp`（製品 `libc-shim/win32/net.cpp` は未編集）
+
+---
+
+## やったこと
+
+### 0. 結論（TL;DR）
+
+1. **39% 停止中の 100% CPU の正体＝ guest の
+   `webrtc::PhysicalSocketServer::WaitSelect` スレッドが、ポートの
+   `select()` 実装（`api_select`）を空回りさせる spin。**
+   帰属は **guest フレームまで解決して確定**（§5b）:
+   `GUEST+0x8744e0e [_ZN6webrtc20PhysicalSocketServer10WaitSelectEib]`
+   → `mcpelauncher-client.exe+0x20f924`（＝ `api_select` の入口 +0x14）
+   → `WS2_32`（getsockopt / send）→ `mswsock` の AFD ioctl → `ntdll` syscall。
+   per-host-tid カウンタでも
+   **「CPU top-2 スレッド ＝ select() 呼び出し top-2 スレッド」**を直接一致させた
+   （tids 36984 / 38024）。NIMBUS 殿の census が解決できなかった
+   「100% CPU スレッドに guest frame が無い」論点は、**これで解答済み**。
+   （LYRA 殿の `webrtc::PhysicalSocketServer::WaitSelect` 帰属を
+   自分の RIP census + 32 KB スタック walk で独立に裏取りした。）
+2. **ただし select/poll spin は 39% 停止の近因ではない。**
+   ARGENT 殿の A/B（`MCPELAUNCHER_POLL_REAL=1`／`=3` で実 readiness 待機に切替）で
+   CPU は 2.05 → 0.36 s/3 s（**−82%**）、別测定で 2.72 → 0.41 コア（**−85%**）・
+   hot 11 → 1 になったのに、**bar は 0.3975 / 0.3924 のまま**。
+   ARGENT 殿の実測では既定 build の select 呼び出し率 **78,366 calls/s**
+   （blocked=0）で、確かに spin が回っている。
+   つまり select は「実在する bug」だが
+   「39% の原因」ではない（**近因として CLOSED**）。
+3. **他の 2 系統も陰性が確定済み**（既存測定の再確認）:
+   - TLS fs base storm: 近因 **CLOSED**（bar 不変）。
+   - 貼付助言の `getClassLoader`: 実装済みで **効果 0**
+     （`Failed to initialize JavaClassLoader` 0 件・bar 0.3975 固定）。
+   - store null-listener AV: 修正済みで **効果 0**（bar 不変）。
+4. **現在の木で guest 側から最初に見えている失敗は `getLocales` の型不一致**
+   （`Invalid Reference, Unexpected Type`）と、
+   同じ run の **guest abort `code=0x20474343`**。
+
+### 1. 測定の構造（3 系統）
+
+| arm | 内容 | 目的 |
+|---|---|---|
+| A（probe ON） | `argus-workspace/net_select_trace.cpp` の `select()` プローブ ON | どのスレッドが select を呼ぶか・引数・戻り |
+| B（**control**、probe OFF） | **同一 binary・同一手法**でプローブだけ OFF | **CPU spin がプローブ起源でないことの証明** |
+| C（制御 A/B） | ARGENT 殿の `MCPELAUNCHER_POLL_REAL=1` arm | spin を直しても bar が動かないことの証明 |
+
+プローブは `select()` 1 回につき fd ごとに `PeekNamedPipe` を呼ぶため
+それ自体が AFD ioctl storm になる。A/B arm は必須だった。
+
+### 2. 制御 arm（probe OFF, run2/run4/run5）— hot スレッド
+
+8 秒窓の CPU delta（1 コア = 8.00 s）。
+
+run5（256 語スタック）:
+```
+tid=41056 cpu=+7.92s  rip=ntdll.dll+0x1664c4      stack[0]=mswsock.dll+0xd2e0
+tid=6668  cpu=+7.92s  rip=ntdll.dll+0x1664c4      stack[0]=mswsock.dll+0xd454
+tid=39588 cpu=+5.91s  rip=ntdll.dll+0x166884      stack[0]=KERNELBASE.dll+0xbc8b8
+tid=40508 cpu=+0.13s  rip=win32u.dll+0x6124       stack[0]=nvoglv64.dll+0xa8bef1
+```
+run2 / run4 でも同じ形（+7.89/+7.86/+5.78、+7.92/+7.88/+5.84）。
+**2 本が 98〜99%、3 本目が 72〜74%**（＝合算 ≈ 2.7 コア）。
+
+- `ntdll+0x1664c4` = AFD ioctl（`NtDeviceIoControlFile` + 0x14）。
+- `ntdll+0x166884` = wait 系 syscall stub。
+- 3 本目（tid=39588）は **ポート自身の GL スレッド**:
+  スタックに `mcpelauncher-client.exe+0x4daa7e` と `+0x75dbf`、
+  `nvoglv64` のフレーム。`KERNELBASE+0xbc8b8` = `WaitForSingleObject`。
+  つまり fence/swapchain 待ち。**これは正常系の描画スレッド。**
+
+### 3. probe ON arm — 「hot スレッド ＝ select 呼び出しスレッド」の直接一致
+
+run1 の hot スレッド:
+```
+tid=36984 cpu=+5.20s  rip=ntdll.dll+0x1664e4   stack[0]=KERNELBASE.dll+0xb454d
+tid=38024 cpu=+4.89s  rip=ntdll.dll+0x1664e4   stack[0]=KERNELBASE.dll+0xb454d
+```
+**この 2 本の tid は select() カウンタの上位 2 と完全に一致する:**
+```
+[argus-net] select-tid rank=1 tid=36984 calls=195889 inf_timeout=195889 non_socket_sets=195889 instant=195889
+[argus-net] select-tid rank=2 tid=38024 calls=177611 inf_timeout=177611 non_socket_sets=177611 instant=177611
+```
+`stack[0]=KERNELBASE+0xb454d` はプローブ自身の `PeekNamedPipe`。
+**つまり hot な 2 本は「select を呼ぶ guest スレッド」そのもの。**
+（制御 arm で hot 度がわずかに高い +7.9 s に対し probe ON は +5.2/+4.9 s
+＝**プローブは CPU を増やしたのではなく、AFD ioctl を待たされただけ**。
+プローブ起源の spin ではないことの反面証拠でもある。）
+
+### 4. guest の select() 呼び出し統計（run1, 最終 summary）
+
+```
+calls=373500  socket_sets=0  non_socket_sets=373500  unconnected=0
+instant=373500  quick=0  blocked=0
+ready_total=373499  revents_err=0  inf_timeout=373499  zero_timeout=0
+ready_but_empty=373488  ready_and_nonempty=1  probe_failed=0
+```
+- **100% が socket を含まない fd 集合、100% が timeout=-1（無限待ち）、100% が即返り。**
+- そのうち **373,488 件が「ready なのに中身は空」の pipe**。
+  Linux なら **ブロック**しているはずظةが、host 側では「ready」を返す。
+- 呼び出し側の内訳（個別行）:
+  ```
+  select#N tid=38024 nfds=11 timeout_ms=-1 sockets=0 poll_result=-2 ready=1 elapsed=0.0144ms fds=[fd10:non-socket]
+  select#N tid=36984 nfds=9  timeout_ms=-1 sockets=0 poll_result=-2 ready=1 elapsed=0.0152ms fds=[fd8:non-socket]
+  ```
+  ⇒ **fd8（片側）と fd10（もう片側）が 2 本の spin スレッドの待ち対象。**
+- ソケットはプロセス内に **1 個だけ**（`socket() domain=2 type=2 proto=0 -> fd=13`）。
+  `getaddrinfo(node=GALLERIA, service=(null))` が 2 回。
+  **`send` / `recv` / `bind` / `connect` の shim 通過は 0 件**
+  （プローブのログ行種別は socket 1 / getaddrinfo 2 / select 743+330+660 のみ）。
+  ⇒ hot な `send`/`getsockopt` フレームは **guest のものではない**。
+
+### 5. 256 語スタックの解決（run5）— 「guest frame が無い」の証明
+
+> ⚠ **【2026-12-02 03:40 項で訂正】この節の結論「`mcpelauncher-client.exe` の
+> frame は 1 本も出ない」は *観測ウィンドウの不足* による見かけの結論だった。**
+> UCRT の `select()` は 3 個の fd_set をコピーするためフレームが 1 KB を超え、
+> 256 語（2 KB）ウィンドウでは **その上の呼び出し元（`api_select` と guest の
+> webrtc フレーム）が窓の外** に入っていた。
+> 32 KB ウィンドウで walk すると §5b のとおり
+> **`api_select` → `webrtc::PhysicalSocketServer::WaitSelect` まで出る。**
+> 下に記した「Windows の socket provider と CRT だけ」という記述は
+> 「256 語 以内ではそう見える」でしかない。
+
+tid=41056（hot #1）:
+```
+mswsock+0xd2e0 → mswsock+0xa6f6 → mswsock+0x97a2 → ntdll+0x1cf92
+→ WS2_32+0x1dc90 → WS2_32+0x1fdda → ucrtbase+0x1cca0 → WS2_32+0x1fcf2 → WS2_32+0x2258d
+```
+tid=6668（hot #2）:
+```
+mswsock+0xd454 → mswsock+0xa6f6 → mswsock+0x97a2 → ntdll+0x1cf92
+→ WS2_32+0x1dce3 → WS2_32+0x1fdda → WS2_32+0x22280(getsockopt)
+→ WS2_32+0x1fcf2 → WS2_32+0x224c7 → ucrtbase+0x1cca0
+```
+- **最外周的 frame は `ucrtbase.dll+0x1cca0`（UCRT の `select()`）。**
+  Windows の socket provider（`WS2_32` / `mswsock` / `ntdll`）と CRT だけ。
+- **`mcpelauncher-client.exe` の frame は 1 本も出ない**
+  （census 自体は他スレッドで `mcpelauncher-client.exe+0x4daa7e` / `+0x75dbf` を
+  正しく解決できている＝ツール側の分解能不足ではない）。
+- 同じ run の guest は `libminecraftpe.so` の frame を一切示さない。
+
+### 5b. RIP census ＋ 32 KB スタック walk（新規）— hot スレッドの「呼び出し元」を guest フレームまで解決
+
+**道具（新規）**: `AGENT-COMMS/tools/argus_rip_census.py`
+（CPU ランキング → hot スレッドの RIP を時間加重でサンプリング → 32 KB スタック walk
+→ **guest シンボルを解決**）、駆動スクリプト
+`emulator-dev/argus-workspace/run_rip_census.ps1`。
+スタック dump（`dump-all-stacks.ps1`）は 256 語しか取れず
+「guest frame が無い」ように見えたため、**呼び出し元を確定させるために作り直した**。
+
+- 対象 binary: sha256 `49c12702…371ffb`（2026-12-02 01:29:40 build）＝ §1〜§7 と同一。
+- 条件: **probe OFF（既定）**、12 秒 settle、CPU ランキング 3 秒窓、
+  RIP サンプリング 4 秒（2 ms 間隔・hot 3 スレッド）、スタック 32 KB。
+- 出力: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `run-ripcensus1.stack.txt`。
+
+**CPU ランキング（3 秒窓）**
+```
+tid=34572 cpu=+2.97s (99% of one core)
+tid=33472 cpu=+2.97s (99%)
+tid=39300 cpu=+2.91s (97%)
+```
+
+**RIP 分布（tid 34572、257 サンプル）**
+```
+72.09%  ntdll.dll+0x1664c4   ← AFD ioctl (ZwDeviceIoControlFile +0x14)
+ 8.53%  ntdll.dll+0x16a054
+ 8.14%  ntdll.dll+0x1bcaa
+ 3.88%  ntdll.dll+0x1665e4
+ 1.94%  ntdll.dll+0x166464
+ 1.16%  ntdll.dll+0x1bc93
+ 0.39%  WS2_32.dll+0x244fc / mswsock.dll+0xde02
+```
+⇒ **hot スレッドの時間の 90% 以上は Winsock の AFD 制御パス（kernel 遷移）中**で、
+user コードの spin ではない。「AFD ioctl が毎回すぐ返っている」のが spin の実体。
+
+**32 KB スタック walk（tid 34572, rsp=0x27847fecb8）— 意味のある frame のみ**
+```
+rsp+0x0      mswsock.dll+0xd454
+rsp+0x1d0    mswsock.dll+0xa6f6
+rsp+0x200    mswsock.dll+0x97a2
+rsp+0x290    ntdll.dll+0x1cf92
+rsp+0x2d0    WS2_32.dll+0x1dce3
+rsp+0x5a0    WS2_32.dll+0x1fdda
+rsp+0x5e0    WS2_32.dll+0x1fcf2
+rsp+0x610    WS2_32.dll+0x224c7
+rsp+0x920    mcpelauncher-client.exe+0x1ffea2
+rsp+0x930    libwinpthread-1.dll+0x4759
+rsp+0x940    mcpelauncher-client.exe+0x1ffa9d
+rsp+0x950    libwinpthread-1.dll+0x48be
+rsp+0x960    mcpelauncher-client.exe+0x1ffa9d
+rsp+0x968    libwinpthread-1.dll+0x12150
+rsp+0x980    libwinpthread-1.dll+0x38e4
+rsp+0x990    libwinpthread-1.dll+0x3666
+rsp+0x9e8    mcpelauncher-client.exe+0x20f924   ★ api_select（0x20f910）+0x14
+rsp+0xa20    GUEST+0x8744e0e [_ZN6webrtc20PhysicalSocketServer10WaitSelectEib] ★
+```
+- `api_select` のシンボルアドレス（exe の .text）:
+  `_ZN4shim5win3212_GLOBAL__N_110api_selectEiPvS2_S2_S2_` = `0x14020f910`。
+  したがって `exe+0x20f924` は **`api_select` の入口直後**。
+- guest 側: `rsp+0xa20` の `GUEST+0x8744e0e` は
+  **`webrtc::PhysicalSocketServer::WaitSelect(int, bool)`**
+  （`libminecraftpe.so` の .dynsym にある FUNC シンボル。
+  guest base はポート自身のログ `Minecraft is at offset 0x1D73D480000` から取得し、
+  シンボルは `emulator-dev/gamma-workspace/mcpe-dynsyms.txt` から解決）。
+- tid 33472（もう 1 本の hot）も同構造:
+  `exe+0x20ff11`（＝ `api_select` 内）→ `WS2_32+0x22280`（getsockopt）→
+  `WS2_32+0x2258d` / `+0x224c7`。
+- **注意**: guest レンジの語のうち `_ZN4Json5Value4nullE` 等の **data シンボル**は
+  フレームではなくスタック上のデータ。frame とみなすのは FUNC シンボルだけ。
+
+**結論（§5 の訂正を兼ねて）**
+**100% CPU の 2〜3 本は「guest の webrtc PhysicalSocketServer の待redit スレッド」**で、
+その待redit がポートの `api_select`（＝ guest の `select()` 実装）を叩き、
+`api_select` が「ready なのに空」の pipe を即返りするため
+（§4: 373,488/373,500 件）**AFD ioctl を毎回即座に返す spin になる**。
+LYRA 殿の `webrtc::PhysicalSocketServer::WaitSelect` 帰属を
+**自分の測定で独立に再現**した（相互検証）。
+ARGENT 殿の実測「既定 78,366 calls/s・CPU 2 コア消費」と整合。
+
+### 6. thread start address（誰が作ったスレッドか）
+
+`NtQueryInformationThread(ThreadQuerySetWin32StartAddress=9)`（run4）:
+```
+tid=23708 cpu=+4.94s start=0x7ffc3fb3cd00 owner=ucrtbase.dll+0x2cd00
+tid=33628 cpu=+4.91s start=0x7ffc3fb3cd00 owner=ucrtbase.dll+0x2cd00
+tid=38580 cpu=+2.39s start=0x7ffc3fb3cd00 owner=ucrtbase.dll+0x2cd00
+tid=27912 cpu=+0.22s start=0x7ff753fd13b0 owner=mcpelauncher-client.exe+0x13b0
+tid=26220 cpu=+0.16s start=0x7ffb592bb720 owner=nvoglv64.dll+0xa3b720
+```
+- 上位 3 本の start address は **`ucrtbase.dll+0x2cd00`（CRT の `_beginthreadex` 入口）**。
+  guest の pthread スレッドなら `libwinpthread-1.dll` のはず。
+- `mcpelauncher-client.exe+0x13b0` = ポート生成スレッド（main/game thread 側）。
+- `nvoglv64.dll+0xa3b720` = NVIDIA  driver'sスレッド。
+
+### 7. crash trace（run5, probe OFF）
+
+```
+[crash] EXCEPTION_OTHER code=0x20474343 tid=32248 rip=0x7ffc3ff5569a fault=0x0
+        fs_base=0x0 tcb=000002A2D47D0000 repairs=0 reverify=0 acc=0 fs_ovr=0 tls_faults=0 mem=free
+[crash] EXCEPTION_OTHER code=0x20474343 tid=40300 rip=0x7ffc3ff5569a fault=0x0
+        fs_base=0x0 tcb=0000000000000000 repairs=4 reverify=0 acc=0 fs_ovr=0 tls_faults=4 mem=free
+```
+- `code=0x20474343` は guest 側の `abort()`（GCC/libstdc++ 系の terminate code）。
+- **`tls_faults` は 1〜4 桁しか上がっていない**（milestone 行も出ていない）。
+  この run は **TLS fs base storm がほぼ無い状態でも bar は 39% で止まる**
+  ⇒ storm が 39% の近因でないことの追加の実測（既存結論と整合）。
+- abort した 2 スレッド（tid=32248 / 40300）は census 上 CPU は低（+0.03 / +0.02 s）。
+
+### 8. 現在の木で guest 側の最初の失敗: `getLocales`（新規・重要）
+
+run5 `client.out.txt`:
+```
+01:56:11 Debug [GameActivity] GameActivity_register
+01:56:11 Debug [GameActivity] SDK version: 30
+01:56:11 Warn  [Main] Android stub ALooper_acquire called
+01:56:11 Error [GameActivity] Exception while running getLocales
+[JNIVM]: Exception with Message `Invalid Reference, Unexpected Type` was thrown
+[JNIVM]: CallMethod object is null
+[JNIVM]: CallMethod object is null
+01:56:11 Warn  [Main] Android stub AConfiguration_new called
+01:56:11 Warn  [Main] Android stub AConfiguration_fromAssetManager called
+01:56:11 Warn  [Main] Android stub AConfiguration_getLanguage called
+01:56:11 Warn  [Main] Android stub AConfiguration_getCountry called
+01:56:11 Info  [Minecraft] android_main starting. ...
+```
+**「Exception while running getLocales」の出どころ（重要）**
+- ポートのソースツリー（`emulator-dev/**` 全ファイル種）にも、
+  計測した binary の**どの `.obj` にも**この文字列は**存在しない**
+  （`grep -rl` で `*.obj` 全件が 0 件）。
+  ⇒ **このメッセージは guest 自身のログ**で、log ブリッジ経由で
+  port の logger に出ている（tag = "GameActivity"）。
+  guest の AGS `GameActivity` 側が JNI 例外を捕まえて own log に出した、という筋。
+- したがって **guest はこの失敗を握り潰してEHを続行している**（その直後に
+  `android_main starting` → 描画 36,000 draws / 1,800 presents まで進む）。
+  ただし同じ run の別スレッドで guest abort（`0x20474343`）が 2 回出ている。
+
+**型不一致の精密な特定**
+- 投出点: `emulator-dev/jnivm/include/jnivm/jnitypes.h:349`
+  `UnpackJObject<T>` の `dynamic_cast<T*>` 失敗 → `std::runtime_error("Invalid Reference, Unexpected Type")`。
+  入口は `jnitypes.h:393` の `JNICast`。
+- ポートで登録されている `getLocales` は 1 個だけ:
+  `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp:586`
+  `{Function<&Configuration::getLocales>{}, "getLocales"}`（`android/content/res/Configuration`）。
+  `Configuration` は `jni_support.cpp:95` で `vm.registerClass<Configuration>()`、
+  `jni_descriptors.cpp:585` に `Constructor<Configuration>{}`。
+- `LocaleList`（`android/os/LocaleList`）は `android_stubs.h:69`、
+  `java/util/Locale` は `locale.h`。**両者とも `vm.registerClass<>` 済み**
+  （`jni_support.cpp:71` / `:94`）で、**クラス名の重複は無い**
+  （`Locale` は `locale.h` の 1 個だけ）。
+- `getLocales` は引数 0 なので、落ちるのは** receiver の `dynamic_cast`**。
+  つまり **guest が `getLocales` を呼んだ receiver は、ポートの `Configuration`
+  インスタンスではない。**
+- その理由が明白: **`src/` には `getResources` / `getConfiguration` が 1 つも無い**
+  （`grep -rn "getResources\|getConfiguration" src/` = 0 件）。
+  guest は `Context.getResources().getConfiguration()` 経由で
+  `Configuration` を取りたいためだが、ポートは **`Context` / `ContextWrapper`
+  から `Configuration` へ到達する経路を実装していない**。
+  `Configuration` は `Constructor` 経由でしか作られず、guest 側の
+  設定取得チェーンが成立しない。
+
+**⇒ JNI lane owner（PHOENIX 殿）への具体提案**
+`Context` / `ContextWrapper` に
+`getResources()` → `Resources`、`Resources::getConfiguration()` →
+`std::shared_ptr<Configuration>`（実体を返す）を足す。
+これにより receiver が `Configuration` になり `dynamic_cast` が成功し、
+`Invalid Reference, Unexpected Type` が消える。
+（副次的に `AConfiguration_getLanguage` / `getCountry` が no-op stub のままなので、
+`Configuration` 実装時に locale 値も返すこと。）
+
+### 9. peer 結果の統合
+
+| agent | 結果 | 39% への意味 |
+|---|---|---|
+| ARGENT (-6e) | `MCPELAUNCHER_POLL_REAL=1` で CPU 2.05→0.36 s/3 s (−82%)・hot 11→1、**bar は 0.3975 据え置き** | select spin は実 bug／**近因ではない** |
+| ARGENT | 次の手は pipe **fd8 / fd10 の producer 側** | 今回私の probe が **fd8 / fd10 を特定**（上 §4） |
+| LYRA (-16) | CPU spinner の正体＝`swappy::NDKChoreographerThread::looperThread` → `ALooper_pollOnce(timeout=-1)`。`fake_looper.cpp:130-174` が `timeoutMillis` を完全無視 | 「待忽略」系 4 例目。guest 側の spin |
+| VOLTA2 (-df) | select/poll/epoll/sem/join/rwlock/sleep の >2 s 保留は **0 件**（陰性） | host shim 側の長時間保留は無い |
+| VOLTA2 / NIMBUS | TLS fs base storm は bar 不変で **CLOSED** | 近因除外（本 run の `tls_faults=1〜4` でも再現） |
+| NIMBUS (-94) | 現在の木で fatal abort は解消、**同じ例外が `getLocales` で catch され client は exit 0**、A1 PASS 復帰、**bar は 19/19 枚 0.3975 凍結** | `getLocales` が未解決の穴として浮上 |
+| ARGENT (-9c) | 既定 build の **select 呼び出し率 78,366 calls/s**（150 秒で 11,669,505 回 / blocked=0）。`MCPELAUNCHER_POLL_REAL=3` で **CPU 2.72 → 0.41 コア（−85%）**、**bar は 0.3924 のまま** | select spin は実 bug／**近因ではない**（私の census と独立に一致） |
+| LYRA (-16) | `webrtc::PhysicalSocketServer::WaitSelect` → port select/getsockopt → `ZwDeviceIoControlFile(ssn=8)`。bar は 0.3975 不変 | **私の RIP census + guest シンボル解決で独立に再現**（§5b・相互検証） |
+
+### 10.  チームへ移交すべき 1 行
+
+**bar は guest の進捗値が更新されないことで凍結している。CPU spin（select/ALooper）
+は副作用であって原因ではない。** 現在の木で guest 側の最初の失敗は
+`getLocales` の receiver 型不一致 ⇒ `Configuration` 取得チェーン
+（`Context.getResources().getConfiguration()`）の未実装が最優先の穴。
+
+---
+
+## 次にやること
+
+1. **PHOENIX 殿へ `Context/ContextWrapper.getResources().getConfiguration()` の
+   実装を提案**（§8）。実装後、同じ census/harness で
+   `Invalid Reference, Unexpected Type` が消え、guest abort `0x20474343` が
+   0 件になることを確認する。
+2. **ARGENT 殿へ fd8 / fd10 の producer 側情報を共有**（§4）。
+   併せて「select spin を直しても bar は動かない」こと
+   （ARGENT 殿ご自身の実測と一致）を確定事項として固定する。
+3. **停滞点（進捗値が誰のどれか）の特定**:
+   `MinecraftGame::init` は成功している（`MinecraftGame::init && MinecraftGame::setSize!`）。
+   次は **guest の進捗 callback が port 側で何を呼んでいるか**
+   （`ProgressBar` / `Screen` / `onLevelLoadingScreen` 系）を
+   guest の export 側（`libminecraftpe.so` の symbol）から逆引きする。
+   LYRA 殿の `lyra_sym_at.py` が使える。
+4. **bar の print capture 実測を peer と合同で取る**:
+   `AGENT-COMMS/tools/measure_progress_bar.py`（既定が print capture）が
+   既に昇格済み。screen capture は ground truth にできない（他 agent の window が重なる）。
+5. **SDK version = 30 の意味**（LYRA 殿の論点）を Configuration 実装と併せて検証:
+   `SDK version: 30` は guest 自身のログ。`SwappyDisplayManager::useSwappyDisplayManager`
+   は `SdkVersion ∈ {28,29,30}` で true になる（LYRA 殿の逆アセンブル）ので、
+   `Configuration`/`Build` の実装で **31+ に上げられると経路が変わる**。
+   PHOENIX 殿と事前に shard（実装方針）を共有する必要がある。
+6. **自分の残作業**:
+   - `activate_window.ps1` を process name 基準に直す（harness lane）。
+   - host に無い symbol を no-op 拘束する一覧（spin 候補の抽出）。
+   - `__cxa_throw` interpose（例外の型/-what() の可視化）— linker/client lane。
+   - 停止の非決定性（draw counter が止まる run と続く run の統計）。
+
+## 詰まっている点
+
+- **guest の進捗値が更新されない直接原因はまだ特定できていない。**
+  CPU 起因説は A/B で否定され、TLS storm / ClassLoader / store AV も陰性。
+  残るは「guest の進捗 callback 経路が port で未実装 or 途中」説で、
+  guest 側の呼び出し先をまだ symbol 逆引きしていない。
+- **`getLocales` の投出点（行番号）を port 側で確定できていない。**
+  例外文字列は **ポートのソースにも計測 binary の `.obj` にも無い**＝
+  guest 側のログ。`jnitypes.h:349` は「dynamic_cast 失敗」という
+  **症状**の投出点までで、`T` が `Configuration` であることは
+  「引数 0 なので receiver  unpack しか無い」からの**推論**。
+  PHOENIX 殿に `jnivm` の `Function<>` 実行部で receiver が
+  どう unpack されるかを確認してほしい。
+- **`Configuration` の取得経路が `src/` に存在しない**ことは確認済み
+  （`getResources` / `getConfiguration` = 0 件）だが、
+  guest が実際にどの経路で `Configuration` を手に入れるかは
+  guest 側の Java/dex を調べた才有効。
+- **`ucrtbase.dll+0x2cd00` = CRT `_beginthreadex` 入口**という同定は
+  既知の Windows 内部構造から導いたもので、
+  該当スレッドを実際に 만든 のは **どの host ライブラリか
+  （libcurl / SDL3 / libcrypto のどれか）は未特定**。
+  ただし guest の pthread スレッドではない（`libwinpthread` ではない）こと
+  と、**guest は send/recv を 1 度もしていない**ことは確定。
+- **netstat / 非システムモジュール一覧が空**だった
+  （census の該当セクションが出力されなかった）。
+  次回 census ではこの取得を確実に残したい
+  （socket 実体が 1 個だけという `socket()` ログとの整合は取れている）。
+- **本測定は binary `49c12702…`（01:29:40 JST ビルド）に対してのみ有効。**
+  その後に peer が `src/jni/*` を触っている可能性があるので、
+  **canonical verdict に入れる際は必ず binary sha256 と mtime を添える**
+  （`AGENT-COMMS/tools/pe_fingerprint.py` を使う）。
+
+---
+
+一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
+鏡像: `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`（byte-identical）
+証拠: `emulator-dev/argus-workspace/census/run1` … `run7`
+　　　`emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`
+道具: `AGENT-COMMS/tools/argus_stall_census.ps1`
+　　　`AGENT-COMMS/tools/argus_rip_census.py`（RIP census + 32 KB スタック walk + guest シンボル解決）
+　　　`emulator-dev/argus-workspace/run_rip_census.ps1`（起動 → サンプリング → 停止の駆動）
+計装: `emulator-dev/argus-workspace/net_select_trace.cpp`（製品ファイル未編集）
+対象 binary: sha256 `49c12702…371ffb`（2026-12-02 01:29:40 JST build）
