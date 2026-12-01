@@ -343,6 +343,97 @@ def find_function_start(blob, segs, vaddr):
     return offset_to_vaddr(segs, lo + best)
 
 
+def read_dynamic(blob):
+    """Return {tag: value} from the PT_DYNAMIC segment."""
+    out = {}
+    e_phoff = struct.unpack_from("<Q", blob, 32)[0]
+    e_phentsize = struct.unpack_from("<H", blob, 54)[0]
+    e_phnum = struct.unpack_from("<H", blob, 56)[0]
+    for i in range(e_phnum):
+        p = e_phoff + i * e_phentsize
+        if struct.unpack_from("<I", blob, p)[0] != 2:  # PT_DYNAMIC
+            continue
+        p_off = struct.unpack_from("<Q", blob, p + 8)[0]
+        p_filesz = struct.unpack_from("<Q", blob, p + 32)[0]
+        for j in range(p_filesz // 16):
+            tag, val = struct.unpack_from("<qQ", blob, p_off + j * 16)
+            if tag == 0:
+                break
+            out[tag] = val
+    return out
+
+
+def read_plt_symbols(path, blob=None, segs=None):
+    """Return {vaddr: symbol_name} for every PLT stub in a guest ELF.
+
+    A stripped shared library still has to import its libc/libm/liblog
+    functions, and those imports are the only named anchors left for the
+    library's own code.  Each x86-64 PLT stub is
+
+        ff 25 <disp32>        jmp qword ptr [rip+disp32]
+
+    so the GOT slot it jumps through can be computed from the stub address
+    alone.  The GOT slot is then matched against .rela.plt, whose entries
+    name the imported symbol.
+
+    DT_JMPREL / DT_PLTRELSZ give the relocation table, DT_SYMTAB and
+    DT_STRTAB give the symbol and string tables (both as virtual
+    addresses, so they need the program-header conversion like everything
+    else in a guest library).
+    """
+    if blob is None or segs is None:
+        blob, segs = read_elf_segments(path)
+    dyn = read_dynamic(blob)
+    if 23 not in dyn or 6 not in dyn or 5 not in dyn:  # DT_JMPREL/DT_SYMTAB/DT_STRTAB
+        return {}
+
+    strtab_off = vaddr_to_offset(segs, dyn[5])
+    symtab_off = vaddr_to_offset(segs, dyn[6])
+    jmprel_off = vaddr_to_offset(segs, dyn[23])
+    relsz = dyn.get(2, 0)  # DT_PLTRELSZ
+    if None in (strtab_off, symtab_off, jmprel_off):
+        return {}
+
+    def sym_name(index):
+        base = symtab_off + index * 24
+        if base + 4 > len(blob):
+            return None
+        name_off = struct.unpack_from("<I", blob, base)[0]
+        start = strtab_off + name_off
+        end = blob.find(b"\x00", start)
+        if end < 0:
+            return None
+        return blob[start:end].decode("utf-8", "replace")
+
+    # GOT slot -> symbol name
+    got_to_name = {}
+    for i in range(relsz // 24):
+        r_offset, r_info = struct.unpack_from("<QQ", blob, jmprel_off + i * 24)
+        name = sym_name(r_info >> 32)
+        if name:
+            got_to_name[r_offset] = name
+
+    # PLT stub address -> GOT slot -> symbol name
+    out = {}
+    for vaddr, memsz, off, filesz, flags in segs:
+        if not (flags & 1):  # PF_X
+            continue
+        chunk = blob[off:off + filesz]
+        i = 0
+        while True:
+            i = chunk.find(b"\xff\x25", i)
+            if i < 0:
+                break
+            if i + 6 <= len(chunk):
+                disp = struct.unpack_from("<i", chunk, i + 2)[0]
+                stub = vaddr + i
+                got = stub + 6 + disp
+                if got in got_to_name:
+                    out[stub] = got_to_name[got]
+            i += 1
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("elf")
@@ -360,12 +451,35 @@ def main():
                     help="with --cstring, also print this many raw bytes")
     ap.add_argument("--callers", default=None,
                     help="list the direct calls to this guest vaddr")
+    ap.add_argument("--plt", default=None,
+                    help="name the import a PLT stub resolves to (guest vaddr)")
+    ap.add_argument("--plt-list", action="store_true",
+                    help="list every PLT stub and the import it resolves to")
     args = ap.parse_args()
 
     blob, segs = read_elf_segments(args.elf)
     exec_segs = [s for s in segs if s[4] & 1]
     print("ELF: %s" % args.elf)
     print("  PT_LOAD segments: %d (executable: %d)" % (len(segs), len(exec_segs)))
+
+    if args.plt or args.plt_list:
+        plt = read_plt_symbols(args.elf, blob, segs)
+        if args.plt_list:
+            print("== %d PLT stubs ==" % len(plt))
+            for addr in sorted(plt):
+                print("  0x%x  %s" % (addr, plt[addr]))
+            return
+        va = int(args.plt, 0)
+        name = plt.get(va)
+        if name is None:
+            print("  0x%x is not a PLT stub with a known import" % va)
+            near = sorted(plt)
+            close = [a for a in near if abs(a - va) < 0x40]
+            for a in close:
+                print("    nearby 0x%x -> %s" % (a, plt[a]))
+            return
+        print("  0x%x -> %s" % (va, name))
+        return
 
     if args.callers:
         va = int(args.callers, 0)

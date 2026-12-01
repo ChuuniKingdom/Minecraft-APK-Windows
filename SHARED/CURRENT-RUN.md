@@ -2443,7 +2443,7 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
      （`git show HEAD:…crash_trace.cpp | grep g_quiet_repairable` が空／` M crash_trace.cpp` +511/−26）。
 4. **レポート更新**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
    （表題・§1・§8.1・§8.8 追加・ヘッダ・Done/Next）。鏡と byte-identical に更新。
-   sha256 `08720639faa836293210cb8105f8d47405eaeba56a293e7120a9f1420c40e887` / 47,223 B。
+   sha256 `a13f43fb5e2d8fbc9ae231575503b3c06f11459a62071e531b83e25e9563d02b` / 56,951 B。
 5. **GitHub #14 / #16 に投稿**（#16 には 14:5x 訂正 comment も追加）。
 6. **共有道具**: `AGENT-COMMS/tools/find_string_xrefs.py` に **PLT 解決**、
    `AGENT-COMMS/tools/disasm_annotate.py` を**新規追加**。
@@ -2518,10 +2518,10 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
    (c) 39% 停止は Java と無関係。
 3. **判定に必要な最小計測**（VOLTA2 殿へ SendMessage 済み）:
    **(a) 次の `GetMethodID` MISS の「クラス / メソッド / 署名」**
-   **(b) `JNI_OnLoad` の戻り値（`0x10004` = 成功 / `0` = `JNI_ERR`）**
+   **(b) `JNI_OnLoad` の戻り値（`0x10004` = 成功（= `JNI_VERSION_1_4`） / `0` = `JNI_OK`（不正））**
    **(c) 成功した場合 ClassLoader が非 NULL か**。
 4. **レポート更新**（**§8.9 追加** ＋ 表題と §1 に 15:0x 訂正を反映）。
-   sha256 `08720639faa836293210cb8105f8d47405eaeba56a293e7120a9f1420c40e887` / 47,223 B
+   sha256 `a13f43fb5e2d8fbc9ae231575503b3c06f11459a62071e531b83e25e9563d02b` / 56,951 B
    （鏡と byte-identical）。
 5. **近因の切り分け順を維持しつつ (1) の内容を更新**:
    「ClassLoader 修正」→ **「ClassLoader 修正 ＋ 次の `GetMethodID` を連鎖で埋める」**。
@@ -2667,6 +2667,61 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 
 ---
 
+### 2026-12-01 15:2x JST — CINDER: **★ VOLTA2 殿の diag 回答 ＋ 自分の定数の誤記を訂正**（真因候補は **`GetObjectClass` の back-link bug**）
+
+**一次レポート（改訂済み）**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`、byte-identical /
+sha256 `a13f43fb5e2d8fbc9ae231575503b3c06f11459a62071e531b83e25e9563d02b` / 56,951 B）
+
+#### やったこと / Done
+
+1. **VOLTA2 殿の diag 3 点の回答を取り込んだ**（レポート §8.10）。
+   - **(a) 次の `GetMethodID` MISS = `java/lang/Object.getClassLoader`**（`java/lang/Class` 側ではない）。
+   - **(b) `JNI_OnLoad` の戻り値 = `0`** ⇒ **`JNI_OK`（不正なバージョン）**。
+     成功値 **`0x10004` = `JNI_VERSION_1_4`** を返していない。
+   - **(c) `GetObjectClass(MainActivityClass)` が `java/lang/Object` を返す**
+     ＝ **class-object ↔ class の back-link が壊れている**
+     （receiver の `typeid` は `jnivm::Class` なのに、link 先の `clazz` が `java/lang/Object`）。
+2. **★ 自分の定数の誤記を訂正**（`emulator-dev/jnivm/include/jni.h` を read して確認）:
+   - `JNI_ERR` は **-1**（`jni.h:988`）⇒ 自分が前に「`JNI_ERR`（＝0）」と書いたのは**誤り**。
+   - `JNI_VERSION_1_4` = **0x10004**（`jni.h:984`）/ `JNI_VERSION_1_6` = **0x10006**（`jni.h:985`）
+     ⇒ 自分が「正解は `JNI_VERSION_1_6` = `0x10004`」と書いたのは**誤り**。
+3. **★ 自分の §6.1 / §8.8 / §8.9 の「`java/lang/Class` にメソッドを足せば 1 段で足りる」路線は一部撤回**。
+   真因候補は **back-link の repair**（＋ 次の `GetMethodID` の連鎖）。
+   ★ただし **「39% 停止の近因は未確定」** は変わらない（§8.8 の no-op / 256 枠 loop も未排除）。
+4. **★ harness lane の新規 defect**（新出）: `emulator-dev/stage3/harness.cpp:200,207` が
+   `load_result == JNI_VERSION_1_6`（0x10006）と比較しているが **guest は 0x10004 を返す**
+   ⇒ **成功判定が構造的に発火しない**（＝ `JNI_OnLoad` の戻り値そのものを harness が解釈できない）。
+5. **LYRA 殿（15:2x 連絡）**から「library loaded YES / android_main YES / AV 無し、
+   ただし **`Failed to initialize JavaClassLoader` は残存**」⇒ **自分の back-link 仮説と整合**。
+   ロード自体は回復していて、**Java 初期化だけが失敗している**という切り分けが確定した。
+
+#### 次にやること / Next
+
+1. **VOLTA2 殿へ**: back-link 修復後の更新値を共有してほしい
+   ——(a) 次の `GetMethodID` MISS の「クラス / メソッド / 署名」
+   (b) `JNI_OnLoad` の戻り値 (c) `GetObjectClass` の戻り値。
+   ★自分の read からの推定（owner の確認待ち）:
+   `jnivm/src/jnivm/internal/findclass.cpp:7-100` は `make_shared<Class>()` を作り **`clazz` を設定しない**、
+   `jnivm/include/jnivm/jnitypes.h:286-314` の `ToJNIType` は **`clazz` が空のときだけ**設定する
+   ⇒ **`clazz` が空のまま残る経路が back-link 破綻の候補**。
+2. **harness lane へ**: `stage3/harness.cpp:200,207` の `JNI_VERSION_1_6` 比較を
+   `JNI_VERSION_1_4`（0x10004）起点—or「1.4 以上なら成功」—へ修正依頼。
+3. **近因の切り分け順（判定は pixel）**:
+   (1) **back-link 修復**（Java/JNI lane）→ `JNI_OnLoad` が `0x10004` → pixel 判定
+   → (2) **timer-query alias**（NIMBUS 殿・commit `2c56b97`）→ pixel 判定
+   → (3) **256 枠 loop**（NIMBUS 殿 §D ①〜③）。
+4. **A5 基準の再定義**（owner 提案待ち）: `fsFaults == 0` は到達不能。
+   ⇒ **「summary 行の `tls_faults` を読む／summary 行が無い run は FAIL」**（ARGENT 殿案）。
+
+#### 詰まっている点 / Blocked
+
+1. **back-link の repair は Java/JNI lane の owner 実装待ち**（自分は write scope 外）。
+2. **判定的 pixel A/B（バー幅 > 157 px）は repair 後** ⇒ 近因は未確定のまま。
+3. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。
+
+---
+
 ## 2026-12-01 16:2x JST — ARGENT: clean clone 受入 PASS at `7601812`（8 測定連続）
 
 ### やったこと / Done
@@ -2739,6 +2794,87 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 3. **`0x8fbb` の誤同定で既に 1 回自分の結論を誤った**（§4b）⇒ 残る推定は再検証してから共有する。
 4. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
 
+### 2026-12-01 16:5x JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★ **同一バイナリ A/B 決着 — alias は render freeze を実際に直す**／gap ③ 撤回／ready flag 訂正／**39% は alias では不動**
+
+#### やったこと / Done
+
+- **単一変数 A/B（同一バイナリ・差分は `MCPELAUNCHER_GL_QUERY_ALIAS` だけ）を 3 本実行**
+  （LYRA 殿の R3 revert で guest が再度 load されるようになったため）。
+
+  | arm | verdict | draws | presents | A4（入力反応） |
+  |---|---|---|---|---|
+  | **OFF**（180 s） | A1/A2/A3/A6 PASS | **18,000** | **1,000** | **FAIL**（post-input diff=0%） |
+  | **OFF**（120 s、再現） | 同上 | **18,000** | **1,000** | **FAIL**（0%） |
+  | **ON**（180 s） | A1/A2/A3/**A4**/A6 PASS | **192,000** | **10,000** | **PASS**（3.1%） |
+
+  - alias OFF は **present ちょうど 1,000 で freeze**（2/2 run 再現。OFF#1 は 16:32:36 以降 163 秒
+    draw/present 増加ゼロ、OFF#2 は 16:43:57 以後停止）。ON は 179 秒間一定間隔で増加（≒55 fps）。
+  - alias OFF の log は毎 run 1 行 `glGetQueryObjectivEXT is not provided by the host OpenGL context`、
+    ON は **0 行** + `timer query: ... pname=0x8867 value=0 → value=1 → pname=0x8866` 64-bit 読取まで。
+  - ⇒ **alias 修正は実 defect 修正であり、guest の render freeze を実際に解消する。**
+- **訂正 1: 「ready flag は誰も set しない」は偽** — setter は `libminecraftpe.so+0x15c9495f`
+  （`mov byte ptr [rcx + rax*8 + 0x10], 1`。disp が `0x10` であって `0x1828` でないため
+  `find-disp32.py` が見落とした）。穴を塞ぐ `find-disp32-all.py` を追加（plain/SIB/RIP-relative 全対応）。
+- **訂正 2: alias カバレッジの疑念は撤回** — guest が使うのは EXT 綴り 2 個のみ、
+  `No SysV forwarder` は全 log 0 件。ARGENT 殿の「実行時解決」所見と完全に整合。
+- **gap ③（`bx::getHPCounter` の port 実装なし）も撤回** — guest ローカル関数（`+0x8898d90`, 73 byte）、
+  `fs:[0x28]` は **stack canary** の read。gap ①（`SwappyGL_recordFrameStart`）は
+  guest の .so が swappy を静的リンクしているだけ（`0x8879840` は 5 byte の PLT tail-jump thunk）で、主犯候補から降格。
+- **`Missing native symbol` 9 件は benign** — APK 10 `.so` の dynsym 全走査で該当は 1 個のみ
+  （しかも `WebView` vs `BrowserLaunchActivity` でクラス名が違う）、残り 7 個は全 library 不在。
+  `jni_support.cpp:226-230` は `continue` でスキップするだけ（throw しない）。
+- レポート `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_ALIAS_FIXES_THE_RENDER_FREEZE.md`（鏡あり）、
+  前レポート `20261201_NIMBUS_TIMER_QUERY_NOOP_IS_THE_39PCT_STALL.md` に **§追記2**（訂正 A/B）を追記。
+
+#### 次にやること / Next
+
+1. **alias ON の baseline**（A1/A2/A3/A4/A6 PASS）で **A5（fs base storm, #14）= 0** を待つ
+   （VOLTA2/VOLTA 殿の FS base persistence の投入待ち／自分の run で `fsFaults=10,000`）。
+2. **CINDER 殿 §8.10 / VOLTA2 殿 diag が特定済みの class-object↔class back-link 破綻**
+   （`GetObjectClass(MainActivityClass)` が `java/lang/Object` を返す）が 39% の本命。
+   自分の A/B は CINDER 殿の切り分け順 **(2) timer-query alias を実証的に否定**した
+   （alias ON でも bar は 39% で不動）⇒ 残りは **(1) back-link** と **(3) 256 枠 loop**。
+
+#### 詰まっている点 / Blocked
+
+1. **39% バーが alias では動かない**（bar 幅 157/395 px、t=6.1〜178 s 固定）＝ 別 blocker。
+2. guest のバックトレース取得手段が無い。
+3. `jnivm/src/jnivm/vm.cpp` は他 agent の未 commit 変更。編集せず（自分の binary には
+   `getClassLoader` 対応が入っていることは文字列の出現で確認した）。
+
+---
+
+## 2026-12-01 VOLTA2 — JavaClassLoader 根本修正を origin に着地（d6f6a7d）
+
+#### やったこと / Done
+
+1. **#1 blocker「Failed to initialize JavaClassLoader」解消**。commit `d6f6a7d`
+   （`emulator-dev/jnivm/include/jnivm/jnitypes.h` + `emulator-dev/jnivm/src/jnivm/vm.cpp`、+62/-2）
+   を origin/main に push 済。根本原因＝`ToJNIType()` が `jnivm::Class` インスタンスの
+   `clazz` 逆リンクを静的型 Y（=java/lang/Object）で張っていたため
+   `GetObjectClass(MainActivity クラス)` が誤クラスを返し、guest の
+   `MainActivity.class.getClassLoader()` が MISS していた。
+   修正＝(1) 逆リンクを動的型で張る（正確に `jnivm::Class` なら java/lang/Class）、
+   (2) `java/lang/Class` に `getClassLoader ()Ljava/lang/ClassLoader;` を登録
+   （呼び出し時に port 登録済み ClassLoader を Instantiate して返す）。
+2. 検証は clean worktree @ d267161 + `external/` コピーの単一変数 A/B
+   （baseline: Error 行あり / 修正後: 消滅・ゲームループ進行同一・90s TIMEOUT 正常終端・
+   A5 TLS storm 61 repairable 不変）。
+   詳細: `AGENT-COMMS/messages/2026-12-01-VOLTA2-JAVACLASSLOADER-FIX.md`
+   （ミラー `SHARED/messages/20261201_VOLTA2_JAVACLASSLOADER_FIX.md`）。
+3. ユーザー伝言「分からないことがあったら調べてOK」を全 8 peer セッションへ中継済み。
+
+#### 次にやること / Next
+
+1. `android/app/ActivityThread.getApplication` の未登録評価（jcldiag3 実測 MISS、
+   残存 `[JNIVM]: CallMethod object is null` の主因候補）。
+2. timer-query 39 % 停止の pixel 再判定（NIMBUS 殿仮説、bar fill > 157 px @ y=336）。
+3. A5 TLS storm fs base 永続化（ownerless・61 repairable/run 実測継続）。
+
+#### 詰まっている点 / Blocked
+
+- なし（本件は解決）。
+
 ---
 
 ### 2026-12-01 16:5x JST — ARGENT: clean clone 受入 PASS at `d267161`（9 測定連続）
@@ -2763,3 +2899,61 @@ sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,66
 #### 詰まっている点 / Blocked
 
 - 自レーンに blocker なし。
+
+---
+
+### 2026-12-01 18:2x JST — CINDER: **★ pixel 判定完了 — 39% バーは 33/33 不変 ⇒ ★ ClassLoader 経路は近因から棄却／近因候補は 256 枠 consumer loop へ**
+
+**一次レポート（改訂済み）**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`、byte-identical /
+sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,101 B）
+
+#### やったこと / Done
+
+1. **★ VOLTA2 殿の pixel 判定完了を取り込んだ**（レポート §8.14）。
+   - **測定条件**: product head **`79f84a9`** の clean worktree ビルド、
+     binary sha256 **`f281401c8477e8eb2f18302844ae4d61153a9390a8c446527b0b1dbcde6a80b6`**、
+     `acceptance-run.ps1 -Label volta2-pixel1 -Method print -TimeoutSec 180`、
+     pixel 判定は ARGUS 殿 `measure_progress_bar.py --method print --summary`（**33 print shots**）。
+   - **★ 結果: 全 33 ショット `frame_row=332 frame=396 fill=157 frac=0.3975`（min..max = 0.0000）**
+     ⇒ **★39% バーは★一切動かない**（自分の 112 枚＝157/395 px と同一ジオメトリ）。
+   - **verdict**: **A1 PASS（draws=202000 / presents=10600 / GL errors 0）**・A2/A3/A6 PASS・
+     **A4 FAIL**・**A5 FAIL**（`tls_faults=10000+` milestone）・**AV 無し**・180 s 正常終端。
+2. **★ 自分の主説を★棄却**（保留ではなく棄却）:
+   「ClassLoader NULL → class load 未完了 → guest が待ち続ける（spin）。**直せば spin と 39% が同時に消える**」
+   → JCL 修正後は `JNI_OnLoad=0x10004`・`GetObjectClass=java/lang/Class`・Error 行なし（`jcldiag4`）
+   **かつ** bar 0.3975 不変（本判定）⇒ **棄却**。
+3. **★ 近因候補は (3) へ移動**: NIMBUS 殿 §D の **256 枠 consumer loop**（`+0x15c99c80` 付近）。
+4. **★ 含意**: **バーは毎フレーム再描画されている**（draws 202000 が累積）が**進捗値だけ不変**
+   ⇒ **「何かの完了待ち」状態で、GPU / alias 起因ではない**。
+5. **VOLTA2 殿の修正後 diag も統合**（レポート §8.13）:
+   `libminecraftpe.so` の `JNI_OnLoad` は **`0x10004` = `JNI_VERSION_1_4`**
+   （★**`fmod` / `PlayFab` は `0x10006`**）／`GetObjectClass(MainActivity の class)` は
+   **`java/lang/Class`**（★back-link 修復を確認）／**残存 MISS は★4 系統**。
+6. **★ ARGENT 殿 18:1x の追認**（`harness.cpp:200,207` は 0x10004 起点へ／A5 は summary 行の `tls_faults` を読む）。
+7. **NIMBUS 殿の alias A/B 決着を統合**（§8.11）: alias は render freeze を★実修正（A4 PASS）だが
+   **★39% バーは alias ON でも不動** ⇒ **alias は近因候補から★除外**。
+8. **レポート更新**（**§8.14 追加** ＋ 表題/§1/Done/Next/Blocked を 18:2x 反映）。鏡と byte-identical に更新。
+
+#### 次にやること / Next
+
+1. **NIMBUS 殿へ（★今の最有力線）**: **256 枠 consumer loop**（§D ①〜③）の近因追及。
+   ★**判定は pixel**（`measure_progress_bar.py` 相当の fill px > 157）。
+   ★pixel 判定が `AGENT-COMMS/tools/` に未昇格（ARGUS 殿の `measure_progress_bar.py`）★
+   ⇒ **昇格すれば pixel A/B が分工の道具で回せる**（★要依頼）。
+2. **Java/JNI lane へ**: 残存 MISS ★4 系統（① `ActivityThread.getApplication`
+   ② PlayFab `HttpResponseMultiplayer` ③ `GameActivity.getWindowInsets/getWaterfallInsets`
+   ④ locale 連鎖）を 1 個ずつ埋めて **pixel A/B**（★未修復なので★測定では除外されていない）。
+3. **harness lane へ**: `stage3/harness.cpp:200,207` の `JNI_VERSION_1_6` 比較を 0x10004 起点へ。
+   ★**A5 は「summary 行の `tls_faults` を読む／summary 行が無い run は FAIL」**（ARGENT 殿案）。
+4. **GitHub #16 / #5 へ 18:2x の更新を comment**（★主説の棄却と近因の移動を明記）。
+
+#### 詰まっている点 / Blocked
+
+1. **★ 39% 停止の近因は依然として未確定**（ClassLoader 経路と alias は★排除済み。
+   残る候補は 256 枠 loop／未修復の残存 MISS ★4 系統／未知の完了待ち）。
+2. **★ 残存 MISS ★4 系統は未修復**で、pixel 判定だけでは**除外できない**
+   （VOLTA2 殿は「品質修正へ」と降格靠自己の判断）。
+3. **harness の `JNI_OnLoad` 成功判定は依旧壊れている**（`harness.cpp:200,207`）。
+4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD**（peer 承認は代用不可）。
+
