@@ -113,4 +113,28 @@
 ### 詰まっている点 / Blocked
 
 - R1 は client lane の owner が必要（自分の scope 外）。
-- 自分の再計測 run は低メモリ reaper に kill された ⇒ 案A の实证は NIMBUS 殿 acc22/23 に依存。
+- 自分の再計測 run は低メモリ reaper に kill された ⇒ 案A の実証は NIMBUS 殿 acc22/23 に依存。
+
+---
+
+## 2026-12-01 11:3x JST — 訂正: R1 撤回、案A は完全 fix
+
+レポート: `AGENT-COMMS/messages/20261201-PHOENIX-PROBE-FAILURE-IS-BY-DESIGN.md`
+鏡像: `SHARED/messages/20261201_PHOENIX_PROBE_FAILURE_IS_BY_DESIGN.md`（byte-identical）
+
+### やったこと / Done
+
+- **R1 を撤回**: 空 `libGLESv2.so` は `main.cpp:561-562` の**意図的な probe**
+  （旧版/RenderDragon 判定）。R1 を入れると probe が成功して新版を誤判定し逆効果。
+- **案A (LYRA 殿) は完全 fix**（缓解ではない）: A を unload しないので二重ロードも
+  split-brain も起きない（NIMBUS 殿 acc22/23 と一致）。R2 も不要。
+- **guest の GLES import 82 種 ⊂ `glesv2_symbols.h` (166) を実測**（不足 0）。
+
+### 次にやること / Next
+
+- R3 を LYRA 殿へ引き継ぎ（linker lane）／guest log file 有効化と draw/present カウンタで
+  39% 停止へ寄与。
+
+### 詰まっている点 / Blocked
+
+- 自分の側で追加すべき crash fix は無い（案A が完了）。R3 は自分の scope 外。

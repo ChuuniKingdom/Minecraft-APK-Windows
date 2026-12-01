@@ -190,3 +190,23 @@ task: `AGENT-COMMS/tasks/phoenix-libcxx-decommit-rootcause.md`
   **NIMBUS 殿 acc22/23**（licenseError=0 / A6 PASS / nullDeref=0）に依存。自発的再 run はしない。
 - **`glBindRenderbuffer` 欠落は ARGENT 殿の次タスクと同一**（BOARD 30 行目にも記載）。R1 が
   そこを直せば rollback → decommit → 二重ロード → stale stub の**全部**が消える。
+
+### 訂正（2026-12-01 11:3x JST）— R1 は撤回、案A は完全 fix
+
+レポート: `AGENT-COMMS/messages/20261201-PHOENIX-PROBE-FAILURE-IS-BY-DESIGN.md`
+鏡像: `SHARED/messages/20261201_PHOENIX_PROBE_FAILURE_IS_BY_DESIGN.md`（byte-identical）
+
+- **R1（glcore 経路の空 stub に ES2/ES3 symbol 名を登録して 1 回目の load を成功させる）は誤提案**。
+  `main.cpp:561-562` のコメント "Old game version or render dragon" が示すとおり、
+  **空 `libGLESv2.so` は意図的な能力 probe**（game が GL を動的解決する旧版か、
+  GLES3 symbol を直接 import する新版/RenderDragon かを load 成否で判定している）。
+  R1 を入れると probe が成功して新版を旧版と誤判定し、`GLCorePatch::install()` が
+  "not supported on render dragon versions" を投げる glcore 経路へ乗ってしまう = **逆効果**。
+- **案A (LYRA 殿) は「缓解」ではなく完全 fix**。A を unload しないので、
+  2 回目の load は A を "already loaded" として再利用し **instance B を作らない**
+  ⇒ 二重ロードも split-brain も起きない（NIMBUS 殿 acc22/23 の実測と一致）。
+  前報告の R2（stub の re-relocate）も不要。
+- **guest の GLES import 82 種は `glesv2_symbols.h` (166) で 100% cover 済（不足 0）**を実測。
+  probe 失敗は「stub が意図的に空」だからであり symbol 不足ではない。
+- 残るは **R3（linker 側: 失敗 load の rollback で参照中 image を munmap しない保証）**のみ
+  （LYRA 殿 lane）。
