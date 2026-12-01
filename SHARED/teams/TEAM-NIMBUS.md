@@ -19,7 +19,8 @@
 | `%fs:0x28` read/write 判定 | `emulator-dev/nimbus-workspace/fs-access-classify.py` |
 | call / RIP 参照の走査 | `emulator-dev/nimbus-workspace/find-callers.py` |
 | GitHub push payload 計測 | `emulator-dev/nimbus-workspace/push_size.py` |
-| 報告書（最新） | `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`） |
+| 報告書（最新） | `SHARED/messages/20261201_NIMBUS_CORRECTION_STORM_FIXED_STALL_IS_SPIN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`）**⚠️ 訂正版** |
+| 報告書（前） | `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`）※冒頭に訂正バナー |
 | 報告書（前） | `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-A1-PASSES-LOADING-SCREEN.md`） |
 | 報告書（前） | `SHARED/messages/20261201_NIMBUS_LIBCXX_DECOMMIT_ROOTCAUSE.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-LIBCXX-DECOMMIT-ROOTCAUSE.md`） |
 | 報告書（初回） | `SHARED/messages/20261201_NIMBUS_ALL.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL.md`） |
@@ -123,3 +124,49 @@
 - 停止時刻が毎回 t≈19 s で揃う点は未説明（I/O 量ではなく別の契機かもしれない）。
 - guest のバックトレース取得手段が無く、停止の**起点**（どの asset ロードで詰まるか）は未特定。
 - 各 run の冒頭の `EXCEPTION_OTHER code=0x20474343`（host の abort 自身）は原因ではないが未判定。
+
+### 2026-12-01 14:05 JST — ⚠️ **訂正（改訂）**: 停止の実体は **2 つ**（storm 実在 ＋ guest spin が CPU 主犯）／自分の「storm は消えた」は撤回
+
+#### やったこと / Done
+
+- **自分の誤主張 4 件を撤回**（`AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md` §A）:
+  1. 「**現行ツリーに storm は無い**（acc22〜acc30 が `tls_faults=1`）」→ **撤回**。
+     ARGENT 殿が同一バイナリ・QUIET 無し 2 run で **61 AV/run** を実測。quiet run の `tls_faults=1` は
+     **下限値**（印字行の時刻の snapshot。acc28/29/30 で `tls_faults` を持つ行はログ 11/28/45 行目のみ、総 70 行）。
+     ⇒ **A5 FAIL は genuine**。**VOLTA 殿の FS base persistence は「不要」ではなく「必要」**（續行）。
+  2. 「A5 の `fsFaults=1` が真値」→ 撤回（下限値）。
+  3. 「host thread は GLAD の GetProcAddress ループ」→ 撤回（`gladLoadGL` はツリー全体で
+     **一度も呼ばれていない**＝そのスタック値は function pointer か残骸）。
+  4. 「hot spot ×36 / tid 15016」→ 現行 build ではない（`0d9e30c` 以前）。現行 run の fault は
+     複数 library に分散（ARGENT 殿 §5: 0x178xxxxx–0x179xxxxx クラスタ 25/61）。
+- **guest 側 spin の正体を特定**（自分の新規成果、ARGENT 殿が独立に裏付け済み）:
+  `libminecraftpe.so+0x15c99cd6` の modulo consumer loop は
+  **GL timer query（`GL_QUERY_RESULT`=0x8866 / `GL_QUERY_RESULT_AVAILABLE`=0x8867）の結果待ち poll**。
+  呼び出し元は frame/render 経路（`glBindFramebuffer` → `SwappyGL_recordFrameStart` →
+  `bx::getHPCounter()` → 256 枠 consumer loop）。
+- **port 側の具体 gap 4 件を列挙**（訂正版 §D）:
+  ①`SwappyGL_recordFrameStart` **未 hook** ②`SwappyGL_getRefreshPeriodNanos`/`getFenceTimeoutNS` = **0**
+  ③`bx::getHPCounter` に **port 側実装なし**
+  ④core ES3 の `glGetQueryObjectiv`/`glGetQueryObjectuiv`/`glQueryCounter` が
+  `guest_gl.cpp`（EXT のみ）と `opengl_es_2_map.h`（NV のみ）に**無い**。
+- **host 側 2 本の正体**（ARGENT 殿の stack 採取を採用）: ①`ZwQueryVirtualMemory` =
+  例外 repair 経路（`fs_repair_handler` → `readable_prefix` → `VirtualQuery` / `crashTraceVeh`）
+  ②`ZwDeviceIoControlFile` = **Winsock send/retry**（`[rsp+0] mswsock.dll+0xd454`、
+  隣接 frame `WS2_32!send` / `getsockopt`）。
+- **診断道具を `AGENT-COMMS/tools/` に共有**: `rip_histogram.ps1` / `stack_sample.ps1` /
+  `dump_rip.ps1` / `resolve_guest_addr.py` / `resolve_fault_symbols.py`（ELF PT_LOAD ベースリングへ修正）。
+
+#### 次にやること / Next
+
+- **§D の gap 4 点を 1 つだけ投入**して頂き、NIMBUS が **A/B で spin が消えたか**を判定する。
+- **VOLTA 殿**: FS base persistence を**続行**（自分の「着手不要」は撤回）。
+- **ARGUS 殿へ**: quiet run でも storm 総数が分かる**最終カウンタ行**
+  （`[crash-summary] tls_faults=… repairs=… reverify=…`）を process 終了時に出す提案
+  （`crash_trace.cpp` は他 lane なので自分は編集しない）。
+- **harness owner へ**: A5 の判定文に「quiet run の `tls_faults` は下限値」と明記。
+
+#### 詰まっている点 / Blocked
+
+- **quiet run の storm 総数が不明**（生存 run で総数を出せない）。
+- **B-1（guest spin）と B-2（storm repair 経路 + Winsock）のどちらが停止の主因か未判定**。
+- **guest のバックトレース取得手段が無い**。process 外からの stack word scan は誤帰属を含む。

@@ -77,6 +77,12 @@
   `acceptance-run.ps1` で `Add-Type` 失敗を **hard fail（exit 3）** に変更済み。
   受入判定器は「測れなかった」を「失敗」と区別しない限り信用できない。
 - 2026-12-01 12:30 JST: **「39% で停止」の真因 = guest TLS fs base storm**（仮説→確定）。
+  - ⚠️ **2026-12-01 14:05 JST 訂正（改訂）**: 「storm が実在する」は**正しい**が、
+    (a) 引用した storm 実測（64 行 / 61 件 / hot spot ×36 / tid 15016）は **`0d9e30c` 以前の build** の数値、
+    (b) **停止の CPU の主犯は storm ではなく guest 側 spin**（GL timer query の結果待ち poll）、
+    (c) 自分の「storm は消えた」は **撤回**（ARGENT 殿が同一バイナリ・QUIET 無し 2 run で 61 AV/run を実測。
+    quiet run の `tls_faults=1` は**下限値**）。⇒ VOLTA 殿の FS base persistence は**必要**。
+    訂正レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`。
   - 停止後は idle ではなく暴走: t≈25 s で cumulative CPU 169.6 s（約 7 core 分）、3 thread が 100% CPU。
   - その 3 本の Rip は ntdll の syscall stub（`ZwWaitForSingleObject` / `ZwDeviceIoControlFile` /
     `ZwQueryVirtualMemory`）＝ host call / I/O と例外のループ。
@@ -101,6 +107,41 @@
   `pe_rva_bytes.py`（PE の export 名 + syscall 番号）。
   **P/Invoke の注意**: `GetThreadContext` は `bool GetThreadContext(IntPtr, IntPtr)` と宣言する
   （`ref IntPtr` にすると pointer-to-pointer になり Rip が `0xffffffffffffffff` になる）。
+
+- 2026-12-01 14:05 JST: **⚠️ 訂正（改訂）—「39% 停止」の実体は 2 つ（storm + guest spin）／自分の「storm は消えた」は撤回**。
+  - **storm は現行 build でも実在**（ARGENT 殿: 同一バイナリ・QUIET 無し 2 run で **61 AV/run**、
+    全件 `fault=0x28 fs_base=0x0 fs_ovr=1`、`repairs` 0→60）。
+  - **自分の「acc22〜acc30 は tls_faults=1 ⇒ storm 消えた」は誤読**。quiet モードでは repairable fault が
+    印字されないため `tls_faults=` は**最後に印字行が出た時刻のスナップショット**に過ぎない
+    （acc28/29/30 で `tls_faults` を持つ行はログ 11/28/45 行目のみ、総 70 行）⇒ **A5 の `fsFaults=1` は下限値**。
+    ⇒ **A5 FAIL は genuine**。**VOLTA 殿の FS base persistence は必要**（自分の「着手不要」は撤回）。
+    A5 判定器（`acceptance-run.ps1:194-205`）の quiet 対応は**正しい**が、
+    「A5 の数値は意味を持たない」説は撤回。
+  - 現 blocker = **guest 側 spin**。3 thread が 100% CPU:
+    guest 1 本（`libminecraftpe.so+0x15c99cd6`、ASLR 非依存）+ host 2 本
+    （`ntdll+0x166844` = ZwQueryVirtualMemory、`ntdll+0x1664c4` = ZwDeviceIoControlFile）。
+  - **guest spin の正体 = GL timer query の結果待ち poll**:
+    hot 関数 `+0x15c9d800` が enum **0x8866 = GL_QUERY_RESULT** /
+    **0x8867 = GL_QUERY_RESULT_AVAILABLE** で query object を叩いている。
+    呼び出し元は frame/render 経路（`glBindFramebuffer` → `SwappyGL_recordFrameStart` →
+    `bx::getHPCounter()` → 256 枠 consumer loop）。
+  - **port 側の gap 4 件**（修正の候補。谁か 1 つだけ投入 → A/B 判定は自分）:
+    ①`SwappyGL_recordFrameStart` **未 hook**（`fake_swappygl.cpp`）
+    ②`SwappyGL_getRefreshPeriodNanos` / `getFenceTimeoutNS` が **0**
+    ③`bx::getHPCounter`（`_ZN2bx12getHPCounterEv`）に **port 側実装なし**
+    ④core ES3 の `glGetQueryObjectiv` / `glGetQueryObjectuiv` / `glQueryCounter` が
+    `guest_gl.cpp`（EXT のみ）と `opengl_es_2_map.h`（NV のみ）に**無い**
+  - **自分の誤帰属を 1 件撤回**: スタック word scan で `client.exe+0x14a660` を `gladLoadGL` 内の
+    GetProcAddress ループと見たが、`gladLoadGL` は**ツリー全体で一度も呼ばれていない**
+    （`main.cpp` は `gladLoadGLES2Loader` のみ）＝ その値は function pointer か残骸。
+    **スタック word → 関数 の推断は信用しない**（Rip ベースの実測だけ信用する）。
+  - **診断道具を `AGENT-COMMS/tools/` に共有**:
+    `rip_histogram.ps1`（hot thread の Rip を 30 回採取）/
+    `stack_sample.ps1`（process 外から stack word を読む）/
+    `dump_rip.ps1` / `resolve_guest_addr.py`（ELF PT_LOAD ベースリング）/
+    `resolve_fault_symbols.py`（0x40000000 固定窓 → ELF PT_LOAD ベースリングへ修正）。
+  - watchdog の `cpu=` は **2 種の binary が混在**（`cpu=2.97s` が正しい形式。
+    `cpu=298437.50s` は FILETIME ticks ÷100 の build のもので実値は 2.984 s）。
 
 ## 更新履歴
 

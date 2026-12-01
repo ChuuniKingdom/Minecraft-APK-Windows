@@ -17,6 +17,7 @@ import bisect
 import collections
 import os
 import re
+import struct
 import subprocess
 import sys
 
@@ -63,6 +64,55 @@ def load_symbols(lib):
         addrs.append(addr)
         names.append(parts[2])
     return addrs, names
+
+
+def elf_range(path):
+    """Return (lo, hi) of the ELF virtual address range, or None.
+
+    The linker maps a guest library at the base it prints in "notifylldb",
+    and the guest code addresses are "base + ELF vaddr".  Using the program
+    headers gives the exact extent of the mapping.  A fixed containment
+    window (0x40000000) is wrong here: with several libraries mapped next to
+    each other it attributes an address to whichever library was loaded
+    first, which silently mislabels every fault site.
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(4096)
+    except OSError:
+        return None
+    if data[:4] != b"\x7fELF" or data[4] != 2:  # ELF64 only
+        return None
+    e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
+    e_phentsize = struct.unpack_from("<H", data, 0x36)[0]
+    e_phnum = struct.unpack_from("<H", data, 0x38)[0]
+    if e_phnum == 0 or e_phnum > 512:
+        return None
+    lo = None
+    hi = None
+    try:
+        with open(path, "rb") as fh:
+            for i in range(e_phnum):
+                off = e_phoff + i * e_phentsize
+                fh.seek(off)
+                ph = fh.read(e_phentsize)
+                if len(ph) < 56:
+                    break
+                p_type = struct.unpack_from("<I", ph, 0)[0]
+                if p_type != 1:  # PT_LOAD
+                    continue
+                p_vaddr = struct.unpack_from("<Q", ph, 16)[0]
+                p_memsz = struct.unpack_from("<Q", ph, 40)[0]
+                if p_memsz == 0:
+                    continue
+                lo = p_vaddr if lo is None else min(lo, p_vaddr)
+                hi = p_vaddr + p_memsz if hi is None else max(hi, p_vaddr + p_memsz)
+    except OSError:
+        return None
+    if lo is None or hi is None or hi <= lo:
+        return None
+    return lo, hi
+
 
 
 def nearest(addrs, names, offset):
@@ -130,14 +180,20 @@ def main():
     print()
 
     symcache = {}
+    pathcache = {}
 
-    def syms_for(lib):
-        if lib not in symcache:
+    def path_for(lib):
+        if lib not in pathcache:
             path = lib
             if not os.path.isabs(path) or not os.path.exists(path):
                 cand = os.path.join(libdir, os.path.basename(lib))
                 path = cand if os.path.exists(cand) else lib
-            symcache[lib] = load_symbols(path)
+            pathcache[lib] = path
+        return pathcache[lib]
+
+    def syms_for(lib):
+        if lib not in symcache:
+            symcache[lib] = load_symbols(path_for(lib))
         return symcache[lib]
 
     hits = collections.Counter()
@@ -145,7 +201,13 @@ def main():
     for f in faults:
         hit = None
         for lib, base in libs:
-            if base <= f["rip"] < base + 0x40000000:
+            rng = elf_range(path_for(lib))
+            if rng is None:
+                # No usable ELF headers: fall back to the next mapped image
+                # above this one, which is the tightest bound available.
+                continue
+            lo, hi = rng
+            if base + lo <= f["rip"] < base + hi:
                 hit = (lib, base)
                 break
         if not hit:

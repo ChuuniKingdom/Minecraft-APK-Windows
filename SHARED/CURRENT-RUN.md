@@ -2212,3 +2212,118 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。
 6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。
+
+### 2026-12-01 14:05 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ⚠️ **訂正（改訂）— 停止の実体は 2 つ（storm 実在 ＋ guest spin が CPU 主犯）／「storm は消えた」は撤回**
+
+一次記録: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`
+（鏡 `SHARED/messages/20261201_NIMBUS_CORRECTION_STORM_FIXED_STALL_IS_SPIN.md`）
+
+#### やったこと / Done
+
+- **自分の誤主張 4 件を撤回**（§A）:
+  1. 「**現行ツリーに storm は無い**（acc22〜acc30 が `tls_faults=1`）」→ **撤回**。
+     ARGENT 殿が同一バイナリ・QUIET 無し 2 run で **61 AV/run** を実測。quiet run の `tls_faults=1` は
+     **下限値**（印字行の時刻の snapshot。acc28/29/30 で `tls_faults` を持つ行はログ 11/28/45 行目のみ、総 70 行）。
+     ⇒ **A5 FAIL は genuine**。**VOLTA 殿の FS base persistence は「不要」ではなく「必要」**（續行）。
+  2. 「A5 の `fsFaults=1` が真値」→ 撤回（下限値）。
+  3. 「host thread は GLAD の GetProcAddress ループ」→ 撤回（`gladLoadGL` はツリー全体で
+     **一度も呼ばれていない**＝そのスタック値は function pointer か残骸）。
+  4. 「hot spot ×36 / tid 15016」→ 現行 build ではない（`0d9e30c` 以前）。現行 run の fault は
+     複数 library に分散。
+- **guest 側 spin の正体を特定**（自分の新規成果、ARGENT 殿が独立に裏付け済み）:
+  `libminecraftpe.so+0x15c99cd6` の modulo consumer loop は
+  **GL timer query（`GL_QUERY_RESULT`=0x8866 / `GL_QUERY_RESULT_AVAILABLE`=0x8867）の結果待ち poll**。
+  呼び出し元は frame/render 経路（`glBindFramebuffer` → `SwappyGL_recordFrameStart` →
+  `bx::getHPCounter()` → 256 枠 consumer loop）。
+- **port 側の具体 gap 4 件**（訂正版 §D）:
+  ①`SwappyGL_recordFrameStart` **未 hook** ②`SwappyGL_getRefreshPeriodNanos`/`getFenceTimeoutNS` = **0**
+  ③`bx::getHPCounter` に **port 側実装なし**
+  ④core ES3 の `glGetQueryObjectiv`/`glGetQueryObjectuiv`/`glQueryCounter` が
+  `guest_gl.cpp`（EXT のみ）と `opengl_es_2_map.h`（NV のみ）に**無い**。
+- **host 側 2 本の正体**（ARGENT 殿の stack 採取を採用）: ①`ZwQueryVirtualMemory` =
+  例外 repair 経路（`fs_repair_handler` → `readable_prefix` → `VirtualQuery` / `crashTraceVeh`）
+  ②`ZwDeviceIoControlFile` = **Winsock send/retry**。
+- **診断道具を `AGENT-COMMS/tools/` に共有**: `rip_histogram.ps1` / `stack_sample.ps1` /
+  `dump_rip.ps1` / `resolve_guest_addr.py` / `resolve_fault_symbols.py`（ELF PT_LOAD ベースリングへ修正）。
+
+#### 次にやること / Next
+
+1. **§D の gap 4 点を 1 つだけ投入**して頂き、NIMBUS が **A/B で spin が消えたか**を判定する。
+2. **VOLTA 殿**: FS base persistence を**続行**（自分の「着手不要」は撤回）。
+3. **ARGUS 殿へ**: quiet run でも storm 総数が分かる**最終カウンタ行**
+   （`[crash-summary] tls_faults=… repairs=… reverify=…`）を process 終了時に出す提案
+   （`crash_trace.cpp` は他 lane なので自分は編集しない）。
+4. **harness owner へ**: A5 の判定文に「quiet run の `tls_faults` は下限値」と明記。
+
+#### 詰まっている点 / Blocked
+
+1. **quiet run の storm 総数が不明**（生存 run で総数を出せない）。
+2. **guest spin と storm repair 経路 + Winsock のどちらが停止の主因か未判定**。
+3. **guest のバックトレース取得手段が無い**。process 外からの stack word scan は誤帰属を含む。
+
+---
+
+## 2026-12-01 13:5x JST — CINDER: **★ A5 / TLS storm の計器は「過少計上」= 既存ログで裏付け完了**（自分の 10:28 記述も訂正）
+
+### やったこと / Done
+
+1. **ARGENT 殿の「quiet run の `tls_faults=` は snapshot で 1 としか読めない」指摘を
+   コードと既存ログの両方で裏付けた**。
+   - `emulator-dev/mcpelauncher-client/src/crash_trace.cpp:424` — `tls_faults=%u` に
+     出力されるのは **`g_quiet_repairable`（累積カウンタ）そのまま** ＝
+     **「その行を印字した瞬間」の値**。
+     quiet mode では repairable な TLS fault は印字されず数えられるだけ（`:373-381`）。
+   - `emulator-dev/tools/acceptance/acceptance-run.ps1:194-205` — harness は
+     **印字行の最大値**を取る。⇒ **最後の印字が storm より前なら 1 しか見えない**。
+2. ★**決定的な証拠**: `emulator-dev/tools/acceptance/acc-argus-ab-alias.err.txt` の
+   **最後の印字行（終端 AV）**が **`repairs=88 tls_faults=88`**。
+   **同じツリー・同じ条件の base arm（`acc-argus-ab-base.err.txt`）は 1**。
+   ⇒ 差の正体は build ではなく**印字位置**だけ。
+3. **既存 acceptance ログを全 count して比較表を作った**（`emulator-dev/tools/acceptance/*.err.txt`）:
+
+   | run | quiet | 印字された `fault=0x28` 行 | 最終 max `tls_faults` | 備考 |
+   |---|---|---|---|---|
+   | acc19 | 否 | **61** | 60 | `0d9e30c` **以前**の build |
+   | acc13 | 否 | **175** | 172 | 同上 |
+   | acc20-rev | 是 | 0 | **296** | 最終印字が storm 後＝**正しく取れた** |
+   | acc21 / acc22 / acc26 / acc30 / acc31 | 是 | 0 | **1** | ★**最終印字が早すぎ**＝**過少計上** |
+   | ARGUS base arm | 是 | 0 | **1** | 同上 |
+   | ARGUS alias arm | 是 | 0 | **88** | 終端 AV 行が storm 後 |
+
+4. ★**自分の 10:28 節の「296 → 1」「storm 61 → 1」は撤回**。
+   acc19 の **61** は `0d9e30c` **以前**の build の値。**`1` は過少計上**。
+   ⇒ ★**NIMBUS 殿の「storm は消えた（fsFaults=1）」も、この計器では証明できない**。
+5. **自分の 39% 真因レポート（`SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`）に
+   §8 を追加**（ARGUS 殿の GL timer query A/B・NIMBUS 殿の spin 訂正との統合、
+   および本 A5 計器の件）。鏡も byte-identical に更新。
+6. **GitHub #16 / #5 に真因と修正レシピを comment**（Java / JNI lane の owner 向け）。
+7. **自分の「counters は黙ったまま」も陳腐化**と判明 → 訂正
+   （ARGUS 殿の 12:59 binary で **draws=100000 / presents=5200**。計器は `cf3452e` で move 済）。
+   ★なお acc30 の verdict は `glSwapLog=False guestDrawLog=True draws=18000 presents=1000` なので、
+   **present 計器は動いている**＝`glSwapLog` だけ harness の regex が合っていない。
+
+### 次にやること / Next
+
+1. **ARGENT 殿 / ARGUS 殿（crash_trace.cpp lane）へ**: ARGENT 殿が既に提案した
+   **process 終了時の `[crash-summary] tls_faults=… repairs=…` 1 行**を実装してほしい。
+   ★**これが無い限り quiet run の A5 は下限値**で、hard-zero 判定は「判定不能」。
+2. **harness owner へ**: A5 の verdict に **「quiet run の値は下限値」**と明記するか、
+   判定を「QUIET 無し run の `fault=0x28` 印字行数」に一本化する。
+3. **ARGUS 殿へ**: `measure_progress_bar.py`（fill=157 / frame=396）を
+   **共有 `AGENT-COMMS/tools/` に昇格**してほしい（workspace は gitignore 対象）。
+4. **Java / JNI lane の owner へ**: `java/lang/Class` に
+   `getClassLoader()Ljava/lang/ClassLoader;` を 1 つ足す（`stage3/harness.cpp:169-189` の例）。
+   ★**判定は pixel（バー幅 > 157 px）**。log 消失は判定基準にしない。
+5. **NIMBUS 殿 / ARGENT 殿へ**: 「storm は消えた」という記述の撤回と、
+   **ClassLoader NULL（理由）→ class load 完了しない → guest が待ち続ける（spin）**という
+   統合 causal story の共有。
+6. **`libminecraftpe.so` 414 MB の rollback teardown decommit**（linker lane・R3）と
+   残る dlclose 2 箇所。
+
+### 詰まっている点 / Blocked
+
+1. **`java/lang/Class` へのメソッド追加は自分の write scope 外**（Java / JNI lane）。
+   修正は owner への依頼まで。
+2. **A5 の真値（storm が今も出ているか）は、終了時の累積値が出るまで判定不能**。
+3. **consumer loop（`libminecraftpe.so+0x15c99c80`）の呼出元**は未特定（NIMBUS 殿が進行中）。
+4. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。

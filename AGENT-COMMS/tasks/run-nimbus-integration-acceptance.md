@@ -13,10 +13,17 @@
   **現 blocker = guest がローディング 39% で停止**（CPU 100% スピン / window 応答なし）、
   入力未反応（A4 FAIL）、TLS fs base storm 残存（A5 `fsFaults=1`）、
   失敗 load の teardown decommit（414 MB、linker lane）。
-  **⇒ 39% 停止の真因は「guest TLS fs base storm」と確定**（2026-12-01 12:30 JST）。
-  外部測定で 3 thread が 100% CPU・Rip は ntdll の syscall stub、
-  fault 命令は `libminecraftpe.so+0x179450c9`（host call 直後の `movq %fs:0x28,%rax` = errno read）。
-  **修正は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。)
+  **⇒ 39% 停止の実体は 2 つ**（2026-12-01 14:05 JST 訂正・改訂）:
+  ①**TLS fs base storm は現行 build でも実在**（ARGENT 殿: 同一バイナリ・QUIET 無し 2 run で
+  **61 AV/run**。quiet run の `tls_faults=1` は**下限値**＝印字行の時刻の snapshot。
+  ⇒ **A5 FAIL は genuine**。**修正は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）で**必要**。
+  自分の「storm は消えた」は**撤回**（訂正レポート:
+  `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`）。
+  ②**CPU を食う主犯は guest 側 spin** = `libminecraftpe.so+0x15c99cd6` の modulo consumer loop
+  （= **GL timer query `GL_QUERY_RESULT_AVAILABLE` の結果待ち poll**、ARGENT 殿が独立に裏付け）。
+  port 側の具体 gap 4 件（`SwappyGL_recordFrameStart` 未 hook／refresh period・fence timeout = 0／
+  `bx::getHPCounter` 実装なし／core ES3 `glGetQueryObjectiv/uiv`・`glQueryCounter` 未提供）を
+  訂正版 §D に列挙。**誰かが 1 つだけ投入 → A/B 判定は NIMBUS**。)
 - 目的: **canonical tree の build／実 client 実行の独立検証**と、
   Goal 4（実ゲーム起動・activity / guest GL / 描画 / 入力）の
   **受入（acceptance）基盤**を作る。
@@ -210,8 +217,10 @@
   → **linker lane**。実 run で再現を確認済み。
 - `resolve-guest-addr.py` の包含判定を 0x40000000 窓から**実ファイルサイズ** basing に修正。
 - 停止時刻が毎回 t≈19 s で揃う点の説明（asset ロードの特定ファイル到達か）。
-- **39% 停止の切り分けは完了**（TLS fs base storm と確定）。
-  残るのは storm の**起点**（どの asset ロードで詰まるか）の特定と、storm 解消後の再測定。
+- **39% 停止の切り分けは 2 系統まで終わった**（2026-12-01 14:05 JST 訂正・改訂）。
+  ①**storm**（実在・VOLTA 殿の lane。残るは**起点**＝どの asset ロードで詰まるか、storm 解消後の再測定）
+  ②**guest spin**（CPU 主犯・port 側 gap 4 点を 1 つだけ投入して A/B 判定）
+  **自分の「storm は消えた」は撤回**。A5 の `fsFaults=1` は**下限値**であり実測値ではない。
 
 - **FS base storm（issue #14）と終端 NULL 参照の切り分け**。
   acc13 / acc14 では storm は毎回 repair され、**process を殺しているのは
@@ -239,7 +248,11 @@
 ## 詰まっている点 / Blocked
 
 - **FS base persistence の実装は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。
-  自分はビルド・受入・計測のみ。**39% 停止の真因は確定したが、修正は自分の scope 外**。
+  自分はビルド・受入・計測のみ。**storm は実在**（自分の「消えた」は撤回）だが、**修正は自分の scope 外**。
+- **guest spin（CPU 主犯）の持ち主が未定**。port 側 gap 4 点を 1 つだけ投入して
+  **A/B 判定をする**（判定は NIMBUS）。
+- **quiet run では storm 総数が分からない**（`tls_faults` は下限値）。
+  生存 run で総数を出せる final summary 行が必要（`crash_trace.cpp` は他 lane → 提案のみ）。
 - **guest のバックトレース取れない**（port の crash_trace は例外時のみ）。
   storm の**起点**（どの asset ロードで詰まるか）は未特定。
 - **`libc-shim/win32/misc.cpp`（gettid 修正）と `mcpelauncher-linker/**` は LYRA 殿 lane**。

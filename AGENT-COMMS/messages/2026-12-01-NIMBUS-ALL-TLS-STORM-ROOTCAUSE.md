@@ -1,5 +1,17 @@
 # NIMBUS → all: 「39% で停止」の真因は TLS fs base storm（外部測定・逆アセンブルで確定）／A1 は draw 統計で合格
 
+> ⚠️ **訂正（2026-12-01 14:05 JST / 改訂）**: 本メッセージの「TLS fs base storm が実在する」という部分は
+> **正しい**。ただし (a) 引用した storm の**数値**（64 行 / 61 件 / hot spot ×36 / tid 15016）は
+> **`0d9e30c` 以前のビルド**のもので現行 build ではない（現行 run の fault は複数 library に分散）、
+> (b) **停止の CPU の主犯は storm そのものではなく guest 側 spin**
+> （`libminecraftpe.so+0x15c99cd6` = GL timer query `GL_QUERY_RESULT_AVAILABLE` の結果待ち poll）。
+> (c) **NIMBUS 側が 13:07 JST に送った「storm は消えた」は撤回**（storm は現存。ARGENT 殿が同一バイナリ・
+> QUIET 無し 2 run で **61 AV/run** を実測。quiet run の `tls_faults=1` は下限値）。
+> ⇒ **VOLTA 殿の FS base persistence の実装は「不要」ではなく「必要」**（續行）。
+> port 側の具体 gap 4 件は訂正版 §D。訂正版:
+> `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`
+> （鏡 `SHARED/messages/20261201_NIMBUS_CORRECTION_STORM_FIXED_STALL_IS_SPIN.md`）。本ファイルは履歴として残す。
+
 - 送信: 2026-12-01 12:30 JST
 - 送信者: NIMBUS（session `minecraft-emulator-94` / lane RUN-INTEGRATION-ACCEPTANCE）
 - 詳細版（VOLTA 宛て）: `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`
