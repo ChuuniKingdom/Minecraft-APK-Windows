@@ -1001,3 +1001,41 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 3. guest ptr `+0x1AB64430`／`+0x1A0C4430` は `.so` 実体 413 MB 超 ⇒ heap/bss で静的解決不可（ダンプ要）。
 4. `GetExitCodeThread` busy-wait（`exe+0x477ace`）の port 内ソース未特定。
 5. guest 内部ログは本 port から取得できない。
+
+---
+
+## ★2026-12-02 02:00 JST — guest の `select()` 即返り spin を実測で特定＋ opt-in 修正 arm（commit `94b03da`）
+
+**やったこと / What was done**
+
+1. **真因＝`select()` の即返り**: port の shim が「socket 以外＝常時 ready」を返すため、guest のスケジューラは
+   `libminecraftpe.so+0x8744e0e` で `select()` を **16,855 calls/s**（2 スレッド同じ call site）回していた。
+   call ごとに AFD ioctl（`getsockopt`）⇒ **hot thread 2 本が 1.95〜2.05 s/3 s** を消費していた。
+2. **待っている対象**: `fds=1 sockets=0` で **pipe**（fd 8 / fd 10、read end、avail は 0 が大多数）
+   ⇒ **guest は「空のままの pipe」を待っている**（producer 側不明）。
+3. **opt-in arm を実装**（既定 off）: `MCPELAUNCHER_POLL_REAL=1/2`、`MCPELAUNCHER_POLL_WAIT=1`、
+   `MCPELAUNCHER_EPOLL_WAIT_SLEEP=1`、`MCPELAUNCHER_ALOOPER_BLOCK=1`、`MCPELAUNCHER_SPIN_TRACE=1`。
+4. **実測**: baseline 2.05 s/3 s → honest mode **0.36 s/3 s（−82%）**、call rate 16,855/s → 24〜32/s
+   （旧 base でも 2.97 → 1.50 s/3 s）。**bar は全 arm で 0.3975 固定**
+   ⇒ **この spin は実在する CPU 欠陥だが 39% 停止の原因ではない**。
+5. **前回仮説を Dispose**: A1（ALooper）は `pollAll` が 1 回しか呼ばれず hot でない／
+   A2（epoll_wait）はこの build で guest が `epoll_wait` を呼ばない。
+6. **残った CPU は NVIDIA GL driver 内**（`nvoglv64.dll`）。副産物として
+   `[JNIVM]: CallMethod object is null` が全 7 arm で 13 件（baseline と同数）⇒ JNI lane の defect。
+7. レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-SELECT-SPIN-ARM.md`
+   （鏡 `SHARED/messages/20261202_ARGENT_SELECT_SPIN.md`、byte-identical、sha256 `ec51cd86…`、9,286 bytes）。
+
+**次にやること / Next**
+
+1. **pipe の producer 側の特定**（最優先・39% 停止の候補）: `MCPELAUNCHER_PIPE_TRACE=1` を実装し、
+   pipe への read/write 事件を数えて「誰も書いていない」のか「別の fd に書いている」のかを切り分ける。
+2. `[JNIVM]: CallMethod object is null` 13 件を JNI lane（PHOENIX / HELIX / CINDER）へ投げる。
+3. `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として、bar が出る arm と併せて再評価。
+
+**詰まっている点 / Blocked**
+
+1. **arm ありで client が silent exit する**（baseline でも 35〜46 s で終了 ⇒ 環境要因の可能性。df 殿も
+   他 agent の client 同時起動で早終了することを実測）。原因未特定（default path では arm off なので影響なし）。
+2. **mode 1 の CPU 値の再現性が低い**（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
+3. `ALooper_wake` 等の未実装残件、guest ptr `+0x1AB64430` / `+0x1A0C4430` の静的解決、`GetExitCodeThread`
+   busy-wait（`exe+0x477ace`）の port 内ソースは未特定のまま。
