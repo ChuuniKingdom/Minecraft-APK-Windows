@@ -319,3 +319,14 @@
   - ★**port の終了経路 `quit()` → `quitCallback` → `requestExitGame()` に届かない★**★。
   - ★**道具 `guest_jni_resolve_ids.py` を追加★**（★966 個の lookup call site を (name, signature) へ復元★）★。
   sha256 `e979625d88482cf998c64beade8eef8bc56ccd63ceb8031d40d02405469c0c3d` / 16,363 B・鏡と byte-identical。
+
+
+- 2026-12-02 08:1x JST: **★ port 側の hook は★この guest に★1 つも install されない★**★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md`）。
+  - ★**証明①**: `minecraft_utils.cpp:1227-1236` は★**print するだけ**★（★`h.value` は guest に書かれない★）★★。
+  - ★**証明②**: `createHook` の呼出は★guest 起点 API 2 箇所だけ★＋★**guest に `mcpelauncher` 文字列が 0 件★** ⇒ ★**`preinitHooks` は常に空★**★★。
+  - ★**⇒ 登録 31 名すべてが無効果★**★（★`Found hook:` のログは★「効いた」ことを意味しない★）★★。
+  - ★**`GameActivity_finish` の完全逆アセンブル★**（★`0x885a060` 23 byte★／★tail call 先 `0x885a080` = `write(fd, &rec32, 32)`★）★★。
+  - ★**GOT JUMP_SLOT `0x1835c308`★／PLT `0x179898e0`★／call site `0x8e5c0f0` のみ★**⇒ ★**ARGENT 殿の測定と一致★**★★。
+  - ★**自己訂正 2 件★**: ★**「export 方式は不可能」は誤り★**（★-fPIC の global 関数は JUMP_SLOT を持つ★）／★**「`rtc` は存在しない」は誤り★**（★`webrtc` に改名★）★★。
+  - ★**`hook.cpp:116` の NULL 書込みハザード★**／★**H9 が無効果であることの指摘★**★★。
+  sha256 `038e62e10cd92f40de13284b6733d3f7fa43373b13400f227a31521251443a99` / 30,393 B・鏡と byte-identical。
