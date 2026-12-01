@@ -470,3 +470,24 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 3. guest が stripped で、`android_main` の finish 条件（仮想関数呼び出し）の対象は静的に特定できない。
 4. 空集合 → clean exit の相関は取れなかった（mode 3 で再実験）。
 5. work fd を読むか JUMP_SLOT を patch するかは jni / core lane の判断（自分は触らない）。
+
+---
+
+## ★2026-12-02 06:50 JST — 検証: push した build（current main + 本 round）で 40 s 短窓腕が同じ結果を再現
+
+**やったこと / What was done**
+
+- `bc2777b` + 本 round の差分で build し直して（475/475）、40 s の短窓腕を実行。
+- **32 byte write（guest `GameActivity_finish`）が 2 本目の pipe イベントとして再現**、
+  **fd 4 は `reads=0 / avail=32` のまま**、**quit-trace は 0 行**。
+  判定は A1 PASS（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS、`TIMEOUT_AFTER_40s`、AV なし。
+- したがって本 round の知見は **current main の build でも再現する**（旧 spin worktree 固有ではない）。
+
+**次にやること / Next**
+
+- jni / core lane への提案（work fd を読む、または `R_X86_64_JUMP_SLOT GameActivity_finish` を patch）。
+- df 殿提案の mode 3 での空集合 ⇒ clean exit 再実験。
+
+**詰まっている点 / Blocked**
+
+- guest が quit を要求した「理由」は未確定。work fd の消費は jni / core lane の判断待ち。

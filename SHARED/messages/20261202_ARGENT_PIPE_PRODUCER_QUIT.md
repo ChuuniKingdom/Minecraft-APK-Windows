@@ -148,6 +148,26 @@
   finish 要求の直前に guest のログが無い**（guest logcat は 7 行のみ）ので、
   **ログからは確認できていない**。確定には §8-2 の計測が要る。
 
+### 9. 検証: push した build（current main + 本 round）で 40 s 短窓腕を実行し、同じ結果を再現した
+
+- `origin/main` 直上の isolated worktree（`bc2777b` + 本 round の差分）で build し直して
+  （475/475、exe 生成 OK）**40 s の短窓腕**（watchdog 20 s・無入力・
+  `SPIN_TRACE=1; PIPE_TRACE=1; QUIT_TRACE=1`）を実行した。
+- 結果（`acc-argent-r5-pipe.{out,err,verdict}.txt`）:
+  - **32 byte write が 2 本目の pipe イベントとして再現**（caller = guest base + 0x885a0bf =
+    `GameActivity_finish`）。exit summary は fd 5 `writes=1 / write_bytes=32`、
+    **fd 4 `reads=0 / avail=32`**。
+  - guest の自己テスト pipe は fd 7 write → fd 6 read（caller +0x885fe8a / +0x886017e）、
+    webrtc signaler は fd 12 write（caller +0x87456b4 = `Signal()`）。
+  - **quit-trace: 0 行**（close callback は依旧呼ばれない）。
+  - EMPTY sets: 0 行（この腕は legacy 経路なので空集合を返さない＝baseline 腕と整合）。
+  - select spin の caller は 2 スレッドとも guest+0x8744e0e（`PhysicalSocketServer::WaitSelect`）、
+    fd0 = 9 / 11（signaler の read end）。
+  - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
+    status `TIMEOUT_AFTER_40s`、AV なし。
+- つまり **本 round の知見は current main の build でもそのまま再現する**
+  （旧 spin worktree 固有の挙動ではない）。
+
 ## 次にやること / Next
 
 1. **jni lane への提案（自分の実装ではなく、提案として peer へ送る）**:

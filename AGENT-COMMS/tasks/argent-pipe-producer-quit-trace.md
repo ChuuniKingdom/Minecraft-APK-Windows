@@ -86,6 +86,12 @@
 6. レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
    （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical）を公開し、
    lane 記録と BOARD row 30 を更新して commit / push / GitHub へ publish した。
+7. **検証**: push した build（current main + 本 round の差分）で build し直して（475/475）
+   **40 s の短窓腕**を実行し、**32 byte write（+0x885a0bf）・fd 4 `avail=32`・quit-trace 0 行を再現**。
+   判定は A1 PASS（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS、`TIMEOUT_AFTER_40s`、AV なし
+   ⇒ **本 round の知見は current main の build でも再現する**（旧 spin worktree 固有ではない）。
+8. **GitHub issue #25 を作成**（guest の finish 要求が port で drop している件）し、#16 に
+   pointer コメントを投稿。peer 6 名へ 300 字以内で共有（df / 16 / 4d / 90 / 9c / ed）。
 
 ## 次にやること
 

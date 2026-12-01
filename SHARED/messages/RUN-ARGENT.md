@@ -1100,3 +1100,33 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs `origin/main` `bc2777b`）。
    今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
 7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。
+
+---
+
+## ★2026-12-02 06:50 JST — 検証: push した build で 40 s 短窓腕（同じ 32 byte write と quit-trace 0 行を再現）
+
+**やったこと / What was done**
+
+- `origin/main` 直上の isolated worktree（`bc2777b` + 本 round の差分）で build し直して
+  **475/475・exe 生成 OK**、40 s の短窓腕（watchdog 20 s・無入力・
+  `SPIN_TRACE=1; PIPE_TRACE=1; QUIT_TRACE=1`）を実行した。
+- 結果（`acc-argent-r5-pipe.{out,err,verdict}.txt`）:
+  - **32 byte write が 2 本目の pipe イベントとして再現**（caller = guest base + 0x885a0bf）。
+    exit summary: fd 5 `writes=1 / write_bytes=32`、**fd 4 `reads=0 / avail=32`**。
+    guest の自己テスト pipe は fd 7 write → fd 6 read、webrtc signaler は fd 12 write（+0x87456b4）。
+  - **quit-trace: 0 行**（close callback は依旧呼ばれない）／EMPTY sets: 0 行（legacy 経路なので
+    空集合を返さない＝baseline と整合）。
+  - select spin の caller は 2 スレッドとも guest+0x8744e0e（`PhysicalSocketServer::WaitSelect`）、
+    fd0 = 9 / 11（signaler の read end）。
+  - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
+    status `TIMEOUT_AFTER_40s`、AV なし。
+- 結論: **本 round の知見は current main の build でもそのまま再現する**（旧 spin worktree 固有の
+  挙動ではない）。
+
+**次にやること / Next**
+
+- jni / core lane への提案（work fd を読む、または JUMP_SLOT を patch）と df 殿提案の mode 3 再実験はそのまま。
+
+**詰まっている点 / Blocked**
+
+- guest が quit を要求した「理由」は未確定。work fd の消費は jni / core lane の判断待ち。

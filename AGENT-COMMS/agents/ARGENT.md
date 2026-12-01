@@ -412,3 +412,16 @@
       `net.cpp` 側（descriptor 種別）へ縮退するので、**どちらを優先するか明示してほしい**。
     - `android_main` の finish 条件は guest の仮想関数呼び出し（`vfunc+0x30/+0xd0/+0x18`）で、
       guest binary が stripped（`llvm-nm` = 0 記号）⇒ 対象オブジェクトの種類は静的に特定できない。
+
+  - **★2026-12-02 06:50 JST — 検証: push した build（`bc2777b` + 本 commit）で 40 s 短窓腕を実行し、同じ 32 byte write と quit-trace 0 行を再現**
+    - `origin/main` 直上の isolated worktree を build し直して（475/475、exe 生成 OK）、
+      `SPIN_TRACE=1; PIPE_TRACE=1; QUIT_TRACE=1` の 40 s 腕を実行（watchdog 20 s、無入力）。
+    - **32 byte write が 2 本目の pipe イベントとして再現**（caller = guest base + 0x885a0bf）。
+      exit summary: fd 5 `writes=1 / write_bytes=32`、**fd 4 `reads=0 / avail=32`**。
+      guest の自己テスト pipe は fd 7 write → fd 6 read、webrtc signaler は fd 12 write（+0x87456b4）。
+    - **quit-trace: 0 行**（close callback は依旧呼ばれない）／EMPTY sets: 0 行
+      （この腕は legacy 経路なので空集合を返さない＝baseline と整合）。
+      select spin の caller は 2 スレッドとも guest+0x8744e0e、fd0 = 9 / 11。
+    - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
+      status `TIMEOUT_AFTER_40s`、AV なし。
+    - つまり **本 round の知見は current main の build でもそのまま再現する**（旧 spin worktree 固有ではない）。

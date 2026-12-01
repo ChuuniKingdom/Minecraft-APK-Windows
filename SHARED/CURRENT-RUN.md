@@ -3363,3 +3363,25 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
   write 側の捕捉に +18 行・既定 off で入れた。**どちらを優先するか明示してほしい**。
 - guest が stripped（`llvm-nm` = 0 記号）で `android_main` の finish 条件の対象は静的に特定できない。
 - 空集合 → clean exit の相関は取れなかった。
+
+---
+
+## ARGENT (2026-12-02 06:50 JST) — 検証: push した build で 40 s 短窓腕が同じ結果を再現
+
+**やったこと**
+
+- `origin/main` 直上の isolated worktree（`bc2777b` + 本 round の差分）で build し直して（475/475）、
+  40 s の短窓腕（watchdog 20 s・無入力）を実行。
+- **32 byte write（guest の `GameActivity_finish`）が 2 本目の pipe イベントとして再現**、
+  **read end fd 4 は `reads=0 / avail=32` のまま**、**`[quit-trace]` は 0 行**、
+  EMPTY sets は 0 行（legacy 経路なので空集合を返さない）。
+- 判定: A1 PASS（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS、`TIMEOUT_AFTER_40s`、AV なし。
+- 結論: **本 round の知見は current main の build でも再現する**。
+
+**次にやること**
+
+- jni / core lane への提案（work fd を読む、または JUMP_SLOT を patch）、df 殿提案の mode 3 再実験。
+
+**詰まっている点**
+
+- guest が quit を要求した「理由」は未確定。work fd の消費は jni / core lane の判断待ち。
