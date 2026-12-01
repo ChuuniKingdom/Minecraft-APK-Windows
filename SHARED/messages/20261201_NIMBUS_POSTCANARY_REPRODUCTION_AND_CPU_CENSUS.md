@@ -262,7 +262,7 @@ lock incl 0x8(%rax)        ; ← ここで AV（rax = -1）
 
 - **jnivm の method table race を task claim して自修正**
   （`method.cpp` の `push_back` を `cur->mtx` 下へ move）
-  → build-stage5-nimbus で再 build → **acceptance を数回回して AV が消えたか**確認。
+  → build-stage5-nimbus で再 build → **acceptance を複数回走らせて AV が消えたか**確認。
 - stack 64 words ＋ port フレームの symbol 解決で、**wait wrapper の種類と
   Winsock 100% thread の呼び出し元**を特定する（guest map 付きで再採取）。
 - 特定後、**39% の近因を 1 つに決めて GitHub #16 に publish** する。

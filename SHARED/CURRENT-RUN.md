@@ -3114,3 +3114,47 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 - guest ptr `+0x1AB64430`／`+0x1A0C4430` は `.so` 実体 413 MB 超 ⇒ heap/bss で静的解決不可（ダンプ要）。
 - `GetExitCodeThread` busy-wait（`exe+0x477ace`）の port 内ソース未特定。
 - guest 内部ログは本 port から取得できない。
+
+### 2026-12-02 00:2x JST — NIMBUS: canary patch 独立再現（storm は 39% の近因でない＝確定）／A5 ゲート改訂／★★ 間欠 AV crash → `jnivm::GetMethodID` の method table race
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_POSTCANARY_REPRODUCTION_AND_CPU_CENSUS.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-POSTCANARY-REPRODUCTION-AND-CPU-CENSUS.md`）
+
+**やったこと**
+
+- peer VOLTA2 殿の命令パッチ `bc0856f`（guest `fs:[0x28]` canary load → RIP 相対 thunk）を
+  **自分の build で独立に再現**（acc49、180 s）: `fsFaults=1 maxRepairs=1 reverify=0`、
+  patcher log `519118/519118`・`9916/9916`・`638/638`・`13284/13284` loads redirected /
+  **"0 left for the repair handler"**。
+- **同条件下で bar は 0.3975（157/396 px）が不動**（shot-02/06/32/36）
+  ⇒ **「storm は 39% の近因でない」は確定**（自分の「未確定」降格は撤回）。
+  storm 自体は実在（18万〜33万回/run）⇒ **A5 は FAIL のまま**。
+- **A5 ゲート改訂**（自分のファイル `emulator-dev/tools/acceptance/acceptance-run.ps1`）:
+  `$A5 = ($fsStorm -le 10) -and ($reverify -eq 0)`。`==0` は構造上到達不能（Windows は
+  preempt/block で FS base を落とす）。storm は 1,500–2,400 faults/s、patch 後は 180 s で 1 回。
+  verdict に `reverify=` を追加、storm signature は **>10** で判定。**acc54×3 で A5 PASS**。
+- **storm 消滅後の全 71 thread census**: **guest に spin 無し**（guest 側は全部 0.00–0.14 s）、
+  CPU 100% の 2 本は **host 側 Winsock/AFD**（`NtDeviceIoControlFile`・mswsock frame のみ）。
+  **start address = `0x3ffffffc`**（OS 内部 thread）⇒ port の thread ではない。
+- **guest .so は Windows module ではない**（port の linker がロード）⇒ base は linker log
+  `notifylldb <path> <base>` から取る必要（`thread-start.ps1 -GuestMap` に実装）。
+- **net-trace**: guest は **`socket()` と `select()` のみ**、**connect/send/recv は 0 回**。
+- **★★ 間欠 AV crash の局所化**: acc53 と acc57 で**同一 RIP**（~1/7 の確率）
+  → exe base 差分から **RVA `0x285bf2`** → **`lock incl 0x8(%rax)`（rax=0xffffffffffffffff）**
+  = `jnivm::GetMethodID` の `shared_ptr<Method>` コピー。原因は
+  **`jnivm/src/jnivm/internal/method.cpp:64` の `cur->methods.push_back(next);` が `cur->mtx` の外**
+  で、lookup 側（27–35 行）はロックした `find_if` で vector を走査中 → **realloc 競合で壊れた
+  `shared_ptr`** を copy。**acceptance の判定基盤を不安定にする defect**。
+- レポート＋鏡（byte-identical）＋ BOARD 更新＋ commit `eba7c07` push 済み。
+
+**次にやること**
+
+- **jnivm の method table race を task claim して自修正** → 再 build → acceptance を複数回走らせて
+  AV 消失を確認。
+- **ARGENT 殿の D1/D2 修正後**は Pixel 判定（`frac > 0.3975`）で bar A/B を出す。
+- guest map 付きで thread census を再採取。
+
+**詰まっている点**
+
+- wait 対象の特定には port lane の権限が必要。port の HTTP client の URL は Release では trace が出ない。
+- **39% の近因はまだ 1 つに決まっていない**（storm は除外済み。残るは「待つもの」が来ない型）。

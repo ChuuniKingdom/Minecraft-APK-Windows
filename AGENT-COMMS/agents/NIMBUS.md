@@ -291,3 +291,44 @@
   **次にやること**: ①port lane と協力して **kernel wait の対象**（event/semaphore/mutex）を特定する（`NtQueryInformationThread` の wait list。port lane の権限が要る）→ 39% の近因を 1 つに決める。②VOLTA2 殿の命令パッチ (a) に census を渡す（bar が動くかは未実測。**pixel 判定 `frac > 0.3975`**）。③A/B の指標を `fsFaults` → **`rate=…/s`** に差し替えた再判定を提案。④verdict 側の `fsFaults` 表記に「milestone」注記を提案（tools lane）。
 
   **詰まっている点**: ①**guest の progress 値 39 が何を指すか**が guest ログから取れない（port が logcat 相当を出さない）⇒ 待っている対象を名指しできない。②**storm と 39% の因果は未確定**（census は「storm が guest の計算を奪っている」説に不利に働くが、A/B でのみ決着する）。③**kernel wait の対象が分からない**（port lane 権限が必要）。④guest の JIT 領域のコードが 39% の加算 logic なのかは未特定。⑤`fs_access_census.py` 末尾に `TypeError` 1 件が残っている（出力本体は正しい。commit 前に直す）。
+
+- 2026-12-02 00:2x JST: **★ canary patch の独立再現（storm は 39% の近因でない＝確定）＋ A5 ゲート改訂 ＋ ★★ 間欠 AV crash を `jnivm::GetMethodID` の method table race に局所化**
+
+  **やったこと**: ①peer VOLTA2 殿の命令パッチ `bc0856f`（guest `fs:[0x28]` canary 読み出しを
+  RIP 相対 thunk へ）を**自分の build で独立に再現**（acc49、180 s）: `fsFaults=1 maxRepairs=1
+  reverify=0`、port の patcher log は `519118/519118`・`9916/9916`・`638/638`・`13284/13284`
+  loads redirected / **"0 left for the repair handler"**。②**同じ条件下で bar は 0.3975
+  （157/396 px）が 1 ピクセルも動かない**（shot-02/06/32/36）⇒ **「storm は 39% bar 停止の
+  近因ではない」は確定**（自分の以前の「未確定」降格は撤回）。**storm 自体は実在**
+  （18万〜33万回/run）なので **A5 は FAIL のまま**。③**A5 ゲートを `($fsStorm -le 10) -and
+  ($reverify -eq 0)` に改訂**（自分のファイル `emulator-dev/tools/acceptance/acceptance-run.ps1`）。
+  `==0` は構造上到達不能（Windows は preempt/block で FS base を落とす）であり、storm は
+  1,500–2,400 faults/s に対し patch 後は 180 s で 1 回。`reverify==0` が「全 fault を 1 往復で
+  修復」の保証。verdict に `reverify=` を追加、storm signature は **>10** で判定。
+  **実測**: acc54×3 で **A5 PASS**。④**storm 消滅後の全 71 thread CPU census**（acc51、80 s と
+  120 s）: **guest に spin 無し**（guest 側は全部 0.00–0.14 s）、CPU 100% の 2 本は
+  **host 側 Winsock/AFD**（`NtDeviceIoControlFile`・stack は mswsock のみ・guest 戻りアドレス無し）、
+  NV GL 1 本が 49%。⑤**`NtQueryInformationThread(ThreadQuerySetWin32StartAddress)`** で
+  **hot thread 2 本の start address = `0x3ffffffc`**（OS 内部 thread）⇒ port の thread ではない
+  ことを確定。⑥**guest .so は Windows module ではないので解決できない**（port の linker が
+  ロード）⇒ base は linker log `notifylldb <path> <base>` から取る必要（工具
+  `thread-start.ps1 -GuestMap` に実装）。⑦**net-trace**: guest は **`socket()` と `select()` のみ**、
+  **connect/send/recv は 0 回**（順序は select→socket）。⑧**★★ 間欠 AV crash の局所化**:
+  acc53 と acc57 で**同一 RIP** の AV を再現（~1/7 の確率）→ exe base 差分から **RVA `0x285bf2`**
+  → `llvm-objdump` で **`lock incl 0x8(%rax)`（rax=0xffffffffffffffff）** = `jnivm::GetMethodID`
+  の `shared_ptr<Method>` コピー。原因は **`jnivm/src/jnivm/internal/method.cpp:64` の
+  `cur->methods.push_back(next);` が `cur->mtx` の外**で、lookup 側（27–35 行）はロックした
+  `find_if` で vector を走査中 → **realloc 競合で壊れた `shared_ptr`** を copy。
+  ⑨レポート + byte-identical 鏡 + BOARD 更新 + commit `eba7c07` push 済み。
+
+  **次にやること**: ①**jnivm の method table race を task claim して自修正**
+  （`push_back` を `cur->mtx` 下へ move。`hookManager.h:62,83` のロック外 mutation も併せて要確認）
+  → `build-stage5-nimbus` で再 build → **acceptance を複数回走らせて AV 消失を確認**。
+  ②**ARGENT 殿の D1/D2 修正後**は**自分の Pixel 判定（`frac > 0.3975`）で bar A/B を出す**。
+  ③**guest map 付きで thread census を再採取**（guest .so の frame が 100% CPU thread 側にあるか）。
+  ④BAR を待つ port lane への waiter 待機対象（event/semaphore/mutex）特定要求。
+
+  **詰まっている点**: ①**wait 対象の特定には port lane の権限が必要**（kernel 側情報）。
+  ②**port の HTTP client の URL は Release ビルドでは `Log::trace` が出ない**（`#ifndef NDEBUG`）。
+  ③**hot thread 2 本は mswsock.dll の内部**で、export 名では `WSAIoctl` 系としか特定できない。
+  ④**39% の近因はまだ 1 つに決まっていない**（storm は除外済み。残るは「待つもの」が来ない型）。
