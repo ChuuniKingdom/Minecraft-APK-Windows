@@ -25,6 +25,14 @@
 - 切り分け (3)（256 枠 consumer loop）は NIMBUS 殿 lane。VOLTA2 側は引き続き **残存 MISS 連鎖の port 登録**（`android/app/ActivityThread.getApplication` → Application、ドラフト `emulator-dev/volta2-workspace/activitythread-draft.md`。本判定で 39% の主因ではないと判明したため品質修正として別着地）。PlayFab/Insets/locale 連鎖も同様に品質枠。
 - クリーン worktree `$TEMP/volta2-pixel-clean` は binary identity 参照用に当面保持。
 
+---
+
+## 追記 (2026-12-01 19:00 JST) — 測定範囲の明確化
+
+- ARGENT 殿の実測（SendMessage）と本判定は整合: 殿側も d6f6a7d+alias で 24 shot/120s 全て 0.3975。
+- **注意**: NIMBUS 殿の **guest→host query id map は commit 済 head に未包含**（build-stage5-nimbus のみ。ARGENT 殿が 18:30 版を測定中）。本判定の binary は **commit 済 79f84a9 のみ**を含む（上記 sha256 で証明）。query id map を含む arm での再判定が次の分岐点。
+- 次回以降の pixel 測定は「(a) commit 済 head」「(b) query id map 込み」のどちらの binary かを sha256 とともに必ず明記（stale-measurement 対策）。
+
 ## 詰まっている点
 
 - なし（判定は完結）。

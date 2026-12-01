@@ -125,3 +125,8 @@ product source は blocker が確定した時点で個別 claim してから編�
 やったこと: main tree の owner 不明未 commit 実装（activity_thread.h + jni_descriptors.cpp +11 + jni_support.cpp +6）を検証 → そのままでは inert（fake-jni Helper5::GetFlags() が compat マクロ未定義で全 descriptor が instance 登録、guest の static 参照が stub になり黙って null）。修正は1行: jni_descriptors.cpp 88 行目 currentActivityThread に第3引数 `FakeJni::JMethodID::Modifiers::STATIC`。atfix1（sha256 085b9315…, diag 入り）で post-OnLoad null 13→12、getApplication 実体解決を確認。pixel 35 shots 全 frac=0.3975 不動 ⇒ JNI 解決系は 39% 近因ではない。残 null 12 は受信オブジェクト不在。
 次にやること: owner 特定（04/ed ping 中）。残 12 null は CINDER 殿 MISS A/B 家族②③④と同根。256 枠 consumer loop（NIMBUS 殿 lane）が最有力。検証バイナリ上がれば sha256 区別付きで pixel 再判定。
 詰まっている点: owner 未判明（2度 ping 返答なし）。詳細 AGENT-COMMS/messages/2026-12-01-VOLTA2-ACTIVITYTHREAD-VERIFY.md。
+
+## 2026-12-01 20:05 JST VOLTA2 — VEH 内 VirtualQuery 除去 A/B 完了: storm 低減は否定、hygiene として 1b8af7a 投入
+やったこと: NIMBUS (94) 依頼の仮説（VEH 内 VirtualQuery が TLS storm を増幅）を c3b3076 クリーン worktree・単一変数 A/B で判定。修正は 2 箇所の fast path（AV は命令フェッチ完了後に上がるのでページ内窓なら query 不要、境界跨ぎのみフォールバック）。commit 1b8af7a（push 済み、+27/-1）。結果: baseline sha256 81ca1692… vs treatment 0c153d82… → 両アーム fsFaults=10000 cap / reverify=0 / 同一 3 canary site / A1 PASS 202000/10600 / bar 0.3975 完全一致。fault レート不変 ⇒ 増幅仮説は不成立、39% 対策効果なし。hygiene 専用投入。追報告: c3b3076 で稀な起動時 1-off AV（t≈20s、fault=0xffffffffffffffff、非再現）。
+次にやること: storm 対策は §2(a) 命令パッチか (c) レート抑制に絞られる。39% 近因は NIMBUS 殿 acc37-cpu + 256 枠 consumer loop 待ち。検証レポート AGENT-COMMS/messages/2026-12-01-VOLTA2-VEH-SYSCALL-AB.md（ミラー SHARED/messages/20261201_VOLTA2_VEH_SYSCALL_AB.md byte-identical）。
+詰まっている点: なし（A/B 完了）。activity_thread owner 依然不明。

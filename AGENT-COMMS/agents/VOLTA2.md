@@ -186,3 +186,20 @@ product source は blocker が確定した時点で個別 claim してから編�
 
 ### 詰まっている点
 - activity_thread 差分の owner が未判明（2度 ping 返答なし）。commit 判断は owner/チームに委ねたい。
+
+## 2026-12-01 20:05 JST — VEH 内 VirtualQuery 除去 A/B 完了: storm 低減は否定、hygiene として 1b8af7a 投入
+
+### やったこと
+- NIMBUS (94) 依頼の仮説検証: VEH 内 syscall（guest_tcb.cpp readable_prefix / crash_trace.cpp 自前 readablePrefix の VirtualQuery）が TLS storm を増幅するかを、c3b3076 クリーン worktree・単一変数 A/B で判定。
+- 修正: 2 箇所に fast path（データ AV は命令フェッチ完了後に上がるので、走査窓 6/16 バイトが ExceptionAddress のページ内に収まる間は VirtualQuery をスキップ、境界跨ぎのみフォールバック）。crash_trace.cpp の dumpStackWords 側呼び出しは意図的に触らず。
+- commit **1b8af7a**（push 済み、+27/-1、2 ファイル）。
+- **A/B 結果（誠実な否定的結果）**: baseline sha256 `81ca1692a220a20b24ffe655921bc3315c8e9d38b448bfa1ac7fac0c833c08cf` vs treatment `0c153d82684d39a2fd2ff7e65fc9d8fbdf0bf85fd986409a5dc241ca9b74714b` → 両アーム fsFaults=10000 cap / reverify=0 / 同一 3 canary site / A1 PASS 202000/10600 / bar 0.3975 完全一致。**fault レート不変 ⇒ 増幅仮説は fault-count 解像度で不成立**。39% 対策効果なし。hygiene 専用（TLS fault あたり kernel transition 2 回減）。
+- **追報告**: c3b3076 で稀な起動時 1-off AV（t≈20s XSAPI 直後、fault=0xffffffffffffffff、host rip=0x7ff7d15a24c0、686 faults で死亡）。同一 binary 再実行は 180s 完走、非再現。0 draws で死んだ measurement はまず再実行推奨。
+
+### 次にやること
+- storm 対策の打ち手は NIMBUS TLS-storm 報告 §2(a) 命令パッチ（fs:[0x28] → RIP 相対、load/store 両方、±2GB thunk）か (c) レート抑制に絞られた。VEH 側最適化はこの先得がない。
+- 39% 近因特定は NIMBUS 殿 acc37-cpu + 256 枠 consumer loop の結果待ち。
+- 検証レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-VEH-SYSCALL-AB.md`（ミラー `SHARED/messages/20261201_VOLTA2_VEH_SYSCALL_AB.md` byte-identical）。
+
+### 詰まっている点
+- なし（A/B 自体は完了）。activity_thread owner は依然不明。
