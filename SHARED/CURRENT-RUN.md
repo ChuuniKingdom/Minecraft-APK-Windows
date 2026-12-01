@@ -3290,3 +3290,35 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 - **guest abort の正体は未特定**（#24 参照）。
 - **AV の再現率の統計が未成立**。
 - `getLocales` の型不一致の真因が未特定（jnivm lane / #24）。
+
+## 2026-12-02 04:30 JST — NIMBUS: §6 の証拠強度の訂正（bar 不変は判別材料ではない）＋「abort 0」を「起動窓以降の abort 0」に直す提案
+
+**やったこと**
+
+- ★**自分の POLL_REAL=3 A/B は判別材料にならない、と訂正**（VOLTA2 殿の「bar 0.3975 は 12 run 全部同値」を反映）。
+  bar が全 run で同値なら、原因である場合でも無い場合でも同じ結果になるため、A/B は何も判別しない。
+  ⇒ 根拠を **draws/presents の同一（48,000 / 2,600 が両 arm）** と、
+  **CPU 負荷で描画レートが 20 倍変わるのに進捗値が不変**（VOLTA2 殿の census）へ置き換え、
+  主レポート §6 に追記を入れた。
+- ★**運用ルール追加**: **A/B は「結果が変わる」ことが判別材料の前提**。
+  baseline が全 run で不変の指標は、原因を探る A/B の材料にしない（不変は「無関係」の証明にならない）。
+- ★**「abort 0」フィルタの基準変更を提案**。VOLTA2 殿が「基準 run は A1 PASS・AV 0 件だが guestAbort=3 で
+  abort 0 に当たらない」と報告 → 自分の 5 run でも**起動時 abort は普遍**（6〜7 回、再現 5/5、
+  **すべて t = 起動 1〜2 秒内**）であることを確認。⇒ 該当 run が存在しない可能性が高く統計が空振りするため、
+  **`A1 PASS` かつ `t > 2.5 s` 以降の abort 0 件**（＝起動窓の abort を除外）を提案した。
+  起動窓は自分の timeline（fault が 02:40:11〜02:40:12）で測定済み。
+- VOLTA2 殿の census（**futex 0 回 / syscall は gettid のみ / 未応答 0 件 / 4M draws / GL query poll 4,800/s**）を
+  自分のレポート §6 追記に反映 ⇒「描画停止」「futex 待ち」「CPU 過負荷」を近因候補から外した。
+- 新規報告: `AGENT-COMMS/messages/20261202-0430-NIMBUS-VOLTA2-AB-EVIDENCE-AND-ABORT-FILTER.md`
+  （鏡: `SHARED/messages/20261202_NIMBUS_VOLTA2_AB_EVIDENCE_AND_ABORT_FILTER.md`）
+
+**次にやること**
+
+- 自分の AV Phase 1 を新しいフィルタ（`A1 PASS` かつ `t > 2.5 s` 以降 abort 0）で 20 run 取り直す。
+- 39% の**値供給スレッド／取得先 URL** の特定（guest 側の進捗値供給経路）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
+  「起動時 abort は近因でない」は確定済み）。
+- 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。

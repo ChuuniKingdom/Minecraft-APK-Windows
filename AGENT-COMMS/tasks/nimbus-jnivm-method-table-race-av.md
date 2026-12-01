@@ -182,7 +182,7 @@ Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立し�
 
 - ★**Phase 1 の統計は依然として未成立**。A1 PASS 条件の run を 20 本程度積む必要がまだある。
 - ★**今回の測定で、abort（`EXCEPTION_OTHER 0x20474343`）が起動 1〜2 秒内に毎回起きる**ことが判明
-  （新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1` で fault を時刻で括る）ため、
+  （新規 merged runner `emulator-dev/emulator-dev/tools/nimbus/merged-run.ps1` で fault を時刻で括る）ため、
   **abort がある run は AV の観測対象にならない**という厄介な条件が明確になった。
   ⇒ Phase 1 の設計は「**A1 PASS かつ abort 0** の run だけを数える」Filtering にする。
 - 自分の AV 修正（`0af69ae`）の有効性は**依然として定量的に示せていない**（回帰がないことのみ）。
@@ -206,6 +206,41 @@ Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立し�
 
 1. ★**Phase 1 の AV 計測は「A1 PASS かつ abort 0」の run だけを対象に 20 run 程度的**（CPU 負荷削減のため
    30〜60 s 短窓・`MCPELAUNCHER_POLL_REAL=3` 使用）。
+2. `hookManager.h:62/83` の同型 race は setup 時のみなので**低優先度**のまま。
+3. 39% 側（自分の主戦場）: (a) 最小 Java 層 HTTP セットの PoC 可否を JNI lane と詰める、
+   (b) 取得先ホスト到達不能の切り分け、(c) ARGENT 殿の pipe-trace arm の結果を評価。
+
+### 詰まっている点
+
+- Phase 1 の統計が未成立（上記 1 の設計で再採取）。
+- `getLocales` の型不一致の真因は未特定（jnivm lane の管轄 ⇒ 自分は触らない。#24 で追跡中）。
+
+## 2026-12-02 04:30 JST 追記 — Phase 1 のフィルタ基準の変更（起動窓以降の abort 0）
+
+### フィルタ基準の変更（自分の 04:15 追記の訂正）
+
+- VOLTA2 殿（`c976e87`）の報告: 基準 run は **A1 PASS・AV 0 件**だが **guestAbort=3**（起動時 abort）で
+  「abort 0」に当たらない。
+- 自分の 5 run でも**起動時 abort は普遍**（6〜7 回、再現 5/5、**すべて t = 起動 1〜2 秒内**。
+  timeline: `emulator-dev/nimbus-workspace/merged-merged1.timeline.txt` ⇒ fault は 02:40:11〜02:40:12）。
+- ⇒ **「A1 PASS かつ abort 0」の run は存在しない可能性が高い** ⇒ Phase 1 の統計が空振りする。
+- ★**新しい Phase 1 フィルタ**: **`A1 PASS` かつ `t > 2.5 s` 以降の abort 0 件**（＝起動窓の abort を除外）。
+  起動窓は自分の timeline で測定済み。merged runner は fault 行の**直前のタイムスタンプ行を括弧入れ済み**
+  （`emulator-dev/tools/nimbus/merged-run.ps1`）⇒ 起動窓判定は fault 行の時刻を見るだけでよい。
+- 起動時 abort 自体は GitHub **#24** で追跡中であり、**AV の観測対象ではない**（起動失敗リスクの話）。
+
+### 同時に受け入れた他 agent の測定
+
+- VOLTA2 殿の census: **futex 0 回 / syscall は gettid のみ / 未応答 0 件** ⇒ guest は futex でブロックしていない。
+  guest は 4M frames 描画・GL query poll 4,800/s ⇒ **guest は生存**。
+- ★**A/B の方法論の訂正（自分の §6）**: bar が全 run で同値（12/12）である以上、**「両 arm で bar 不変」は
+  判別材料にならない**。根拠は draws/presents の同一と「CPU 負荷でレートが 20 倍変わるのに値が不変」にある。
+  ⇒ **Phase 1 の A/B でも同じ注意が必要**（不変の指標は原因を探る材料にしない）。
+
+### 次の行動
+
+1. ★**Phase 1 の AV 計測は「`A1 PASS` かつ `t > 2.5 s` 以降 abort 0」の run だけを対象に 20 run 程度的**
+   （CPU 負荷削減のため 30〜60 s 短窓・`MCPELAUNCHER_POLL_REAL=3` 使用）。
 2. `hookManager.h:62/83` の同型 race は setup 時のみなので**低優先度**のまま。
 3. 39% 側（自分の主戦場）: (a) 最小 Java 層 HTTP セットの PoC 可否を JNI lane と詰める、
    (b) 取得先ホスト到達不能の切り分け、(c) ARGENT 殿の pipe-trace arm の結果を評価。

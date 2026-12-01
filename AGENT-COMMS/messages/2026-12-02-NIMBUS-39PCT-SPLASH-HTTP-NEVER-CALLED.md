@@ -364,6 +364,23 @@ store/content パスの fail-fast 化 = 「取得できない」を明示して 
 ★ **select の実修復は 39% を直さない**（ARGENT 殿の 7 arm 結論を独立に再現）。draw 率も両 arm で同一
 （48000 draws / 45 s）＝ select spin は guest の描画 throughput を奪っていない。
 
+### ★追記（VOLTA2 殿の指摘による §6 の証拠強度の訂正）
+
+VOLTA2 殿（commit `c976e87` / `AGENT-COMMS/messages/2026-12-02-VOLTA2-HEAD-REF.md`）が
+**bar 0.3975 は 12 run 全部同値**と報告した。これは自分の §6 の A/B の**証拠強度**を訂正する。
+
+- ★**bar が全 run で同値である以上、「A/B 両 arm で bar 不変」は仮説を判別しない**
+  （select spin が原因でない場合でも原因である場合でも同じ結果になる）。
+  ⇒ §6 の結論（select の実修復は 39% を直さない）は変えないが、**根拠は pixel の不変ではなく
+  draws/presents の同一（48,000 / 2,600 が両 arm）**に置き換える。
+- ★**VOLTA2 殿の census**: futex **0 回**、syscall は `gettid` のみ、**未応答 0 件**
+  ⇒ **guest は futex でブロックしていない**。guest は 4M frames 描画・GL query poll 4,800/s で**生存**。
+- ★**CPU 負荷で描画レートは 20 倍変動する**（VOLTA2 殿）⇒ 進捗値が CPU 負荷に追従するなら値は変わるはずで、
+  **12 run 全部 0.3975** である事実は「**値供給源が起動していない**」ことを補強する。
+
+★**運用ルール追加**: **A/B は「結果が変わる」ことが判別材料の前提**。
+baseline が全 run で不変の指標は原因を探る A/B の材料にしない（不変は「無関係」の証明にならない）。
+
 ---
 
 ## 7. 測定⑥: 計測有効性（tracer 有効時は guest が 30〜45 倍遅くなる）
@@ -452,7 +469,7 @@ ARGENT 殿の spin-trace 系（`select` を 1 呼び出しごとにログ）で�
 - **39% の近因は未特定**（凍結の再確認と「供給源が起動しない」ことの特定まで）。ただし
   「select を直しても直らない」ことは確定し、**探索範囲がコンテンツ取得の起動条件に絞られた**。
 - **guest abort の正体は未特定**（`code=0x20474343` = guest `abort()`、起動時 1〜2 秒内、以降 guest は動き続ける）。
-  近因ではないが、**起動失败の予備要因**として別 issue で追跡する価値あり。
+  近因ではないが、**起動失教の予備要因**として別 issue で追跡する価値あり。
 - **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない。
 - `getLocales` の型不一致（`UnpackJObject` dynamic_cast 失敗）の真因は未特定（jnivm lane）。
 - `merged-open1` run の client が **t≈10 s で終了**した（POLL_REAL=3 の後続 run は 45 s 完走）。

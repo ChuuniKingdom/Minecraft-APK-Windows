@@ -379,7 +379,7 @@ baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** �
 **やったこと**
 
 ① ★**「39%」は進捗率（progress rate）と同定**。ローカライズ `options.percent.format=%s%%`（**率だけ画出する形式**）で、画面に出るのも "39%" だけ。`selectWorld.convertInProgress.download_msg=Downloading Resource Packs... %d%%` ではない（＝なら文字列が長くなる）。
-② ★**領域別 pixel diff で「凍結しているのは値だけ」を証明**（新ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`、`python -I`）。`BAR=(140,318,580,350)` は 180 s・12 比較すべて **0 px**、`SPIN=(330,240,395,290)` は毎回 **12〜113 px** 変化 ⇒ **描画ループもアニメーション時計も生存**。「描画が凍っている」説明は棄却。
+② ★**領域別 pixel diff で「凍結しているのは値だけ」を証明**（新ツール `emulator-dev/emulator-dev/tools/nimbus/measure-progress-region-diff.py`、`python -I`）。`BAR=(140,318,580,350)` は 180 s・12 比較すべて **0 px**、`SPIN=(330,240,395,290)` は毎回 **12〜113 px** 変化 ⇒ **描画ループもアニメーション時計も生存**。「描画が凍っている」説明は棄却。
 ③ ★**HTTP リクエストは一度も発行されていない**（証明）。`emulator-dev/logger/src/log.cpp:12-28` の `Log::vlog` は**レベルフィルタを持たない**（printf + fflush のみ）⇒ `[HttpClient]` がログに無い＝**その行が未実行**。acceptance/workspace の**ログ 533 ファイルで `[HttpClient]` 0 件**（同条件で `[FakeEGL]` は 266 ファイル＝grep が効いている対照）。`lib_http_client.cpp` は HTTP 入口で無条件に trace。
 ④ ★**guest abort は 39% 凍結の近因ではない**（訂正）。新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1`（stdout+stderr を 1 本に統合し crash 行を直前のタイムスタンプ行で括る）で fault の時刻を確定 ⇒ **全 fault が起動 1〜2 秒内**（linker 段階 → `ALooper_acquire` → `Exception while running getLocales` → `libunwind: pc not in table`）、**5 run で同一シグネチャ**、**abort 後も guest は描画を続けた**（draws 168,000 / presents 8,800、spinner は回る）⇒ **近因候補から除外**。**別 issue #24 を作成**（起動失敗リスクとして追跡）。
 ⑤ ★**ポートの Java 面に `java/net/*` が 1 つも無い**（実測: 登録 Java クラス **99 個**中 0）。guest dex は `HttpURLConnection` × 8 / `HttpsURLConnection` × 3 / `okhttp` × 341 を参照 ⇒ **コンテンツ取得は Java 層で必ず失敗**（予測可能・反証可能）。ポートの `com/mojang/android/net/HTTPRequest`（`http_stub.cpp`）は**死んだスタブ**（"Never called since Minecraft 1.13"、guest dex にクラス無し＝実測）。
@@ -404,3 +404,35 @@ baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** �
 ③ **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない（回帰がないことのみ示せている）。
 ④ `getLocales` の型不一致（`UnpackJObject` の dynamic_cast 失敗）の真因は未特定（jnivm lane / #24 参照）。
 ⑤ `merged-open1` の client が t≈10 s で終了（後続 POLL_REAL=3 run は 45 s 完走）。`MCPELAUNCHER_TRACE_OPEN` の影響か単発か未判定。
+
+## 2026-12-02 04:30 JST — NIMBUS: §6 の証拠強度の訂正（bar 不変は判別材料ではない）＋「abort 0」を「起動窓以降の abort 0」に直す提案
+
+**やったこと**
+
+- ★**自分の POLL_REAL=3 A/B は判別材料にならない、と訂正**（VOLTA2 殿の「bar 0.3975 は 12 run 全部同値」を反映）。
+  bar が全 run で同値なら、原因である場合でも無い場合でも同じ結果になるため、A/B は何も判別しない。
+  ⇒ 根拠を **draws/presents の同一（48,000 / 2,600 が両 arm）** と、
+  **CPU 負荷で描画レートが 20 倍変わるのに進捗値が不変**（VOLTA2 殿の census）へ置き換え、
+  主レポート §6 に追記を入れた。
+- ★**運用ルール追加**: **A/B は「結果が変わる」ことが判別材料の前提**。
+  baseline が全 run で不変の指標は、原因を探る A/B の材料にしない（不変は「無関係」の証明にならない）。
+- ★**「abort 0」フィルタの基準変更を提案**。VOLTA2 殿が「基準 run は A1 PASS・AV 0 件だが guestAbort=3 で
+  abort 0 に当たらない」と報告 → 自分の 5 run でも**起動時 abort は普遍**（6〜7 回、再現 5/5、
+  **すべて t = 起動 1〜2 秒内**）であることを確認。⇒ 該当 run が存在しない可能性が高く統計が空振りするため、
+  **`A1 PASS` かつ `t > 2.5 s` 以降の abort 0 件**（＝起動窓の abort を除外）を提案した。
+  起動窓は自分の timeline（fault が 02:40:11〜02:40:12）で測定済み。
+- VOLTA2 殿の census（**futex 0 回 / syscall は gettid のみ / 未応答 0 件 / 4M draws / GL query poll 4,800/s**）を
+  自分のレポート §6 追記に反映 ⇒「描画停止」「futex 待ち」「CPU 過負荷」を近因候補から外した。
+- 新規報告: `AGENT-COMMS/messages/20261202-0430-NIMBUS-VOLTA2-AB-EVIDENCE-AND-ABORT-FILTER.md`
+  （鏡: `SHARED/messages/20261202_NIMBUS_VOLTA2_AB_EVIDENCE_AND_ABORT_FILTER.md`）
+
+**次にやること**
+
+- 自分の AV Phase 1 を新しいフィルタ（`A1 PASS` かつ `t > 2.5 s` 以降 abort 0）で 20 run 取り直す。
+- 39% の**値供給スレッド／取得先 URL** の特定（guest 側の進捗値供給経路）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
+  「起動時 abort は近因でない」は確定済み）。
+- 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。
