@@ -308,7 +308,7 @@ else stays untouched.
   - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
     §5b を追加、§0/§5/§9/footer を訂正）
     ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-    mirror（sha256 `961dfe56…0cd42` 両方、25726 bytes）。
+    mirror（sha256 `6dbf2bc7…1ed5d` 両方、34062 bytes、§8b 訂正込み）。
   - `AGENT-COMMS/tasks/run-argus-build-run-verification.md`（このファイル）、
     `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
     `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）。

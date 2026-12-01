@@ -315,18 +315,37 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   投出点 `jnivm/include/jnivm/jnitypes.h:349`（`UnpackJObject<T>` の
   `dynamic_cast<T*>` 失敗）／入口 `jnitypes.h:393` の `JNICast`。
   ポートで登録されている `getLocales` は `Configuration::getLocales` 1 個だけ
-  （`src/jni/jni_descriptors.cpp:586`）。引数 0 なので落ちるのは **receiver の
-  unpack**、すなわち **guest が渡した receiver はポートの `Configuration` では
-  ない**。理由は明白: **`src/` に `getResources` / `getConfiguration` が 1 つも無い**
-  （grep 0 件）＝ `Context` → `Configuration` への経路が未実装。
-  ⇒ **PHOENIX 殿（JNI lane）へ `Context/ContextWrapper.getResources().getConfiguration()`
-  の実装を提案**（`LocaleList` / `Locale` は `vm.registerClass<>` 済み・クラス名重複なし）。
+  （`src/jni/jni_descriptors.cpp:586`、**インスタンスメソッド**）。
+  引数 0 なので落ちるのは **receiver の unpack**、すなわち
+  **guest が渡した receiver はポートの `Configuration` ではない**。
+  ★**訂正（04:40）**: 当初「`src/` に `getResources` / `getConfiguration` が無い
+  （grep 0 件）＝ `Context` → `Configuration` の経路が未実装」と推論したが、
+  **CINDER 殿の NUL 終端・完全一致の測定で否定**（guest 自身は
+  `getResources` / `getConfiguration` を**叩いていない**）⇒ **自分の旧提案は撤回**。
+  実際の機構（現行ツリーを直接読んで確認）:
+  `src/jni/jni_support.cpp:344-350` が
+  `NewObject(c, ctr)`（`c` = `com/google/androidgamesdk/Config`）で作った
+  **Config オブジェクト**を `javaConfig` として guest に渡しており、
+  `src/jni/activity_thread.h:61-85` の `AgsdkConfig` は
+  `Configuration` と**同じ 17 フィールド**を持つ
+  （コメントも「guest reads the android/content/res/Configuration field set
+  directly off the Config object」）。
+  ⇒ **guest は Config オブジェクトを `android/content/res/Configuration` として
+  使い回しており、`getLocales`（`Configuration` のインスタンスメソッド）の
+  receiver の `dynamic_cast<Configuration*>` が失敗する。**
+  **⇒ 正案（コスト順）**: 案 A `getLocales`/`setLocales` を **STATIC** 化
+  （receiver を unpack しないので型に依存せず throw を消せる）／
+  案 B `AgsdkConfig` を `Configuration` から継承（重複 17 フィールドは一本化）／
+  案 C 17〜18 フィールドを JNI field descriptor として登録
+  （`fontWeightAdjustment` を含む、`SDK_INT=32` vs guest の 30 の不整合を先に決める）。
   なお **「Exception while running」の文字列はポートのソースにも計測 binary の
   `.obj` にも 1 件も無い**（＝guest 自身のログ。log ブリッジ経由）ので
   guest は握り潰してEHを続行している。**同じ run で guest abort `code=0x20474343` が 2 回。**
+  ★NIMBUS 殿の merged timeline（04:05）では **その例外と同一スレッド (tid=9728)
+  の abort が同一秒**に出る ⇒ 型不一致を直せば abort も消える可能性。
 - 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-  （sha256 `961dfe5673d32f7d8e79cbb9471f7d2d1fe2a0966907c21327ccd5452ed0cd42` 両方、25726 bytes）。
+  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み）。
   証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
 
 ### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
@@ -365,9 +384,12 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
 ## 次にやること
 
 0. **★ 2026-12-02 02:40 時点の最優先（上位 2 項目を差し替え）**:
-   - **(1) PHOENIX 殿（JNI lane）へ `Context` / `ContextWrapper.getResources().getConfiguration()`
-     の実装を提案**（`src/` に `getResources` / `getConfiguration` が 1 つも無い＝
-     guest がポートの `Configuration` インスタンスを receiver として渡せない）。
+   - **(1) PHOENIX 殿（JNI lane）へ `getLocales` の receiver 型不一致の正案を提示**
+     （旧案 `Context.getResources().getConfiguration()` は §8b で撤回済み）。
+     正案: **案 A** `getLocales`/`setLocales` を **STATIC** 化（最小・型に依存しない）／
+     **案 B** `AgsdkConfig` を `Configuration` から継承（重複 17 フィールドは一本化）／
+     **案 C** 17〜18 フィールドを JNI field descriptor として登録
+     （`fontWeightAdjustment` を含む、`SDK_INT=32` vs guest の 30 の不整合を先に決める）。
      判定基準: `[JNIVM]: Exception with Message 'Invalid Reference, Unexpected Type'`
      が **0 件**、guest abort `code=0x20474343` が **0 件**、
      かつ print capture の bar が **157 px を超える**。
