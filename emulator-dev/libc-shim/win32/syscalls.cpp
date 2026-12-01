@@ -19,6 +19,7 @@
 //     handle behind the fd with the one we recorded.
 #include "abi.h"
 #include "guest_tcb.h"
+#include "spin_trace.h"
 #include "wait_trace.h"
 
 #include <algorithm>
@@ -98,6 +99,71 @@ bool fd_is_socket(int fd) {
     int length = sizeof(type);
     return getsockopt(static_cast<SOCKET>(handle), SOL_SOCKET, SO_TYPE,
                        reinterpret_cast<char*>(&type), &length) == 0;
+}
+
+// Readiness probe for a non-socket descriptor.
+//
+// Same contract as the host poll shim's pollshim_probe_pipe(), kept local so
+// this file does not have to pull in the host-side <poll.h>:
+//    1 -> data available
+//    0 -> the pipe is empty
+//   -1 -> the write end is closed (broken pipe)
+//    2 -> not a pipe at all (a regular file, for instance)
+//
+// WaitForSingleObject() on an anonymous pipe's read handle returns
+// WAIT_OBJECT_0 even when the pipe is empty, so PeekNamedPipe() is the
+// reliable probe.
+int probe_pipe_readiness(int fd, short events, unsigned long* pipe_avail = nullptr) {
+    intptr_t handle = _get_osfhandle(fd);
+    if (handle == -1)
+        return 2;
+    HANDLE h = reinterpret_cast<HANDLE>(handle);
+    DWORD avail = 0;
+    if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+        if (pipe_avail)
+            *pipe_avail = avail;
+        if (avail > 0)
+            return (events & 0x1) ? 1 : 0;
+        return 0;
+    }
+    if (GetLastError() == ERROR_BROKEN_PIPE)
+        return -1;
+    return 2;
+}
+
+// ARGENT 2026-12-01 (opt-in arm): epoll_wait has to actually wait.
+//
+// The guest's scheduler calls epoll_wait(epfd, ev, 128, -1) at
+// libminecraftpe.so+0x87445d1 and expects to be woken when a descriptor
+// becomes readable.  The old code never slept for a socket-less set and
+// reported every non-socket descriptor as ready, so the guest's scheduler
+// ran a hot loop (the "read 4 bytes from an fd" function at +0x87455a0 sits
+// in the same 4 KB region).
+//
+// The arm is off by default; with it off the old behaviour is unchanged.
+//
+// ARGENT 2026-12-02: the first version of the arm returned *no* events when
+// the bounded wait expired, and the guest then shut down cleanly (the
+// acceptance run reported "client exited code=0" after 8-15 s instead of
+// running to the timeout): for the guest an empty epoll_wait(..., -1) means
+// "end of stream".  The arm is therefore a throttle: it waits for real
+// readiness, but when the wait times out it reports the very same set the
+// old code reported, so the guest-visible behaviour is unchanged and only
+// the CPU burn disappears.
+bool epoll_wait_sleep_arm() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_EPOLL_WAIT_SLEEP");
+        if (!value)
+            return false;
+        return strcmp(value, "1") == 0 || strcmp(value, "true") == 0 || strcmp(value, "on") == 0;
+    }();
+    static bool announced = false;
+    if (enabled && !announced) {
+        announced = true;
+        std::fprintf(stderr, "[shim-arm] epoll_wait_sleep=on (throttle, legacy set on timeout)\n");
+        std::fflush(stderr);
+    }
+    return enabled;
 }
 
 // Looks the instance up and rejects descriptors whose handle was closed and
@@ -279,11 +345,37 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
     std::vector<WSAPOLLFD> sockets;
     std::vector<size_t> socket_index;
     std::vector<size_t> always_ready;
+    std::vector<size_t> wait_fds;
+    const bool sleep_arm = epoll_wait_sleep_arm();
+    // ARGENT 2026-12-02: the first descriptor of the set, for the opt-in trace.
+    int trace_fd = -1;
+    int trace_kind = -1;
+    long trace_avail = -1;
     for (size_t i = 0; i < snapshot.size(); ++i) {
         const EpollEntry& entry = snapshot[i];
         if (entry.fd < 0)
             continue;
+        if (trace_fd < 0 && spin_trace_enabled()) {
+            // ARGENT 2026-12-02: the first descriptor of the set, for the
+            // opt-in trace.
+            unsigned long avail = 0;
+            int probe = probe_pipe_readiness(entry.fd, static_cast<short>(entry.events), &avail);
+            trace_fd = entry.fd;
+            trace_kind = probe == 2 ? 0 : 2; // 0 = other, 2 = pipe
+            trace_avail = probe == 2 ? -1 : static_cast<long>(avail);
+        }
         if (!fd_is_socket(entry.fd)) {
+            unsigned long avail = 0;
+            int probe = probe_pipe_readiness(entry.fd, static_cast<short>(entry.events), &avail);
+            if (sleep_arm) {
+                // A pipe is only ready when it really has data.  The old code
+                // reported every non-socket descriptor as ready, which turned
+                // the guest's epoll_wait(..., -1) scheduler into a hot loop.
+                if (probe == 0) {
+                    wait_fds.push_back(i);
+                    continue;
+                }
+            }
             // Regular files are always ready; linux would refuse them with
             // EPERM, but being permissive keeps the guest running.
             always_ready.push_back(i);
@@ -296,6 +388,12 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
         socket_index.push_back(i);
     }
 
+    // ARGENT 2026-12-02: name the guest call site (opt-in).
+    spin_trace_caller("epoll_wait", SHIM_CALLER_ADDRESS(),
+                      static_cast<unsigned long>(snapshot.size()),
+                      static_cast<unsigned long>(sockets.size()),
+                      trace_fd, trace_kind, trace_avail);
+
     std::vector<short> revents(snapshot.size(), 0);
     if (!sockets.empty()) {
         ULONG wait = timeout < 0 ? INFINITE : static_cast<ULONG>(timeout);
@@ -307,6 +405,42 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
         }
         for (size_t i = 0; i < sockets.size(); ++i)
             revents[socket_index[i]] = sockets[i].revents;
+    } else if (sleep_arm && !wait_fds.empty()) {
+        // Wait for the pipes to get data instead of reporting them ready.
+        // The wait is bounded so a guest that waits for a descriptor that
+        // never arrives still makes progress.
+        //
+        // ARGENT 2026-12-02: when the budget expires the descriptors fall
+        // back to the legacy "always ready" answer.  Reporting *no* events
+        // instead made the guest treat the wait as end-of-stream and shut
+        // down cleanly, so the fallback keeps the guest-visible set exactly
+        // as it was before the arm - only the spin is gone.
+        int budget = timeout < 0 ? 100 : (timeout > 100 ? 100 : timeout);
+        int waited = 0;
+        bool got = false;
+        for (;;) {
+            got = false;
+            for (size_t idx : wait_fds) {
+                int probe = probe_pipe_readiness(snapshot[idx].fd,
+                                                 static_cast<short>(snapshot[idx].events));
+                if (probe == 1 || probe == -1) {
+                    revents[idx] = static_cast<short>(snapshot[idx].events & 0x7);
+                    got = true;
+                }
+            }
+            if (got || waited >= budget)
+                break;
+            int slice = budget - waited;
+            if (slice > 50)
+                slice = 50;
+            Sleep(static_cast<DWORD>(slice));
+            waited += slice;
+            guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+        }
+        if (!got) {
+            for (size_t idx : wait_fds)
+                always_ready.push_back(idx);
+        }
     } else if (timeout > 0) {
         Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
         guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake

@@ -8,6 +8,13 @@
 
 #include <sys/poll.h>
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
 #include <game_window_manager.h>
 #include <log.h>
 #ifdef MCPELAUNCHER_ENABLE_ERROR_WINDOW
@@ -127,6 +134,39 @@ void FakeLooper::attachInputQueue(int ident, ALooper_callbackFunc callback, void
     inputEntry = EventEntry(-1, ident, 0, data, nullptr);
 }
 
+// ARGENT 2026-12-01 (opt-in arm): honour timeoutMillis in FakeLooper::pollAll.
+//
+// The guest's "SwappyChoreographer" thread calls ALooper_pollOnce(-1, ...) at
+// libminecraftpe.so+0x8884f96 as its only way to wait.  The old pollAll
+// polled every registered fd with a zero timeout and returned straight away,
+// so that thread ran a 100% CPU busy loop, and each iteration issued an AFD
+// NtDeviceIoControlFile through the poll shim (libc-shim/include/poll.h ->
+// getsockopt -> Winsock).  Two threads were measured burning 2.98s of CPU
+// per 3s window in exactly that syscall.
+//
+// The arm is off by default; with it off the old code path runs unchanged.
+static bool alooperBlockArm() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_ALOOPER_BLOCK");
+        if(!value)
+            return false;
+        return strcmp(value, "1") == 0 || strcmp(value, "true") == 0 || strcmp(value, "on") == 0;
+    }();
+    static bool announced = false;
+    if(enabled && !announced) {
+        announced = true;
+        fprintf(stderr, "[shim-arm] alooper_block=on (pollAll honours timeoutMillis)\n");
+        fflush(stderr);
+    }
+    return enabled;
+}
+
+// Milliseconds since an arbitrary origin, for the timeout bookkeeping.
+static long long nowMillis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 int FakeLooper::pollAll(int timeoutMillis, int *outFd, int *outEvents, void **outData) {
     if(associatedWindowCallbacks != nullptr) {
         associatedWindowCallbacks->startSendEvents();
@@ -141,7 +181,102 @@ int FakeLooper::pollAll(int timeoutMillis, int *outFd, int *outEvents, void **ou
     }
 
     bool hasCallback = false;
-    
+
+    if(alooperBlockArm()) {
+        // Wait like Android does: the caller passes a timeout and expects the
+        // call to block until an fd becomes ready or the timeout expires.
+        // The wait is sliced so the window's event pump keeps running - the
+        // guest has no other thread that calls ALooper_pollOnce for it.
+        const int sliceMs = 50;
+        long long deadline = 0;
+        if(timeoutMillis > 0)
+            deadline = nowMillis() + timeoutMillis;
+
+        // ARGENT 2026-12-02: prove that the arm is really running - the first
+        // measurement of this arm had no activation log, so "no change" could
+        // not be told apart from "the arm never engaged".
+        {
+            static unsigned long long armCalls = 0;
+            ++armCalls;
+            if(armCalls <= 5 || (armCalls % 10000) == 0) {
+                fprintf(stderr, "[shim-arm] alooper_block calls=%llu timeoutMillis=%d fds=%zu\n",
+                        armCalls, timeoutMillis, androidEvents.size());
+                fflush(stderr);
+            }
+        }
+
+        for(;;) {
+            for(auto&& androidEvent : androidEvents) {
+                pollfd f;
+                f.fd = androidEvent.fd;
+                f.events = androidEvent.events;
+                if(poll(&f, 1, 0) > 0) {
+                    if(androidEvent.callback) {
+                        hasCallback = true;
+                        androidEvent.callback(androidEvent.fd, androidEvent.events, androidEvent.data);
+                    } else {
+                        androidEvent.fill(outFd, outData);
+                        if(outEvents)
+                            *outEvents = f.revents;
+                        return androidEvent.ident;
+                    }
+                }
+            }
+
+            if(inputEntry && fakeInputQueue.hasEvents()) {
+                inputEntry.fill(outFd, outData);
+                return inputEntry.ident;
+            }
+
+            if(hasCallback) {
+                if(associatedWindow != nullptr)
+                    associatedWindow->pollEvents();
+                if(associatedWindowCallbacks != nullptr)
+                    associatedWindowCallbacks->markRequeueGamepadInput();
+                return ALOOPER_POLL_CALLBACK;
+            }
+
+            if(timeoutMillis == 0) {
+                if(associatedWindow != nullptr)
+                    associatedWindow->pollEvents();
+                if(associatedWindowCallbacks != nullptr)
+                    associatedWindowCallbacks->markRequeueGamepadInput();
+                return ALOOPER_POLL_TIMEOUT;
+            }
+
+            int waitMs = sliceMs;
+            if(timeoutMillis > 0) {
+                long long remaining = deadline - nowMillis();
+                if(remaining <= 0) {
+                    if(associatedWindow != nullptr)
+                        associatedWindow->pollEvents();
+                    if(associatedWindowCallbacks != nullptr)
+                        associatedWindowCallbacks->markRequeueGamepadInput();
+                    return ALOOPER_POLL_TIMEOUT;
+                }
+                if(remaining < waitMs)
+                    waitMs = static_cast<int>(remaining);
+            }
+
+            // One poll() over every registered fd: the shim blocks on the
+            // sockets with WSAPoll and probes the pipes after the wait.
+            std::vector<pollfd> fds;
+            fds.reserve(androidEvents.size());
+            for(auto&& androidEvent : androidEvents) {
+                pollfd f;
+                f.fd = androidEvent.fd;
+                f.events = androidEvent.events;
+                f.revents = 0;
+                fds.push_back(f);
+            }
+            if(fds.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+            } else {
+                poll(fds.data(), static_cast<nfds_t>(fds.size()), waitMs);
+            }
+        }
+    }
+
     for(auto&& androidEvent : androidEvents) {
         pollfd f;
         f.fd = androidEvent.fd;

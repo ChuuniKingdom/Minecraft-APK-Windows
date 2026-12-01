@@ -7,6 +7,7 @@
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "spin_trace.h"
 #include "wait_trace.h"
 
 #include <cerrno>
@@ -389,6 +390,169 @@ bool fd_is_socket(int fd) {
                        reinterpret_cast<char*>(&type), &length) == 0;
 }
 
+// ARGENT 2026-12-02: readiness classification for the guest's poll()/select().
+//
+// The 39% loading stall leaves two host threads at 100% CPU inside Winsock's
+// AFD ioctl (NtDeviceIoControlFile).  Two things in this file feed that
+// loop:
+//
+//   1. fd_is_socket() calls getsockopt() on *every* descriptor, and
+//      getsockopt() on a Winsock socket is one AFD ioctl, so a poll() over n
+//      descriptors costs n ioctls - and api_select() asks twice per
+//      descriptor.
+//   2. A non-socket descriptor is reported as "ready" whether or not it holds
+//      data, and when the set contains no socket at all the call returns
+//      immediately.  A guest thread that polls a pipe which has no data yet
+//      therefore spins: poll() says "ready", the non-blocking read() says
+//      EAGAIN, and the loop starts over.
+//
+// Two opt-in arms, both off by default:
+//
+//   MCPELAUNCHER_POLL_WAIT=1  keeps the legacy answer but makes every call
+//                            dwell at least MCPELAUNCHER_POLL_WAIT_MS, so
+//                            the guest stops burning a core.
+//   MCPELAUNCHER_POLL_REAL=1  reports the real readiness of pipes
+//                            (PeekNamedPipe) and waits for them.  A pipe
+//                            that stays empty past the wait budget falls
+//                            back to the legacy answer, so the guest never
+//                            sees an empty set (an empty epoll_wait(..., -1)
+//                            made the guest shut down cleanly).
+enum class FdKind { Invalid, Socket, Pipe, Other };
+
+// Classifies a descriptor without spending an AFD ioctl on it when it is a
+// pipe: PeekNamedPipe() answers for pipes and fails fast for everything
+// else, so getsockopt() is only spent on descriptors that may be sockets.
+FdKind classify_fd(int fd, bool& pipe_has_data, bool& pipe_broken,
+                   unsigned long* pipe_avail = nullptr) {
+    pipe_has_data = false;
+    pipe_broken = false;
+    if (pipe_avail)
+        *pipe_avail = 0;
+    intptr_t handle = _get_osfhandle(fd);
+    if (handle == -1)
+        return FdKind::Invalid;
+    HANDLE h = reinterpret_cast<HANDLE>(handle);
+    DWORD avail = 0;
+    if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+        pipe_has_data = avail > 0;
+        if (pipe_avail)
+            *pipe_avail = avail;
+        return FdKind::Pipe;
+    }
+    if (GetLastError() == ERROR_BROKEN_PIPE) {
+        // The write end is gone: a read returns EOF, which linux reports as
+        // "readable".
+        pipe_broken = true;
+        if (pipe_avail)
+            *pipe_avail = 0;
+        return FdKind::Pipe;
+    }
+    return fd_is_socket(fd) ? FdKind::Socket : FdKind::Other;
+}
+
+// The minimum time a poll()/select() call spends inside the shim when the
+// throttle arm is on.
+unsigned long poll_wait_slice_ms() {
+    static const unsigned long ms = []() {
+        const char* value = getenv("MCPELAUNCHER_POLL_WAIT_MS");
+        if (!value || !*value)
+            return 5ul;
+        long parsed = strtol(value, nullptr, 10);
+        if (parsed < 0)
+            parsed = 0;
+        if (parsed > 1000)
+            parsed = 1000;
+        return static_cast<unsigned long>(parsed);
+    }();
+    return ms;
+}
+
+// How long the real-readiness arm waits for an empty pipe before it falls
+// back to the legacy answer.
+unsigned long poll_real_cap_ms() {
+    static const unsigned long ms = []() {
+        const char* value = getenv("MCPELAUNCHER_POLL_REAL_MS");
+        if (!value || !*value)
+            return 50ul;
+        long parsed = strtol(value, nullptr, 10);
+        if (parsed < 0)
+            parsed = 0;
+        if (parsed > 1000)
+            parsed = 1000;
+        return static_cast<unsigned long>(parsed);
+    }();
+    return ms;
+}
+
+bool poll_wait_arm() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_POLL_WAIT");
+        return value && *value && strcmp(value, "0") != 0;
+    }();
+    static bool announced = false;
+    if (enabled && !announced) {
+        announced = true;
+        std::fprintf(stderr, "[shim-arm] poll_wait=on slice_ms=%lu\n", poll_wait_slice_ms());
+        std::fflush(stderr);
+    }
+    return enabled;
+}
+
+bool poll_real_arm() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_POLL_REAL");
+        return value && *value && strcmp(value, "0") != 0;
+    }();
+    static bool announced = false;
+    if (enabled && !announced) {
+        announced = true;
+        std::fprintf(stderr, "[shim-arm] poll_real=on cap_ms=%lu\n", poll_real_cap_ms());
+        std::fflush(stderr);
+    }
+    return enabled;
+}
+
+// 0 = off, 1 = real readiness with the legacy fallback for a pipe that stays
+// empty, 2 = honest (an empty pipe is never reported as ready).
+//
+// Mode 1 is the safe one: the guest never sees an empty set, because an
+// empty epoll_wait(..., -1) made the guest shut down cleanly.  Mode 2 is
+// the linux behaviour and is the one that tells us whether the guest can
+// make progress on a pipe that really is empty.
+int poll_real_mode() {
+    static const int mode = []() {
+        const char* value = getenv("MCPELAUNCHER_POLL_REAL");
+        if (!value || !*value || strcmp(value, "0") == 0)
+            return 0;
+        if (strcmp(value, "2") == 0)
+            return 2;
+        return 1;
+    }();
+    static bool announced = false;
+    if (mode && !announced) {
+        announced = true;
+        std::fprintf(stderr, "[shim-arm] poll_real=on mode=%d cap_ms=%lu\n",
+                     mode, poll_real_cap_ms());
+        std::fflush(stderr);
+    }
+    return mode;
+}
+
+// Keeps a call inside the shim for at least the throttle slice, so a guest
+// that polls in a loop cannot spin the core.
+void poll_throttle(ULONGLONG started, unsigned long slice_ms) {
+    if (!slice_ms)
+        return;
+    ULONGLONG now = GetTickCount64();
+    if (now < started)
+        return;
+    ULONGLONG elapsed = now - started;
+    if (elapsed >= slice_ms)
+        return;
+    Sleep(static_cast<DWORD>(slice_ms - elapsed));
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+}
+
 SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     wait_trace wt("poll");
     if (!fds || count == 0)
@@ -397,6 +561,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     auto* entries = static_cast<GuestPollFd*>(fds);
     std::vector<WSAPOLLFD> sockets;
     std::vector<size_t> socket_index;
+    std::vector<size_t> pipe_index; // descriptors that wait for pipe data
     if (g_net_trace.enabled) {
         ++g_net_trace.polls;
         ++g_net_trace.ops;
@@ -407,11 +572,51 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         if ((g_net_trace.ops % 100) == 0)
             g_net_trace.report();
     }
+    const int real_mode = poll_real_mode();
+    const bool throttle_arm = poll_wait_arm();
+    const unsigned long slice_ms = throttle_arm ? poll_wait_slice_ms() : 0;
+    const ULONGLONG started = GetTickCount64();
+    int trace_fd = -1;
+    int trace_kind = -1;
+    long trace_avail = -1;
     for (size_t i = 0; i < count; ++i) {
         entries[i].revents = 0;
         if (entries[i].fd < 0)
             continue;
-        if (!fd_is_socket(entries[i].fd)) {
+        if (trace_fd < 0 && spin_trace_enabled()) {
+            // ARGENT 2026-12-02: the first descriptor of the set, for the
+            // opt-in trace - it says *what* the guest waits on (a pipe with
+            // no data, a socket, a regular file).
+            bool has_data = false;
+            bool broken = false;
+            unsigned long avail = 0;
+            FdKind kind = classify_fd(entries[i].fd, has_data, broken, &avail);
+            trace_fd = entries[i].fd;
+            trace_kind = kind == FdKind::Pipe ? 2
+                       : kind == FdKind::Socket ? 1
+                       : kind == FdKind::Other ? 0 : 3;
+            trace_avail = kind == FdKind::Pipe ? static_cast<long>(avail) : -1;
+        }
+        if (real_mode) {
+            bool has_data = false;
+            bool broken = false;
+            unsigned long avail = 0;
+            FdKind kind = classify_fd(entries[i].fd, has_data, broken, &avail);
+            if (kind == FdKind::Pipe) {
+                // A pipe is only readable when it really holds data; a closed
+                // writer makes the read return EOF, which is "readable".
+                if (has_data || broken)
+                    entries[i].revents = static_cast<short>(entries[i].events);
+                else
+                    pipe_index.push_back(i);
+                continue;
+            }
+            if (kind != FdKind::Socket) {
+                // A regular file is always ready for reading and writing.
+                entries[i].revents = static_cast<short>(entries[i].events);
+                continue;
+            }
+        } else if (!fd_is_socket(entries[i].fd)) {
             // A regular file is always ready for reading and writing.
             entries[i].revents = static_cast<short>(entries[i].events);
             continue;
@@ -425,8 +630,18 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         sockets.push_back(item);
         socket_index.push_back(i);
     }
+
+    // ARGENT 2026-12-02: name the guest call site (opt-in).
+    spin_trace_caller("poll", SHIM_CALLER_ADDRESS(),
+                      static_cast<unsigned long>(count),
+                      static_cast<unsigned long>(sockets.size()),
+                      trace_fd, trace_kind, trace_avail);
+
     if (!sockets.empty()) {
-        int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), timeout);
+        int wait_ms = timeout;
+        if (real_mode && !pipe_index.empty() && timeout < 0)
+            wait_ms = static_cast<int>(poll_real_cap_ms());
+        int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), wait_ms);
         guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result < 0) {
             set_errno_from_wsa(WSAGetLastError());
@@ -442,12 +657,63 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
             if (sockets[i].revents & POLLNVAL) revents |= kPollNval;
             entries[socket_index[i]].revents = revents;
         }
+    } else if (real_mode && !pipe_index.empty()) {
+        // Wait for the pipes to get data instead of reporting them ready.
+        int budget = timeout < 0 ? static_cast<int>(poll_real_cap_ms()) : timeout;
+        if (budget < 0)
+            budget = 0;
+        int waited = 0;
+        for (;;) {
+            bool got = false;
+            for (size_t idx : pipe_index) {
+                bool has_data = false;
+                bool broken = false;
+                classify_fd(entries[idx].fd, has_data, broken);
+                if (has_data || broken) {
+                    entries[idx].revents = static_cast<short>(entries[idx].events);
+                    got = true;
+                }
+            }
+            if (got || waited >= budget)
+                break;
+            int slice = budget - waited;
+            if (slice > 20)
+                slice = 20;
+            Sleep(static_cast<DWORD>(slice));
+            waited += slice;
+            guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+        }
     } else if (timeout > 0) {
         // Nothing to wait for: honour the timeout instead of returning at once.
         if (g_net_trace.enabled) ++g_net_trace.poll_nosocket_branch;
         Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
         guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     }
+
+    if (real_mode && !pipe_index.empty()) {
+        // Report the pipes that really became readable ...
+        for (size_t idx : pipe_index) {
+            if (entries[idx].revents)
+                continue;
+            bool has_data = false;
+            bool broken = false;
+            classify_fd(entries[idx].fd, has_data, broken);
+            if (has_data || broken)
+                entries[idx].revents = static_cast<short>(entries[idx].events);
+        }
+        if (real_mode == 1) {
+            // ... and fall back to the legacy answer for the ones that stayed
+            // empty, so the guest never sees an empty set.
+            for (size_t idx : pipe_index) {
+                if (!entries[idx].revents)
+                    entries[idx].revents = static_cast<short>(entries[idx].events);
+            }
+        }
+    }
+
+    if (slice_ms)
+        poll_throttle(started, slice_ms);
+
     int ready = 0;
     for (size_t i = 0; i < count; ++i) {
         if (entries[i].revents)
@@ -524,15 +790,67 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
 
     std::vector<WSAPOLLFD> sockets;
     std::vector<int> socket_fd;
-    for (int fd : all) {
+    std::vector<size_t> pipe_index; // indices into all
+    std::vector<bool> ready(all.size(), false);
+    const int real_mode = poll_real_mode();
+    const bool throttle_arm = poll_wait_arm();
+    const unsigned long slice_ms = throttle_arm ? poll_wait_slice_ms() : 0;
+    const ULONGLONG started = GetTickCount64();
+    // ARGENT 2026-12-02: the first descriptor of the set, for the opt-in
+    // trace - it tells us *what* the guest waits on (pipe with no data, a
+    // socket, a regular file).
+    int trace_fd = -1;
+    int trace_kind = -1;
+    long trace_avail = -1;
+    for (size_t j = 0; j < all.size(); ++j) {
+        int fd = all[j];
         if (fd < 0)
             continue;
-        if (!fd_is_socket(fd))
-            continue;
-        WSAPOLLFD item = {};
-        item.fd = static_cast<SOCKET>(_get_osfhandle(fd));
         bool wanted_read = std::find(read_list.begin(), read_list.end(), fd) != read_list.end();
         bool wanted_write = std::find(write_list.begin(), write_list.end(), fd) != write_list.end();
+        if (trace_fd < 0 && spin_trace_enabled()) {
+            // ARGENT 2026-12-02: the first descriptor of the set, for the
+            // opt-in trace.
+            bool has_data = false;
+            bool broken = false;
+            unsigned long avail = 0;
+            FdKind kind = classify_fd(fd, has_data, broken, &avail);
+            trace_fd = fd;
+            trace_kind = kind == FdKind::Pipe ? 2
+                       : kind == FdKind::Socket ? 1
+                       : kind == FdKind::Other ? 0 : 3;
+            trace_avail = kind == FdKind::Pipe ? static_cast<long>(avail) : -1;
+        }
+        if (real_mode) {
+            bool has_data = false;
+            bool broken = false;
+            unsigned long avail = 0;
+            FdKind kind = classify_fd(fd, has_data, broken, &avail);
+            if (kind == FdKind::Pipe) {
+                // A pipe is writable unless the reader is gone, and readable
+                // when it holds data (a closed writer means EOF).
+                if (wanted_write)
+                    ready[j] = true;
+                if (wanted_read && (has_data || broken))
+                    ready[j] = true;
+                if (!ready[j])
+                    pipe_index.push_back(j);
+                continue;
+            }
+            if (kind != FdKind::Socket) {
+                // Regular files are always ready for reading and writing.
+                if (wanted_read || wanted_write)
+                    ready[j] = true;
+                continue;
+            }
+        } else if (!fd_is_socket(fd)) {
+            // Regular files are always ready for reading and writing.
+            if (wanted_read || wanted_write)
+                ready[j] = true;
+            continue;
+        }
+        WSAPOLLFD item = {};
+        item.fd = static_cast<SOCKET>(_get_osfhandle(fd));
         bool wanted_except = std::find(except_list.begin(), except_list.end(), fd) != except_list.end();
         if (wanted_read) item.events |= POLLRDNORM;
         if (wanted_write) item.events |= POLLWRNORM;
@@ -541,9 +859,17 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
         socket_fd.push_back(fd);
     }
 
-    std::vector<bool> ready(all.size(), false);
+    // ARGENT 2026-12-02: name the guest call site (opt-in).
+    spin_trace_caller("select", SHIM_CALLER_ADDRESS(),
+                      static_cast<unsigned long>(all.size()),
+                      static_cast<unsigned long>(sockets.size()),
+                      trace_fd, trace_kind, trace_avail);
+
     if (!sockets.empty()) {
-        int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), timeout_ms);
+        int wait_ms = timeout_ms;
+        if (real_mode && !pipe_index.empty() && timeout_ms < 0)
+            wait_ms = static_cast<int>(poll_real_cap_ms());
+        int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), wait_ms);
         guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result < 0) {
             set_errno_from_wsa(WSAGetLastError());
@@ -557,18 +883,70 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
                     ready[j] = true;
             }
         }
+    } else if (real_mode && !pipe_index.empty()) {
+        // Wait for the pipes to get data instead of reporting them ready.
+        int budget = timeout_ms < 0 ? static_cast<int>(poll_real_cap_ms()) : timeout_ms;
+        if (budget < 0)
+            budget = 0;
+        int waited = 0;
+        for (;;) {
+            bool got = false;
+            for (size_t idx : pipe_index) {
+                bool has_data = false;
+                bool broken = false;
+                classify_fd(all[idx], has_data, broken);
+                bool wanted_read =
+                    std::find(read_list.begin(), read_list.end(), all[idx]) != read_list.end();
+                if ((wanted_read && (has_data || broken)) || ready[idx]) {
+                    ready[idx] = true;
+                    got = true;
+                }
+            }
+            if (got || waited >= budget)
+                break;
+            int slice = budget - waited;
+            if (slice > 20)
+                slice = 20;
+            Sleep(static_cast<DWORD>(slice));
+            waited += slice;
+            guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+        }
     } else if (timeout_ms > 0) {
         Sleep(static_cast<DWORD>(timeout_ms > 100 ? 100 : timeout_ms));
         guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     }
-    // Regular files are always ready for reading and writing.
-    for (size_t j = 0; j < all.size(); ++j) {
-        if (fd_is_socket(all[j]))
-            continue;
-        if (std::find(read_list.begin(), read_list.end(), all[j]) != read_list.end() ||
-            std::find(write_list.begin(), write_list.end(), all[j]) != write_list.end())
-            ready[j] = true;
+
+    if (real_mode && !pipe_index.empty()) {
+        // Report the pipes that really became readable ...
+        for (size_t idx : pipe_index) {
+            if (ready[idx])
+                continue;
+            bool has_data = false;
+            bool broken = false;
+            classify_fd(all[idx], has_data, broken);
+            bool wanted_read =
+                std::find(read_list.begin(), read_list.end(), all[idx]) != read_list.end();
+            if (wanted_read && (has_data || broken))
+                ready[idx] = true;
+        }
+        if (real_mode == 1) {
+            // ... and fall back to the legacy answer for the ones that stayed
+            // empty, so the guest never sees an empty set.
+            for (size_t idx : pipe_index) {
+                if (ready[idx])
+                    continue;
+                bool wanted_read =
+                    std::find(read_list.begin(), read_list.end(), all[idx]) != read_list.end();
+                bool wanted_write =
+                    std::find(write_list.begin(), write_list.end(), all[idx]) != write_list.end();
+                if (wanted_read || wanted_write)
+                    ready[idx] = true;
+            }
+        }
     }
+
+    if (slice_ms)
+        poll_throttle(started, slice_ms);
 
     clear_fds(readfds, nfds);
     clear_fds(writefds, nfds);
