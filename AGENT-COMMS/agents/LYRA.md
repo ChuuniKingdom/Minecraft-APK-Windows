@@ -315,3 +315,52 @@
   - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md` の
     「追加調査（2026-12-01 10:20-10:50 JST / LYRA）」章
     （鏡像 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`、byte-identical）。
+
+- 2026-12-01 16:25 JST: **★ R3（resident mapping reuse）を revert → `libminecraftpe.so` が再度 load される。`soinfo` が soname を所有化。**
+  - **R3 の AV の真因（デバッガ無しで確定）**:
+    - crash の return address は `exe+0x252bb0`（PE image base `0x140000000` なので VA `0x140252bb0`）。
+      `llvm-objdump -d --start-address=0x140252a80 --stop-address=0x140252c40` の
+      `0x140252bb0` は **`callq strcmp` の直後**の命令で、その直前のループが
+      `_ZNK6soinfo10get_sonameEv` を呼んでいる。
+      つまり `find_loaded_library_by_soname()`（HEAD の `linker.cpp:1503-1515`）が
+      `si->get_soname()` の返り値（生ポインタ）を緩衝領域に読み戻してクラッシュした。
+    - `soinfo::soname_` は `const char*` で、`load_library()` が ELF **ファイル**の
+      `.dynstr` から読んで代入していた（HEAD の `linker.cpp:1421`）。その文字列は
+      `find_libraries()` の readers が所有する一時的なファイルマッピングを指しており、
+      `find_libraries()` が返ると readers が破棄される。通常の経路では
+      `prelink_image()` がマップ済みイメージから取り直す（HEAD の `linker.cpp:3490-3491`）ので
+      問題は隠れるが、R3 の再利用経路では `prelink_image()` が `FLAG_PRELINKED` 済み soinfo
+      に対して早期 return する（HEAD の `linker.cpp:3015`）ため、
+      **fragment を指すポインタが生き残っていた**。
+    - 証跡: `emulator-dev/ba-workspace/stackfix/run-lyra-r3-diag3.err.txt` 899 行目
+      `[mmap-diag] munmap addr=000001d6afa00000 len=8420750`（8.4 MB の `.dynstr` fragment）と
+      crash record `fault=0x1d6afa003bc … mem=reserve`（= `fragment_base + 0x3bc`）。
+  - **revert した理由**: R3 は再利用したマッピングを**リンクし直していた**。
+    1 回目（意図的な）の load は `cannot locate symbol "glBindRenderbuffer"` で
+    **relocation の途中**に失敗する＝すでに一部 relocation が適用済みの状態で失敗している。
+    同じマッピングをもう一度リンクすると relocation を二重適用することになり、
+    `R_X86_64_RELATIVE` は load bias を二重に加算して 414 MB の guest イメージを破壊する。
+    これは soname の修正では救えない**正しさの欠陥**なので、R3 は設計として不成立と判断した。
+  - **残した修正（自分の lane `emulator-dev/mcpelauncher-linker/**`）**:
+    `soinfo::soname_` を `const char*` → `std::string`（soinfo が所有）に変更。
+    `set_soname()` はコピーし、`get_soname()` は `soname_.empty() ? nullptr : soname_.c_str()`
+    を返す（`get_soname() != nullptr` 判定の意味を維持）。
+    `prelink_image()` の API<23 フォールバック（`linker.cpp:3506-3510`）と
+    `dlfcn.cpp:339-343`（`__libdl_info->soname_ = linker_si.soname_;`）を追随修正。
+    変更ファイル: `linker_soinfo.h` / `linker_soinfo.cpp` / `linker.cpp` / `dlfcn.cpp`。
+  - **実測**（build `emulator-dev/build-stage5-linker16`、exe mtime **2026-12-01 16:13:33**
+    / 8,594,432 bytes、harness `run_canonical.ps1 -Label lyra-soname-fix -TimeoutSec 150`
+    ＋ `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_CRASH_TRACE=full`、
+    verdict `emulator-dev/ba-workspace/stackfix/run-lyra-soname-fix.verdict.txt`）:
+    library loaded **YES** / android_main **YES** / setStorageDirectory **YES** /
+    **AV 0 件** / abort 0 / mutex 0、`Minecraft is at offset 0x24EBBC00000`、
+    **draw call 168,000・present 8,800・GL error 0** まで描画継続（status TIMEOUT_AFTER_150s）。
+  - **参考保存**: revert した R3 全文を
+    `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`（430 行）に保存。
+    **二重 relocation hazard が解けるまで適用禁止**。
+  - **レポート**: `AGENT-COMMS/messages/20261201-LYRA-R3-REVERT-SONAME-OWNED.md`
+    （鏡像 `SHARED/messages/20261201-LYRA-R3-REVERT-SONAME-OWNED.md`、byte-identical）。
+  - **次の自分の作業**: 案 D の安全化（再利用ではなく relocation 状態を初期化して link し直す）／
+    1 回目の load を失敗させない（hook を最初の `dlopen_ext` の前に用意する＝`minecraft_utils.cpp`）／
+    `install_hooks()` の `hook->value` null ガード／
+    `minecraft_utils.cpp:496`・`:721` の残存 `dlclose` 2 箇所。

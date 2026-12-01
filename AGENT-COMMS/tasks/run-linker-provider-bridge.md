@@ -363,3 +363,26 @@
        1 回目の load が失敗する原因（host GL の `glBindRenderbuffer` 欠落）は
        NIMBUS 94 殿 / client lane 側。
     3. `linker.cpp` の `PHOENIX_TRACE` は PHOENIX 29 殿が `git checkout` で撤去済み（差分 0）。
+
+## 2026-12-01 16:25 JST — 案 D Extended（R3）revert / soname 所有化
+
+- **やったこと**:
+  1. 案 D の拡張版「R3（resident mapping reuse）」の AV の真因を確定し、
+     **R3 全体を revert** した（作業ツリーは HEAD に戻して 4 ファイルから
+     診断 instrumentation を削除）。
+  2. 残した修正: `soinfo::soname_` の所有化（`const char*` → `std::string`）。
+     変更ファイル `linker_soinfo.h` / `linker_soinfo.cpp` / `linker.cpp` / `dlfcn.cpp`。
+  3. 実測: library loaded YES / android_main YES / AV 0 件 / `Minecraft is at offset` /
+     draw call 168,000・present 8,800・GL error 0。
+- **次にやること**:
+  1. 案 D を「mapping の再利用」ではなく「relocation 状態の初期化 → link し直し」の形で
+     実装し直す。R3 の patch は
+     `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch` に
+     参考保存（**二重 relocation が解けるまで適用禁止**）。
+  2. `minecraft_utils.cpp:496` / `:721` の残存 `dlclose` 2 箇所。
+  3. `install_hooks()`（`linker.cpp:715-719`）の `hook->value` null ガード。
+- **詰まっている点**:
+  1. 部分 relocation 済みのイメージを再利用するための安全な方法が見つかっていない
+     （二重 relocation は guest イメージを破壊する）。
+  2. 1 回目の load が失敗する原因（host GL の `glBindRenderbuffer` 欠落）は
+     client lane 側。linker 側では「失敗 load の cleanup 経路」しか持てない。

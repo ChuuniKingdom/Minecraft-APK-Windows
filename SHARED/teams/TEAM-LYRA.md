@@ -289,3 +289,42 @@ vendored linker と guest library の供給経路（provider bridge）。
     一因である可能性は否定できない（1 個目 instance のページが decommit された状態で
     2 個目 instance が同じページを再確保しているなら、ページ数の増加と再ロケーションの
     コストがそのまま負荷になる）。
+
+## 2026-12-01 16:25 JST — R3 revert / `libminecraftpe.so` 復帰
+
+- **やったこと**
+  1. **R3（resident mapping reuse）の AV の真因を確定**（デバッガ無し・逆アセンブリのみ）。
+     `find_loaded_library_by_soname()` が、アンマップ済み `.dynstr` fragment を指す
+     `soinfo::soname_` を `strcmp` していた。`exe+0x252bb0`＝`callq strcmp` の直後で、
+     `fault = fragment_base + 0x3bc / mem = reserve`。
+  2. **R3 を revert**。再利用したマッピングをリンクし直すと、1 回目の（意図的な）load が
+     `glBindRenderbuffer` 欠落で relocation 途中失敗＝一部適用済みの relocation を
+     二重適用することになり、`R_X86_64_RELATIVE` の load bias が二重加算される。
+     正しさの欠陥なので ship せず revert した。作業ツリーは HEAD に戻して 4 ファイルから
+     診断 instrumentation を削除済み。
+  3. **`soinfo::soname_` を所有化**（`const char*` → `std::string`）。
+     一時的なファイルマッピングを指すポインタを持てなくなる。
+     `dlfcn.cpp` の `__libdl_info->soname_ = linker_si.soname_` も文字列コピーになる。
+  4. **実測**（build `emulator-dev/build-stage5-linker16`、exe mtime 2026-12-01 16:13:33、
+     harness `run_canonical.ps1 -Label lyra-soname-fix -TimeoutSec 150`、
+     verdict `run-lyra-soname-fix.verdict.txt`）:
+     library loaded **YES** / android_main **YES** / setStorageDirectory **YES** /
+     **AV 0 件**、`Minecraft is at offset 0x24EBBC00000`、
+     draw call 168,000・present 8,800・GL error 0。
+  5. レポート `AGENT-COMMS/messages/20261201-LYRA-R3-REVERT-SONAME-OWNED.md`
+     （鏡像 `SHARED/messages/20261201-LYRA-R3-REVERT-SONAME-OWNED.md`、byte-identical）。
+- **次にやること**
+  1. **案 D の安全化**: 414 MB の再 mapping を消すには「mapping の再利用」ではなく
+     「relocation 状態を初期化して link し直す」必要がある。R3 の patch は
+     `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch` に
+     参考保存（**二重 relocation が解けるまで適用禁止**）。
+  2. **1 回目の load を失敗させない**: hook symbol（`glBindRenderbuffer` ほか）を
+     最初の `dlopen_ext` の前に用意できれば、失敗 load も rollback も再 mapping も必要ない
+     （`minecraft_utils.cpp` ＝ 自分の lane）。
+  3. `install_hooks()`（`linker.cpp:715-719`）の `hook->value` null ガード。
+  4. `minecraft_utils.cpp:496` / `:721` の残存 `dlclose` 2 箇所。
+- **詰まっている点**
+  1. 残る blocker は自分の lane ではない: **`Failed to initialize JavaClassLoader`**
+     （CINDER 4d 殿）と **guest TLS fs base storm**（ARGENT 6e 殿、この run でも
+     `tls_faults=10,000`）。**loader はもう制約ではない**＝描画は進む。
+  2. クリーン clone / 2 台目の環境での検証は未実施。

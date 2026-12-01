@@ -443,7 +443,19 @@ struct soinfo {
   uint8_t* android_relocs_;
   size_t android_relocs_size_;
 
-  const char* soname_;
+  // The soname is owned by the soinfo.
+  //
+  // It used to be a raw const char* that was taken over from the reader of
+  // the ELF file, i.e. from the .dynstr of the file mapping.  That mapping
+  // is a transient: it only lives as long as the load that created it (the
+  // readers of find_libraries() are destroyed when it returns), while the
+  // soinfo lives much longer.  A soname that outlived its mapping was read
+  // back by find_loaded_library_by_soname() and made the linker dereference
+  // unmapped memory.
+  //
+  // Owning the string keeps the pointer returned by get_soname() valid for
+  // the whole lifetime of the soinfo.
+  std::string soname_;
   std::string realpath_;
 
   const ElfW(Versym)* versym_;
