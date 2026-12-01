@@ -60,15 +60,23 @@ JNIVM_SYSV jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0
             return nullptr;
         }
         next = std::make_shared<Method>();
+        next->name = std::move(sname);
+        next->signature = std::move(ssig);
+        next->_static = isStatic;
         if(cur) {
+            // Class::methods is walked by the lookup above under cur->mtx.
+            // Publishing the entry without the mutex lets a concurrent
+            // push_back reallocate the vector while another thread is inside
+            // find_if, and the reader then copies a destroyed shared_ptr
+            // (observed as an AV in the shared_ptr refcount increment).
+            // The method is also filled in before it is published, so a
+            // reader never sees a half-initialized entry.
+            std::lock_guard<std::mutex> lock(cur->mtx);
             cur->methods.push_back(next);
         } else {
             // For Debugging purposes without valid parent class
             JNITypes<std::shared_ptr<Method>>::ToJNIType(ENV::FromJNIEnv(env), next);
         }
-        next->name = std::move(sname);
-        next->signature = std::move(ssig);
-        next->_static = isStatic;
 #ifdef JNI_DEBUG
         Declare(env, next->signature.data());
 #endif
