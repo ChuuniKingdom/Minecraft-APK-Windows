@@ -29,6 +29,10 @@ class HttpClientRequest : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("com/xbox/httpclient/HttpClientRequest")
     HttpClientRequest();
+    // The guest's libHttpClient.Android.so looks up "<init>(Landroid/content/Context;)V".
+    // Without this overload GetMethodID returns null and the guest bails out with
+    // "Could not find HttpClientRequest constructor" -> no HTTP request can ever be issued.
+    HttpClientRequest(std::shared_ptr<Context> context);
     ~HttpClientRequest();
 
     static FakeJni::JBoolean isNetworkAvailable(std::shared_ptr<Context> context);
@@ -99,4 +103,10 @@ class NetworkObserver : public FakeJni::JObject {
 
 public:
     DEFINE_CLASS_NAME("com/xbox/httpclient/NetworkObserver")
+
+    // The guest resolves "Initialize(Landroid/content/Context;)V" when it brings the
+    // HTTP client up, and "Cleanup(Landroid/content/Context;)V" during shutdown.
+    // Both are logged unconditionally (release builds define NDEBUG).
+    static void Initialize(std::shared_ptr<Context> context);
+    static void Cleanup(std::shared_ptr<Context> context);
 };

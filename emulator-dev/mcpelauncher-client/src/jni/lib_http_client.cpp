@@ -26,23 +26,40 @@ HttpClientRequest::HttpClientRequest() {
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, HttpClientRequest::header_callback_wrapper);
 }
 
+// Overload required by the guest's libHttpClient.Android.so:
+//   GetMethodID("com/xbox/httpclient/HttpClientRequest", "<init>", "(Landroid/content/Context;)V")
+HttpClientRequest::HttpClientRequest(std::shared_ptr<Context> context) : HttpClientRequest() {
+    Log::trace("HttpClient", "HttpClientRequest constructed with Context");
+}
+
 HttpClientRequest::~HttpClientRequest() {
     curl_slist_free_all(header);
     curl_easy_cleanup(curl);
 }
 
 FakeJni::JBoolean HttpClientRequest::isNetworkAvailable(std::shared_ptr<Context> context) {
+    Log::trace("HttpClient", "isNetworkAvailable called");
     return true;
 }
 
 std::shared_ptr<HttpClientRequest> HttpClientRequest::createClientRequest() {
+    Log::trace("HttpClient", "createClientRequest called");
     return std::make_shared<HttpClientRequest>();
 }
 
+void NetworkObserver::Initialize(std::shared_ptr<Context> context) {
+    Log::trace("HttpClient", "NetworkObserver.Initialize called");
+}
+
+void NetworkObserver::Cleanup(std::shared_ptr<Context> context) {
+    Log::trace("HttpClient", "NetworkObserver.Cleanup called");
+}
+
 void HttpClientRequest::setHttpUrl(std::shared_ptr<FakeJni::JString> url) {
-#ifndef NDEBUG
+    // NOTE: kept unconditional on purpose - release builds are built with NDEBUG, which used to
+    // silence the whole fake HTTP client and make it impossible to tell whether the guest
+    // ever enters the HTTP path.
     Log::trace("HttpClient", "URL: %s", url->asStdString().c_str());
-#endif
     curl_easy_setopt(curl, CURLOPT_URL, url->asStdString().c_str());
 }
 
@@ -109,17 +126,13 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
         } else if (this->method == "PUT") {
             curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t) contentLength);
         }
-#ifndef NDEBUG
         Log::trace("HttpClient", "setHttpMethodAndBody2 called, sent request");
-#endif
     } else {
         if (this->method == "POST") {
             curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
             curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, 0);
         }
-#ifndef NDEBUG
         Log::trace("HttpClient", "setHttpMethodAndBody2 called, method: %s", this->method.c_str());
-#endif
     }
     header = curl_slist_append(header, ("Content-Length: " + std::to_string(contentLength)).c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
@@ -131,9 +144,7 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
 }
 
 void HttpClientRequest::setHttpHeader(std::shared_ptr<FakeJni::JString> name, std::shared_ptr<FakeJni::JString> value) {
-#ifndef NDEBUG
     Log::trace("HttpClient", "setHttpHeader called, name: %s, value: %s", name->asStdString().c_str(), value->asStdString().c_str());
-#endif
     header = curl_slist_append(header, (name->asStdString() + ": " + value->asStdString()).c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
 }
@@ -161,9 +172,7 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             }
             FakeJni::LocalFrame frame;
             if(ret == CURLE_OK) {
-#ifndef NDEBUG
                 Log::trace("HttpClient", "Response: code: %ld", response_code);
-#endif
                 auto method = getClass().getMethod("(JLcom/xbox/httpclient/HttpClientResponse;)V", "OnRequestCompleted");
                 method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<HttpClientResponse>(sourceCall, response_code, response, headers)));
             } else {

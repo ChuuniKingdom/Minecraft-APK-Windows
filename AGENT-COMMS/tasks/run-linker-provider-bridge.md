@@ -641,3 +641,82 @@
   - 道具: `AGENT-COMMS/tools/lyra_rip_map.py` / `AGENT-COMMS/tools/lyra_mod_probe.py` /
     `AGENT-COMMS/tools/lyra_acc_and_map.sh` / `AGENT-COMMS/tools/lyra_run_and_map.sh`
   - 実測ログ: `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT-acc7.txt`
+
+## 2026-12-02 05:55 JST — linker refcount/NOLOAD 意味論を upstream と照合して確定（訂正）／ guest 実 JNI 契約 vs port 登録の乖離（HttpClientRequest ctor 欠落）を修正 ／ fake HTTP client の NDEBUG 無音バグを是正
+
+- **やったこと**
+  1. **linker の参照数意味論を upstream bionic と照合し、前の「port が upstream と逸脱している」発言を撤回**。
+     `mcpelauncher-linker/bionic/linker/linker.cpp:2015` の `find_library()` は `increment_ref_count()` を無条件実行
+     （=AOSP と同じ）。`RTLD_NOLOAD` 判定は `load_library()`（:1349）と `:2283` のみ。
+     `soinfo_unload()` → counter 0 → `soinfo_unload_impl()` → `soinfo_free()` → `wp_munmap`(=VirtualFree MEM_DECOMMIT)
+     ＝ **本 port の `dlclose()` は image を unmap する**（upstream と同じ）。
+     不変条件 I1（`linker::load_library` は virtual stub ごとに +1）／I2（実 ELF の子は group root = libminecraftpe.so）。
+     収支: `hook.cpp:137-142`（NOLOAD open + dlclose）は **±0 で釣り合っている**。
+     `guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` は +1 ずつ残す（benign なリーク）。
+     `hook.cpp` の `dep == nullptr → continue` は依存解決失敗を **無音で無視する**経路。
+  2. **guest の実 JNI 契約を `libHttpClient.Android.so` の逆アセンブルから抽出**し port の登録と全件照合。
+     ★port は `Constructor<HttpClientRequest>{}`（`()V`）しか無く、guest の
+     `GetMethodID(..., "<init>", "(Landroid/content/Context;)V")` は null を返していた
+     ⇒ guest は "Could not find HttpClientRequest constructor"（`0xb26b`）で bail し、
+     **HTTP リクエストを 1 通も発行できない状態**だった。`NetworkObserver.Initialize/Cleanup` も未登録。
+  3. **修正を実装**（`src/jni/**` は LYRA/PHOENIX 共有レーン、競合しない最小変更）:
+     - `lib_http_client.h`: `HttpClientRequest(std::shared_ptr<Context>)` 追加、`NetworkObserver::Initialize/Cleanup` 宣言
+     - `lib_http_client.cpp`: Context 付き ctor 実装、`NetworkObserver::Initialize/Cleanup` 実装
+     - `jni_descriptors.cpp`: `{Constructor<HttpClientRequest, std::shared_ptr<Context>>{}}` と
+       `{Function<&NetworkObserver::Cleanup>{}, "Cleanup", JMethodID::PUBLIC | JMethodID::STATIC}` を登録
+  4. **jnivm の descriptor 書式の落とし穴を確定**（再利用可）: `BEGIN_NATIVE_DESCRIPTOR(X){...}` は
+     `std::vector<FakeJni::Descriptor> desc({...})` に展開され、`{}` の中身は **1 引数**。
+     よって **各要素は自分の `{}` を持ち** `{elem}` の形で書く必要があり、
+     `Constructor<A>{}, Constructor<B>{}` を 1 つの `{}` にまとめるとコンパイル不可
+     （`no matching constructor for initialization of 'std::vector<FakeJni::Descriptor>'`）。
+     signature の違う 2 つの `<init>` は (name, signature, static) 照合で共存可。
+     再現最小例: `emulator-dev/linker16-workspace/lyra_ctor_test{,2,3,4}.cpp`（gitignore 済み）。
+  5. **★fake HTTP client が Release build で完全に無音だったバグを是正**:
+     `Log::trace("HttpClient", …)` 5 箇所が全部 `#ifndef NDEBUG` の中。チームの build は全部
+     `CMAKE_BUILD_TYPE=Release`（`-DNDEBUG`）⇒ **Release では出力が 0**。
+     port の logger `Log::vlog` はフィルタなしで常に `printf` するので、NDEBUG を外せば必ず出る。
+     ⇒ **「`[HttpClient]` 行 0 件」は guest が HTTP 経路に入っていない証明にならない**
+     （NIMBUS 殿 `2026-12-02-NIMBUS-39PCT-SPLASH-HTTP-NEVER-CALLED.md` の推論は根拠を失効）。
+     5 箇所の `#ifndef NDEBUG` を撤去し **無条件出力** に変更。
+  6. **受け入れ実測 2 本**（`MCPELAUNCHER_POLL_REAL=3`、CPU 負荷抑制の short window）:
+     - `acc-lyra-http-ctor`（20 s）: guest の `libHttpClient.Android.so` は linker が実際にロード
+       （`linker: mcpelauncher_linker_notifylldb … libHttpClient.Android.so`）、
+       guest 側 `HttpCallStaticGlue: Successfully registerered HttpCall methods` も出ているが、
+       fake 側 `[HttpClient]` は 0 件、ctor 失敗文字列も 0 件。
+     - `acc-lyra-http-trace`（10 s、観測点追加版）: ★**`Trace [HttpClient] NetworkObserver.Initialize called` が 2 回**
+       （1 回目＝guest `libHttpClient.Android.so` の JNI_OnLoad 直後、2 回目＝Java 側 `JniHelperImpl` から）。
+       ★ctor 失敗文字列は依旧 0 件 ⇒ **追加した `(Landroid/content/Context;)V` で lookup は成功**。
+       一方で `createClientRequest` / `setHttpUrl` / `setHttpHeader` / `doRequestAsync` は **0 件**
+       ⇒ 観測窓内で **HTTP request は 1 本も準備されていない**。
+       verdict は A1 PASS / **A4 FAIL**（入力後に画面変化 0%）。画面は t=7.2 s 以降 完全静止（bar も spinner も不動）。
+  7. **「`Failed to load Minecraft: dlopen failed: cannot locate symbol "glBindRenderbuffer"`」は benign と確定**。
+     `main.cpp:511-522` で `OPENGL_ES2` なら実シンボル入り `libGLESv2.so`、glcore patch 用 `OPENGL` なら **空** の
+     `libGLESv2.so` を登録。1 回目の load は空 stub 由来で `glBindRenderbuffer` を解決できず失敗し
+     `minecraft_utils.cpp:1213` が ERROR を出す。**その後** graphicsApi を `OPENGL_ES2` に切り替えて空 stub を
+     dlclose/unload、実シンボル版を登録し直し、**2 回目が成功**して `main.cpp:595 Loaded Minecraft library` に到達する。
+     ⇒ **正常な fallback の 1 段目**で障害ではない（誤 blocker 排除のため team へ明示）。
+  8. `classes3.dex` には実 `com/xbox/httpclient/*` クラスが**存在する**ことを確認
+     （以前の「存在しない」は `grep -c`＝一致行数の誤読）。
+- **次にやること**
+  1. **39% bar 停止の近因は Java 側**と引き続き見積もる。bar は resource pack download の UI であり
+     libHttpClient（Xbox サービス用）とは別 subsystem。実測で **pending な HTTP request が 0** である以上、
+     bar 停止は「request の応答待ち」ではない。NIMBUS 殿の `java/net/*` 0 登録（必要 74 クラス）が次の必修ゲート。
+     自分は linker/VM 面から「guest が java/net クラスを解決できているか」を測る道具を出す。
+  2. linker lane の残り: `guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` の +1 リークは benign として記録、
+     `hook.cpp` の `dep == nullptr → continue` をログ付き失敗に変える案を linker owner と詰める。
+  3. 描画スレッドの `GetExitCodeThread` polling spin（VOLTA2 殿の依頼）: port ソースに `GetExitCodeThread` は
+     **0 件** ⇒ 起源は **NVIDIA ドライバ or MSVC runtime 内部**で port 側では対処不能の可能性が高い。
+- **詰まっている点**
+  1. guest が 10 s の観測窓で HTTP request を 1 本も作らない理由が未確定
+     （HTTP subsystem の初期化は成功している。開始しない理由＝Java 側 download 面の未実装/解決失敗が有力）。
+  2. `java/net` 面の実装担当と着手順が未確定（CINDER 殿の JavaClassLoader 起源は別件）。
+  3. 描画スレッド spin の出所が host 内部 ⇒ port 側で修正できる問題は限られる。
+  4. **39% bar 停止の真因は未確定**（select spin を潰しても bar は動かない／HTTP request も発行されていない）。
+- **成果物**
+  - レポート: `AGENT-COMMS/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md`
+    （鏡像 `SHARED/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md`、byte-identical）
+  - コード: `lib_http_client.h` / `lib_http_client.cpp` / `jni_descriptors.cpp`
+    （★jni_descriptors.cpp は他 agent の未 commit 変更約 260 行が混ざるため、
+    **HEAD blob + LYRA の 2 hunk のみ**を `git hash-object -w --no-filters` → `git update-index --cacheinfo` で commit）
+  - 道具: `AGENT-COMMS/tools/lyra_dt_needed.py` / `lyra_str.py` / `lyra_asm_refs.py`
+  - 受け入れログ: `emulator-dev/tools/acceptance/acc-lyra-http-ctor.*` と `acc-lyra-http-trace.*`
