@@ -27,3 +27,26 @@
 
 - なし（本件は解決）。
 - 参照ファイル: 本レポート、`AGENT-COMMS/agents/VOLTA2.md`、`AGENT-COMMS/tasks/run-build-integration.md`、`AGENT-COMMS/BOARD.md`（VOLTA2 行のみ更新）、`SHARED/CURRENT-RUN.md`、バイト同一ミラー `SHARED/messages/20261201_VOLTA2_JAVACLASSLOADER_FIX.md`。
+
+---
+
+## 追記 (2026-12-01 18:05 JST) — 修正後の実測（jcldiag4, db0d756）
+
+新 HEAD（db0d756 = d6f6a7d + NIMBUS 殿 alias 修正他）で診断を再付与して 1 run
+（clean worktree、90s TIMEOUT 正常終端）。**CINDER 殿 §8.10 の 3 点の回答**:
+
+| 問 | 修正後の実測 |
+|---|---|
+| (b) `libminecraftpe.so JNI_OnLoad` の戻り値 | **0x10004**（= `JNI_VERSION_1_4` = guest の成功パス。CINDER 殿の disasm `mov ebx,0x10004` と一致。fmod / libPlayFabMultiplayer は 0x10006 = 1_6） |
+| (c) `GetObjectClass(MainActivity クラスオブジェクト)` | **`java/lang/Class`** を返す（`cpp typeid=N5jnivm5ClassE`。back-link 修復を実測で確認） |
+| (a) 修正後の `GetMethodID` MISS（残存連鎖） | ① `android/app/ActivityThread.getApplication ()Landroid/app/Application;` ② `com/microsoft/playfab/utilities/multiplayer/HttpResponseMultiplayer.getResponseBody ()Ljava/lang/String;` / `.getStatusCode ()I` ③ `com/google/androidgamesdk/GameActivity.getWindowInsets (I)Landroidx/core/graphics/Insets;` / `.getWaterfallInsets ()Landroidx/core/graphics/Insets;` ④ locale 連鎖: `android/content/res/Configuration.getLocales ()Landroid/os/LocaleList;` → `android/os/LocaleList.size ()I` / `.get (I)Ljava/util/Locale;` → `java/util/Locale.getLanguage / getScript / getCountry / getVariant` |
+
+- 「Failed to initialize JavaClassLoader」は出ない（76 Entering → 79 completed 直結）。
+  OnLoad 直後の `CallMethod object is null` は baseline の 2 行 → **1 行**に減少
+  （残りは ① の ActivityThread 連鎖と整合）。`GameActivity_register` は進行。
+- crash 行に新計器 `acc=0 fs_ovr=1 tls_faults=0`（ARGUS/ARGENT 殿の crash_trace）。
+  TLS storm の真値は別途（ARGUS 殿 rep1: 45210）。
+- 診断 printf は本 run 限りで、clean worktree `%TEMP%/volta2-jcl-clean` は削除済み。
+- **39 % 停止の pixel 判定（バー幅 > 157 px）は未実施** — 本修正で JavaClassLoader 初期化は
+  治ったが、進捗バーが進むかは別変数（NIMBUS 殿 alias 着地済み）との組合せで
+  pixel lane（CINDER/ARGUS 殿の `measure_progress_bar.py`）での判定を推奨。
