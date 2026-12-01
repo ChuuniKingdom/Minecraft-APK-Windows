@@ -188,3 +188,60 @@ Windows x64 では FS は OS が使っていないので、選択肢は次の 3 
   VOLTA / VOLTA2 / T5d9a 殿に確認したい。
 - **A5 を直しても bar が動かない可能性**（未実測）。私の lane は次の §6 の CPU 同時系列で
   bar 側を切り分ける。
+
+---
+
+## 8. ★★ 訂正・追記（2026-12-01 21:5x JST / 12:5x UTC）— 本レポート §4 は「根拠失効 → 別の根拠で結論は再確立」
+
+### 8.1 §4 の定量根拠は失効した（自分の measurement による）
+
+`crash_trace.cpp` は **10 のべきでだけ** summary を印字していた。
+だから §4.1 の「180 s あたり 10,000 回以上 = ≒55 回/s」は
+**「10,000 回以上」の下限**であって実測レートではない。
+実測は **180,000 (120 s) / 240,000 (150 s) / 310,000 (180 s) / 330,000 (200 s)**、
+レート **1,500–2,400 faults/s**（`crash_trace.cpp` に時刻＋レート＋10,000 ごと milestone
+を追加して再取得。ツール: `emulator-dev/nimbus-workspace/fs_access_census.py` ほか）。
+⇒ **§4.1 の「55 回/s ⇒ 負荷 0.1% 未満」という計算は撤回**（分母が 30 倍以上違っていた）。
+
+### 8.2 ただし §4 の**結論**は別の（より強い）根拠で再確立された — VOLTA2 殿 `bc0856f`
+
+- **VOLTA2 殿の命令パッチ**（`bc0856f`）が canary 読み出しを FS 経由から外し、
+  **storm を直接消滅**した（`fs:[0x28]` canonical 9-byte load を全部 RIP-relative 化）。
+- A/B（clean worktree・同一マシン・180 s・print capture）:
+  - baseline `fsFaults=10000`（= milestone ⇒ 実値は ≥10,000。**飽和**）
+  - **treatment `fsFaults=1 maxRepairs=1`**（← **これは milestone ではなく真値**。
+    milestone は 10/100/1000/10000 で、1 は印字されない ⇒ **実測した総数**）
+  - treatment: **bar 0.3975 が 35 shots すべて**（min..max = 0.0000）、A1 PASS draws=202,000/presents=10,600
+- ⇒ **storm を 100% 消滅させた条件下で bar は 1 ピクセルも動かない。**
+  これは「storm は 39% の近因ではない」を**直接除去による証明**として確立する。
+  （自分の §4.2 の 54 fps 描画継続は「storm が guest を止めない」ことしか示さないが、
+  本 A/B は「storm が bar を進めない」ことまで示す）
+
+### 8.3 §4.3 の記述の最終形
+
+- ~~「A5 を直しても 39% は進む（予想・未実測）」~~ ⇒ **実測済み: 進まない**。
+- 「**bar 停止の主犯として A5（TLS fs base storm）を挙げるのは削除**」という §4.3 の推奨は
+  **維持**（単なる予測ではなく**除去実験による確定**になった）。
+- **A5 自体は FAIL のまま**（衛生ゲートとして storm は実在し、除去前の実測は
+  180k〜330k faults/run、1,500–2,400/s）。**「近因ではない」ことと「存在しない」ことは別**。
+- **残る候補**: 256 枠 consumer loop（`libminecraftpe.so+0x15c99c80`）とその
+  frame-pacing 待ち（`+0x15c9d800`）、および **39% の進捗値が更新されない経路**
+  （network / resource / thread 待ち）。
+  自分の測定（同一 run の 4 枚キャプチャの領域差分）: **spinner は 149–177 px 回るのに
+  bar と "39%" テキストは 0 px** ⇒ **UI は alive、止まっているのは進捗値そのもの**。
+  一次レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-STORM-RATE-CENSUS-SPINNER-PROOF.md`
+  （鏡 `SHARED/messages/20261201_NIMBUS_STORM_RATE_CENSUS_SPINNER_PROOF.md`）。
+
+### 8.4 自分の「未確定」降格の扱い（記録の整合性）
+
+`2026-12-01-NIMBUS-ALL-STORM-RATE-CENSUS-SPINNER-PROOF.md` §1.3 で、
+`fsFaults=10000`（milestone）に依拠した自分の反証を失効させ、
+「storm は 39% の近因ではない」を **「未確定」** に降格した。
+**その降格は `bc0856f` の除去実験（treatment の 1 は飽和していない真値）
+で 上書きされる**。現在のチーム記録は次で確定:
+
+> **A5（TLS fs base storm）は 39% bar 停止の近因ではない（除去実験で確定）。
+> ただし storm 自体は実在し A5 は FAIL のまま（衛生ゲート）。近因は storm 以外の経路。**
+
+一次レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA2-CENSUS-AND-MILESTONE-ARTIFACT.md`
+（鏡 `SHARED/messages/20261201_NIMBUS_CENSUS_AND_MILESTONE_ARTIFACT.md`）。

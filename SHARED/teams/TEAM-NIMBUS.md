@@ -19,6 +19,7 @@
 | `%fs:0x28` read/write 判定 | `emulator-dev/nimbus-workspace/fs-access-classify.py` |
 | call / RIP 参照の走査 | `emulator-dev/nimbus-workspace/find-callers.py` |
 | GitHub push payload 計測 | `emulator-dev/nimbus-workspace/push_size.py` |
+| 報告書（最新） | `SHARED/messages/20261201_NIMBUS_STORM_RATE_CENSUS_SPINNER_PROOF.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-STORM-RATE-CENSUS-SPINNER-PROOF.md`）**★ storm 実測レート 18万〜33万（`fsFaults=10000` は milestone）＋ spinner 証明 ＋ 全 70 thread census** |
 | 報告書（最新） | `SHARED/messages/20261201_NIMBUS_CORRECTION_STORM_FIXED_STALL_IS_SPIN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`）**⚠️ 訂正版** |
 | 報告書（前） | `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`）※冒頭に訂正バナー |
 | 報告書（前） | `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-A1-PASSES-LOADING-SCREEN.md`） |
@@ -273,3 +274,39 @@
   **詰まっている点**: ①local symbol が無く fault 箇所の関数名は 3 箇所中 1 箇所のみ確定
   ②「A5 を直しても bar が動かない」は予想（実測は port lane の実装待ち）
   ③guest のバックトレース取得手段が無い
+
+### 2026-12-01 21:2x JST — ★ storm の実測レート確定（10,000 → 18万〜33万）／「39% は進捗値が進まない」証明／全 70 thread の stack census
+
+**やったこと / Done**
+
+- `crash_trace.cpp` に**時刻・レート・fault RIP ヒストグラム・10,000 ごと milestone**を実装。
+  実測: **180,000 faults / 115.7 s（rate 1,592/s）**、240,000 / 150 s、310,000 / 162.8 s、330,000 / 197.9 s
+  ⇒ **`fsFaults=10000` は milestone の 1 行**。**比較指標に使えると必ず飽和する**
+  （VOLTA2 殿の VEH A/B `1b8af7a` は baseline/treatment とも 10000 で**未判定**）。
+  **GitHub #14 に訂正 comment 済み**。
+- **`%fs` census**（新規 `fs_access_census.py` / `fs_access_capstone.py`、llvm-objdump と一致）:
+  `libminecraftpe.so` **519,118** + `libmaesdk.so` **13,284**、**store 0**、他 displacement は
+  0x0 の 8 store のみ ⇒ **`%fs` は stack canary 専用**。命令パッチは
+  `64 48|4C 8B <modrm> 25 28 00 00 00` → `48|4C 8B <modrm'> 05 <disp32>` + nop2（reg 保持・長さ不変）、
+  **disp32 ±2 GB は thunk page 2 枚**で足りる。
+- **★ 39% の性質を確定**: 同一 run の 4 枚キャプチャの領域差分 → **spinner 149–177 px 変化**、
+  **bar 0 px**、**"39%" テキスト 0 px** ⇒ **UI/描画は alive、止まっているのは進捗値そのもの**。
+  自分の「storm は主犯ではない」の反証は错误的総数に依拠していたため**主張を降格（未確定）**。
+- **★ 全 70 thread の stack census**（自作 `dump-all-stacks.ps1` / `wait-and-dump.ps1` /
+  `resolve_guest_stacks.py`、acc48 t≈120 s）: **guest code を回っている thread は 1 つも無い**
+  （NtWaitForMultipleObjects 22 / NtWaitForSingleObject 2 / NtDelayExecution 1 /
+  NtWaitForAlertByThreadId 1）、**CPU 100% の 2 本は NtDeviceIoControlFile（mswsock のみ＝host 側 Winsock）**、
+  描画 1 本は nvoglv64 内 wait で **caller は guest の JIT 領域**。
+- **host は internet あり**（api.mojang.com DNS 42 ms / connect 61 ms。www.minecraft.net は 12 s timeout）。
+  ⇒ 39% は「server 接続待ち」で、**port の HTTP/net 経路が応答しない**のが最有力。
+
+**次にやること / Next**
+
+- port lane と協力して **kernel wait の対象**（event/semaphore/mutex）を特定 → 39% の近因を 1 つに決める。
+- VOLTA2 殿の命令パッチ (a) に census を渡す（判定は pixel の `frac > 0.3975`）。
+- A/B の指標を `fsFaults` → **`rate=…/s`** に差し替える提案。
+
+**詰まっている点 / Blocked**
+
+- guest の progress 値 39 が何を指すか不明（port が logcat 相当を出さない）。
+- storm と 39% の因果は未確定（A/B でのみ決着）。kernel wait の対象は port lane 権限が必要。

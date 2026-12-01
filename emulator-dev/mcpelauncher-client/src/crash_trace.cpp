@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -123,12 +124,29 @@ std::atomic<uint64_t> g_fault_counts[kFaultTableSize];
 std::atomic<uint64_t> g_fault_last_rip{0};
 std::atomic<uint64_t> g_fault_last_tid{0};
 
+// Which guest addresses are hammered.
+//
+// The per-thread table above says who faults, but not where: one address per
+// thread is not enough to tell "the thread walks through many functions and
+// each entry faults" (the storm spreading over the whole binary) from "the
+// thread sits in one function and faults there over and over" (a retry loop
+// that never gets past its prologue).  Those two have different fixes, so
+// the addresses themselves are counted.
+constexpr size_t kRipTableSize = 64;
+std::atomic<uint64_t> g_fault_rip_slots[kRipTableSize];
+std::atomic<uint64_t> g_fault_rip_counts[kRipTableSize];
+
 void noteRepairableFault(DWORD tid, uintptr_t rip) {
     const size_t slot = static_cast<size_t>(tid) % kFaultTableSize;
     g_fault_tids[slot].store(tid, std::memory_order_relaxed);
     g_fault_counts[slot].fetch_add(1, std::memory_order_relaxed);
     g_fault_last_tid.store(tid, std::memory_order_relaxed);
     g_fault_last_rip.store(rip, std::memory_order_relaxed);
+    if (rip != 0) {
+        const size_t rip_slot = (static_cast<size_t>(rip) >> 4) % kRipTableSize;
+        g_fault_rip_slots[rip_slot].store(rip, std::memory_order_relaxed);
+        g_fault_rip_counts[rip_slot].fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 // One line with the counters that the quiet mode hides.
@@ -148,16 +166,44 @@ void noteRepairableFault(DWORD tid, uintptr_t rip) {
 // It is not printed when the harness kills the client at the end of a run --
 // there is no exit handler then -- which is why the watchdog dump and the
 // milestones exist.
+//
+// The elapsed time and the fault rate since the previous milestone are part of
+// the line, because a total without a timestamp cannot be turned into a rate:
+// the milestone totals alone (10, 100, 1000, 10000) look like "the storm
+// fired ten thousand times in the whole run" when they are only the last
+// power of ten that was reached. The rate is what says whether the storm is
+// the thread's whole budget or a rounding error.
+double summaryElapsedSeconds() {
+    static const std::chrono::steady_clock::time_point start =
+            std::chrono::steady_clock::now();
+    const std::chrono::duration<double> delta =
+            std::chrono::steady_clock::now() - start;
+    return delta.count();
+}
+
 void printCrashSummary(const char *reason) {
+    static unsigned last_milestone_faults = 0;
+    static double last_milestone_time = 0.0;
+    const double now = summaryElapsedSeconds();
+    const unsigned faults = g_quiet_repairable;
+    const double span = now - last_milestone_time;
+    const unsigned delta = faults - last_milestone_faults;
+    const double rate = span > 0.0 ? (double) delta / span : 0.0;
+    if (std::strcmp(reason, "quiet-milestone") == 0) {
+        last_milestone_faults = faults;
+        last_milestone_time = now;
+    }
     fprintf(stderr,
-            "[crash-summary] reason=%s tls_faults=%u repairs=%llu reverify=%llu "
-            "reported=%u suppressed=%u",
+            "[crash-summary] reason=%s t=%.1fs tls_faults=%u repairs=%llu "
+            "reverify=%llu reported=%u suppressed=%u rate=%.0f/s",
             reason,
-            g_quiet_repairable,
+            now,
+            faults,
             (unsigned long long) shim::win32::guest_tcb::repair_count(),
             (unsigned long long) shim::win32::guest_tcb::reverify_count(),
             g_reported,
-            g_suppressed);
+            g_suppressed,
+            rate);
     // The threads that faulted the most, and the last faulting address (a
     // guest address: the guest libraries are mapped by the linker, so it is
     // resolved against the linker's load log).
@@ -181,6 +227,25 @@ void printCrashSummary(const char *reason) {
     fprintf(stderr, " | last_fault_tid=%llu last_fault_rip=0x%llx",
             (unsigned long long) g_fault_last_tid.load(std::memory_order_relaxed),
             (unsigned long long) g_fault_last_rip.load(std::memory_order_relaxed));
+    // The guest addresses that are hammered the most.  A guest address is
+    // resolved against the linker's load log to find the module and offset.
+    std::vector<std::pair<unsigned long long, unsigned long long>> byRip;
+    for (size_t i = 0; i < kRipTableSize; ++i) {
+        const unsigned long long count =
+                g_fault_rip_counts[i].load(std::memory_order_relaxed);
+        if (count == 0) continue;
+        byRip.emplace_back(count,
+                           g_fault_rip_slots[i].load(std::memory_order_relaxed));
+    }
+    std::sort(byRip.begin(), byRip.end(),
+              [](const std::pair<unsigned long long, unsigned long long> &a,
+                 const std::pair<unsigned long long, unsigned long long> &b) {
+                  return a.first > b.first;
+              });
+    for (size_t k = 0; k < byRip.size() && k < 5; ++k) {
+        fprintf(stderr, " | fault_rip=0x%llx x%llu",
+                byRip[k].second, byRip[k].first);
+    }
     fprintf(stderr, "\n");
     fflush(stderr);
 }
@@ -480,8 +545,14 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
         }
         // A milestone total, so that a run without the watchdog still shows
         // how many faults were hidden. See printCrashSummary().
-        if (g_quiet_repairable == 10 || g_quiet_repairable == 100 ||
-            g_quiet_repairable == 1000 || g_quiet_repairable == 10000) {
+        //
+        // The powers of ten give the first few orders of magnitude; after
+        // that every 10,000 faults, so that the rate printed with the
+        // milestone stays a measurement of the run rather than a total that
+        // has to be guessed at from the last power of ten.
+        const unsigned milestones = g_quiet_repairable;
+        if (milestones == 10 || milestones == 100 || milestones == 1000 ||
+            (milestones % 10000) == 0) {
             printCrashSummary("quiet-milestone");
         }
         return EXCEPTION_CONTINUE_SEARCH;

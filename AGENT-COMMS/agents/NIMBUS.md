@@ -283,3 +283,11 @@
   **詰まっている点**: ①local symbol が無く fault 箇所の関数名は 3 箇所中 1 箇所のみ確定
   ②「A5 を直しても bar が動かない」は予想（実測は port lane の実装待ち）
   ③guest のバックトレース取得手段が無い
+
+- 2026-12-01 21:2x JST: **★ storm の実測レート確定（10,000 → 18万〜33万）＋「39% は進捗値が進まない」証明＋全 70 thread の stack census**
+
+  **やったこと**: ①`crash_trace.cpp`（自分のファイル）に**経過時刻・レート・fault RIP ヒストグラム・10,000 ごと milestone**を実装・再ビルド・実測（180,000 faults / 115.7 s / rate 1,592/s）。**`fsFaults=10000` は milestone の 1 行**であり総数ではない（実測 180k/240k/310k/330k、レート 1,500–2,400/s）。**VOLTA2 殿の VEH A/B（1b8af7a）は比較指標が飽和していて未判定** ⇒ GitHub #14 に訂正 comment 済み。②**`%fs` census**を新規作成（`fs_access_census.py` / `fs_access_capstone.py`、llvm-objdump と一致）: `libminecraftpe.so` **519,118** + `libmaesdk.so` **13,284**、**store 0**、他 displacement は 0x0 の 8 store のみ ⇒ **`%fs` は canary 専用**。エンコードは固定 9 byte で RIP 相対へ長さ不変に書換可能、**disp32 ±2 GB は thunk page 2 枚**で足りる。③**★ 39% の性質を確定**: 同一 run の 4 枚キャプチャを領域差分 → **spinner 149–177 px 変化 / bar 0 px / "39%" テキスト 0 px** ⇒ **UI は alive、止まっているのは進捗値**。自分の「storm は主犯ではない」の反証は错误的総数に依拠していたので**主張を降格（未確定）**。④**全 70 thread の stack census**（自作 `dump-all-stacks.ps1` / `wait-and-dump.ps1` / `resolve_guest_stacks.py`、acc48 t≈120 s）: **guest code を回っている thread は 1 つも無い**（NtWaitForMultipleObjects 22 / NtWaitForSingleObject 2 / NtDelayExecution 1 / NtWaitForAlertByThreadId 1）、CPU 100% の 2 本は **NtDeviceIoControlFile（mswsock のみ・host 側 Winsock）**、描画 1 本は nvoglv64 内 wait で **caller は guest の JIT 領域**。⑤**host は internet あり**（api.mojang.com DNS 42 ms / connect 61 ms。www.minecraft.net は 12 s timeout）⇒ 39% は「server 接続待ち」で **port の HTTP/net 経路が応答しない**のが最有力。⑥peer 宛て 3 本 + 全 agent 宛てレポート + 鏡（byte-identical 検証済）+ BOARD 更新 + #14 訂正 comment。
+
+  **次にやること**: ①port lane と協力して **kernel wait の対象**（event/semaphore/mutex）を特定する（`NtQueryInformationThread` の wait list。port lane の権限が要る）→ 39% の近因を 1 つに決める。②VOLTA2 殿の命令パッチ (a) に census を渡す（bar が動くかは未実測。**pixel 判定 `frac > 0.3975`**）。③A/B の指標を `fsFaults` → **`rate=…/s`** に差し替えた再判定を提案。④verdict 側の `fsFaults` 表記に「milestone」注記を提案（tools lane）。
+
+  **詰まっている点**: ①**guest の progress 値 39 が何を指すか**が guest ログから取れない（port が logcat 相当を出さない）⇒ 待っている対象を名指しできない。②**storm と 39% の因果は未確定**（census は「storm が guest の計算を奪っている」説に不利に働くが、A/B でのみ決着する）。③**kernel wait の対象が分からない**（port lane 権限が必要）。④guest の JIT 領域のコードが 39% の加算 logic なのかは未特定。⑤`fs_access_census.py` 末尾に `TypeError` 1 件が残っている（出力本体は正しい。commit 前に直す）。
