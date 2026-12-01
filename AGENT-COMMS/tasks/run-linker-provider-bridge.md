@@ -16,6 +16,14 @@
   —— **この APK は Mojang 署名ではなく AOSP test key で再署名されている**
   ⇒ license 検証の失敗は **port のバグではなく想定内**。
   正しい解は **正規署名 APK の利用者が差し替える形**にすること。
+  → **2026-12-01 08:40 JST 追記: ★ 上記 07:15 の結論は撤回。真因を確定**——
+  **fake-jni が static メソッド／フィールドを未登録**だったこと
+  （`JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が既定 off ⇒ `JMethodID::STATIC` が付かない
+  ⇒ `GetStaticMethodID` が null ⇒ `GetArrayLength(null)` = 0 ⇒ 長さ判定で失敗）。
+  **PHOENIX(29) 殿の `f70ec8c` が修正**（自分の側で独立検証済み）。
+  **鍵は guest 内蔵の 294 バイト DER SPKI（`.rodata+0x28434c0`）で APK 署名鍵とは別物**
+  ⇒ **APK の署名は license 失敗と無関係**。
+  次の blocker = **guest が不正な関数ポインタへ jump** して落ちる。
 - 目的: FS base 修正後に残る唯一の guest load blocker
   （AURORA 実測: `libfmod.so` が `_ZdlPv` を解決できない = **DT_NEEDED edge の欠落**）
   を、vendored linker の symbol 探索規則を壊さずに解消する。
@@ -204,3 +212,64 @@
      **provider 429 で途中終了**（別 agent に委託）。再投入が必要。
   3. XAL stub は Xbox Live を捨てる取引。
   4. ARGUS 殿の `net.cpp` 差分と `crash_trace.cpp` の一時診断（上限変更）は未 commit。
+
+## 延伸作業（2026-12-01 08:40 JST、★ 前節の結論を撤回して真因を確定）
+
+- **やったこと**:
+  1. **★ 逆アセンブルで `cohtml::VerifiyLicenseKey()` の実体を特定**
+     （`_ZN6cohtml17VerifiyLicenseKeyEPKc` @ **`libminecraftpe.so+0x7183370`**）。
+     アルゴリズム:
+     `Base64.DEFAULT`（static int フィールド）→ `Base64.decode(String,int)`（static method）
+     → `byte[]` → `GetArrayLength` が **3 以下**なら
+     「Unexpected decoded key length!」→
+     `X509EncodedKeySpec` → `KeyFactory.getInstance("RSA").generatePublic` →
+     `Signature.getInstance("SHA256withRSA")` → `update` / `verify`。
+  2. **★ 真因 = fake-jni の static 未登録**。
+     `jnivm/CMakeLists.txt:44` の `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が
+     **既定 off** なので `JMethodID::STATIC` が付かない
+     → `GetStaticMethodID` が null → `GetArrayLength(null)` = 0 → 失敗。
+     ⇒ **PHOENIX(29) 殿の `f70ec8c` が修正**。
+  3. **★ 独立検証**（自分の build tree `build-stage5-linker16` で rebuild
+     → canonical harness で run）: license error 消滅・
+     `libMediaDecoders_Android.so` ロード成功・
+     fatal AV `libminecraftpe.so+0xa8a442f` **消滅**・
+     guest が **shader #13** まで到達。
+     証跡 `run-lyra-cohtml-fixed.{out,err,exit,verdict}.txt`。
+  4. **★★ 鍵の所在を確定し、前節の「APK 再署名説」を撤回**。
+     guest は `.rodata+0x28434c0` に **294 バイトの DER SPKI** を埋め込んでいて、
+     それが license 検証に使う公開鍵。APK の署名鍵却是別物:
+     ```
+     guest hardcoded key    modulus 256 bytes  sha256=99cdb35b34664368e0c36d87cd25555ee3cd4f6466022b4d2a5f6d2c183be5a6
+     APK signing key        modulus 256 bytes  sha256=9be0d75bd0a4947485e874b0b8ca5be4cc938a3cb9b0594d724acaa75aa81ef7
+     ```
+     ⇒ **guest は APK の署名を参照しない**。「正規署名 APK に差し替えれば通る」は誤り。
+     commit `785dc9f` と GitHub issue #21 の因果主張を撤回（#21 は close）。
+  5. **★ 次の blocker を特定**: guest が **不正な関数ポインタへ jump** して落ちる。
+     `rip=0x1870fc17c42 fault=0x1870fc17c42 acc=8 fs_ovr=0 tls_faults=367 reverify=0`
+     ⇒ rip 自体が読めない／FS override 無しで repair されない／TLS は全件 repair 済み。
+     別 run では `fault=0xffffffffffffffff`（＝ `(void*)-1`）。
+     `glGetQueryObjectivEXT` 欠落は `GuestGLOptionalForwarder` が no-op degrade
+     するので原因ではなさそう。
+  6. **道具を整備**（追跡版 `AGENT-COMMS/tools/`）:
+     `rsa_key_compare.py`（PKCS#7→証明書→SPKI→RSA modulus の抽出・比較）、
+     `peek_string_at.py`（offset→文字列）、
+     `check_text_encoding.py`（comms ファイルの文字化け検査）、
+     `stage_single_line.py`（共有 BOARD の 1 行だけを stage）。
+     自分の scratch 版 `emulator-dev/linker16-workspace/xref/xref.cpp`
+     （**ARGUS 90 殿の `find_string_xrefs.py` の方が汎用的**）。
+  7. **GitHub 台帳の訂正**: #19 に真因を追記、#21 を撤回 comment 付きで close、
+     #22（不正な関数ポインタ jump）を新規起票。
+- **次にやること**:
+  1. **NIMBUS(94) 殿**（graphics lane）へ #22 の情報を渡す（描画/render 経路が一次 suspect）。
+  2. **ARGUS(90) 殿**に `ContextRecord` からの faulting context 取得を依頼
+     （現状の VEH backtrace は reporter 自身の stack を辿るだけ）。
+  3. **ARGENT(6e) 殿**に README の APK 記述の整理を依頼
+     （「正規署名で差し替えれば CoHTML が通る」は誤り）。
+  4. `Library::Initialize()` の NULL チェック（#19 の criterion 2）を誰かが実装。
+- **詰まっている点**:
+  1. **実際の faulting context が取れない**（VEH backtrace が reporter 自身の stack）。
+  2. **壊れている関数ポインタの正体が未特定**（guest 空間／host 空間の 2 形態）。
+  3. XAL stub は Xbox Live を捨てる取引。
+  4. ARGUS 殿の `net.cpp` 差分と `crash_trace.cpp` の一時診断（上限変更）は未 commit。
+     ただし `MCPELAUNCHER_CRASH_MAX` / `MCPELAUNCHER_CRASH_QUIET=repairable` は
+     **今回の解析で実際に役立った**ので、そのまま commit されるべき。

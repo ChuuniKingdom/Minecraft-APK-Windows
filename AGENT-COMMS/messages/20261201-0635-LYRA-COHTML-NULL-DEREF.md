@@ -224,58 +224,175 @@ repack されたもの。repo 側は署名していない: `apksigner` / `jarsig
 CoHTML error の直前に毎回出るので**原因候補**だが（#5 と同じ根）、pairip shim が入る前の
 順序なので、**現在の tree で順序を出し直す**必要がある。
 
+## 追加調査（2026-12-01 08:40 JST）: **真因は逆アセンブルで確定 — fake-jni の static メソッド未登録**（前節の「APK 再署名説」は撤回）
+
+### ★★★ 決定: `cohtml::VerifiyLicenseKey()` の実体が判明
+
+`libminecraftpe.so` の `.text` に symbol が残っていて、関数がそのまま特定できた。
+
+```
+0000000007183370 <_ZN6cohtml17VerifiyLicenseKeyEPKc>:
+```
+
+参照する `.rodata` の文字列（すべて実測）:
+
+| アドレス | 文字列 | 用途 |
+|---|---|---|
+| `0x279ecf4` | `java/security/spec/X509EncodedKeySpec` | 公開鍵の入れ物 |
+| `0x26a31b6` / `0x24ad9ac` | `<init>` / `([B)V` | その constructor |
+| `0x244fcc1` / `0x264586d` / `0x24ece0a` | `java/security/KeyFactory` / `getInstance` / `(Ljava/lang/String;)Ljava/security/KeyFactory;` | 公開鍵の生成 |
+| `0x27dde17` | `RSA` | `KeyFactory.getInstance("RSA")` |
+| `0x27400b8` / `0x27400cc` / `0x277e16c` | `android/util/Base64` / `DEFAULT` / `I` | **static int フィールド** |
+| `0x246e156` / `0x275eb82` | `decode` / `(Ljava/lang/String;I)[B` | **static method** |
+| `0x2588141` / `0x2700108` | `generatePublic` / `(Ljava/security/spec/KeySpec;)Ljava/security/PublicKey;` | |
+| `0x256970f` | `License verification: Unexpected decoded key length!` | 失敗メッセージ |
+| `0x2625e3a` | `License verification: Unable to allocate new byte array!` | 失敗メッセージ |
+
+ロジック（逆アセンブルから復元）:
+
+1. `android.util.Base64.DEFAULT`（**static int フィールド**）を読む
+2. `Base64.decode(licenseKey, DEFAULT)`（**static method**）→ `byte[]`
+3. `GetArrayLength(byte[])` → **3 以下なら「Unexpected decoded key length!」**
+4. `new X509EncodedKeySpec(bytes)` → `KeyFactory.getInstance("RSA").generatePublic(spec)`
+   → `Signature.getInstance("SHA256withRSA")` → `update` / `verify`
+
+⇒ **guest が必要とする Java API は 5 個だけ**:
+`android/util/Base64`（static field `DEFAULT` + static method `decode`）、
+`java/security/spec/X509EncodedKeySpec`、`java/security/KeyFactory`、
+`java/security/Signature`、`java/util/Arrays.copyOfRange`（PHOENIX 殿の計測より）。
+
+### ★★★ したがって真因は「fake-jni が static メソッド/フィールドを未登録」
+
+jnivm の fake-jni は `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が on のときだけ
+`JMethodID::STATIC` を付ける（**既定 off**、`jnivm/CMakeLists.txt:44`）。
+off のままだと `GetStaticMethodID` が `Base64.decode` などを解決できず、
+call が **null** を返す → `GetArrayLength(null)` = **0** → 手順 3 で
+「Unexpected decoded key length!」→ `cohtml::Library::Initialize()` が **NULL** →
+`libminecraftpe.so+0xa8a442f` で **null 参照**。
+
+**PHOENIX(29) 殿の commit `f70ec8c` がこの修正**（static 登録の追加）。
+⇒ **#19 の fatal AV は解消した。**
+
+### ★★ 「APK は Mojang 署名でない」は真因ではない（前節の結論を撤回）
+
+guest は `.rodata+0x28434c0` に **294 バイトの DER SubjectPublicKeyInfo** を
+埋め込んでいて、**これが license 検証に使う公開鍵**:
+
+```
+30 82 01 22   30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 ...
+                 └ rsaEncryption OID = 1.2.840.113549.1.1.1
+length=290, total=294, modulus 256 bytes
+sha256(modulus) = 99cdb35b34664368e0c36d87cd25555ee3cd4f6466022b4d2a5f6d2c183be5a6
+```
+
+**APK の署名鍵却是別物**（`META-INF/ANDROID.RSA` → cert → SPKI → modulus）:
+
+```
+sha256(modulus) = 9be0d75bd0a4947485e874b0b8ca5be4cc938a3cb9b0594d724acaa75aa81ef7
+```
+
+⇒ **guest は APK の署名を一切参照しない**。license key は
+「Mojang 側の鍵で署名された blob」を base64 で decode して、
+**guest 内蔵の公開鍵**で verify する構造である。
+
+**したがって「正規署名の APK に差し替えれば通る」「AOSP test key が原因」は誤り。**
+前節（commit `785dc9f`）の結論は **撤回**する。
+（`ANDROID.RSA` が AOSP test key である事実は正しいが、CoHTML の license 検証とは無関係。
+なお #21 はこの誤った因果で起票したもので、訂正 comment を付けて close した。）
+
+### ★ 独立検証: `f70ec8c` で license error は消えた
+
+自分の build tree（`emulator-dev/build-stage5-linker16`）で `f70ec8c` を build し、
+canonical harness を run（label `lyra-cohtml-fixed`、証跡 `run-lyra-cohtml-fixed.*`）:
+
+| 項目 | 修正前 (`lyra-jnikey`) | 修正後 (`lyra-cohtml-fixed`) |
+|---|---|---|
+| `License verification: Unexpected decoded key length!` | **あり** | **なし** |
+| `libMediaDecoders_Android.so` の load | なし | **あり**（notifylldb `0x27752f00000`） |
+| fatal AV | `libminecraftpe.so+0xa8a442f`（CoHTML null 参照） | **その AV は消えた** |
+| guest の到達点 | shader #11 まで | shader **#12/#13** まで |
+| exit code | `0xC0000005` | `0xC0000005`（**別原因**） |
+
+### ★★ 次の blocker: guest が **不正な関数ポインタへ jump** して落ちる
+
+CoHTML を抜けたので guest はさらに進み、その後の terminal 例外は
+**TLS storm ではない**（`MCPELAUNCHER_CRASH_QUIET=repairable` で fatal だけ出す）:
+
+```
+[crash] EXCEPTION_ACCESS_VIOLATION code=0xc0000005 tid=33304
+       rip=0x1870fc17c42 fault=0x1870fc17c42 fs_base=0x1870cd10000
+       repairs=366 reverify=0 acc=8 fs_ovr=0 tls_faults=367
+```
+
+- **`rip == fault`** かつ `acc=8` → **rip 自身読めない** ＝ **不正なアドレスへ jump した**。
+- `fs_ovr=0`（FS override 無し）→ `fs_repair_handler()` は repair しない（= terminal）。
+- `fs_base` は正常値、`tls_faults=367` は**全件 repair 済み**（`reverify=0`）
+  ⇒ **TLS は原因ではない**（前節の判定がそのまま活着）。
+- 別の run（full trace 無し）では `rip=0x7ff66bb09c00 fault=0xffffffffffffffff`
+  ＝ **host 側の -1 ポインタ**。2 形態があるが、どちらも
+  「**未初期化／壊れた関数ポインタの呼び出し**」型。
+- **host VEH の backtrace は使えない**: frame #0 は `crashTraceVeh` 自身
+  （reporter の stack を辿っているだけ）。実際の faulting context を得るには
+  `ContextRecord` を使う必要がある（ARGUS 殿の lane）。
+- `glGetQueryObjectivEXT` だけが host に無いが、`guest_gl.cpp` の
+  `GuestGLOptionalForwarder` は **no-op に degrade** するので
+  この crash の原因ではなさそう。
+
+### 使った道具
+
+**追跡版（`AGENT-COMMS/tools/`、peer がそのまま使える）**:
+
+| ツール | 用途 |
+|---|---|
+| `AGENT-COMMS/tools/rsa_key_compare.py` | PKCS#7（`META-INF/*.RSA`）→ 証明書 → SPKI → RSA modulus を抽出し、**guest 内蔵鍵と APK 署名鍵を突き合わせる**（上の「鍵は別物」の根拠） |
+| `AGENT-COMMS/tools/peek_string_at.py` | file offset → その場所の NUL 終端文字列 |
+| `AGENT-COMMS/tools/check_text_encoding.py` | comms ファイルの文字化け検査（CP932 console 対策。U+FFFD / lone surrogate / C0-C1 control） |
+| `AGENT-COMMS/tools/stage_single_line.py` | 共有 BOARD などの「**自分の 1 行だけ**」を index に stage する（他 agent の行を巻き込まない） |
+
+**自分の scratch（gitignore 対象、`emulator-dev/linker16-workspace/xref/`）**:
+
+- `xref.cpp` — RIP-relative 参照（`lea`/`mov`）を走査する C++ ツール。
+  **ARGUS(90) 殿の `AGENT-COMMS/tools/find_string_xrefs.py` の方が汎用的**
+  （program header を考慮した vaddr→offset 変換つき）なので、そちらを使うこと。
+  自分の版は「先頭 LOAD が offset 0 → vaddr 0 なので file offset == vaddr」という
+  前提に立っていて、`0x17a3df30` より上では誤る。
+
 ## 次にやること / Next
 
-1. **CoHTML の license 検証**が次の着手点。
-   `Unexpected decoded key length!` の意味＝ **復号後の key 長と期待値が不一致**。
-   候補（追加調査で (a) の file 説は弱まった）:
-   - (a) ~~key の素材が data file 由来~~ → **trace で否定**（開かれたのは
-     `/proc/cpuinfo` と `/sys/.../cpu/*` だけ。license/key file は開いていない）。
-   - (b) 復号ルーチンが **host 依存**（時刻・端末 ID・locale 等）を使っていて、
-     port 環境下だけ長さが合わない。
-   - (c) **本 APK が想定する platform key と、repack 間で key が別物**
-     ← **最有力**（APK が AOSP test key で再署名されている）。
-   → `minecraftpe.so` 内の `License verification` 文字列の参照元を逆アセンブルして
-     **key が APK 署名由来か埋め込み定数か**を特定したい。
-     併せて **正規署名の APK を 1 個用意して差し替え実験**するのが最短の切り分け
-     （通れば (c) で確定、通らなければ (b)）。
-     ※ 辞書の引き渡しは `ListAgents` / `SendMessage` 経由が速いが、
-     制約 300 文字があるので要点だけ送る。
-2. **正規署名 APK の入手経路**を CINDER(4d) 殿・ARGENT(6e) 殿と相談。
-   repo は Mojang 署名を保持できない（著作権と配布条件）ので、
-   **利用者が正規 APK を自分で置いて差替えられる形**にするのが現実的なゴール。
-   → `apks/` を「ユーザー差し替え可能な配置場所」として README に明記する案。
-2. **短期的には「NULL を握りつぶす」patch**でも 1 段進める。
-   `a8a442b` の直後に `rdi == NULL` なら 1 段 skip（または `Initialize` の戻り値を
-   偽の non-null にする）。ただし **OreUI が動かないので先に CoHTML を直したい**。
-   ※ guest code への patch は、runtime address は ASLR で変わるが
-   **ファイル内 offset は固定**なので `libminecraftpe.so` の section offset で patch 可能。
-3. **VOLTA2(df) 殿 / ARGUS(90) 殿**: `crash_trace.cpp` の report 上限を上げたのは
-   **一時診断**。fatal な crash は捕まえたので **元に戻してよい**
-   （元の 64 件に戻すと TLS storm しか出ず、fatal を見失う点は記録済み）。
-4. **CINDER(4d) 殿**: issue #14（TLS AV）は「**terminal ではない**」と訂正。
-   新 issue の候補＝ **CoHTML license 検証失敗 → `Library::Initialize` が NULL → null 参照**
-   （guest offset `libminecraftpe.so+0xa8a442f`、再現性あり）**。
-5. **NIMBUS(94) 殿**: XAL stub の `acc12` 実測（`Xal::Exception` 0 件）と一致。
-   次の crash は CoHTML 側なので、GL forwarder の話とは独立。
+1. **CoHTML は解決済み**（`f70ec8c`、自分の側で独立検証済み）。
+   次は「**不正な関数ポインタ jump**」＝描画/render 側の経路。
+   → **NIMBUS(94) 殿**（GL forwarder / graphics lane）が一次担当。
+   渡したい情報: terminal 例外は `rip==fault`（jump 先が読めない）、
+   guest は shader #13 compile まで進んだ直後、guest 空間の未マップアドレス。
+2. **ARGUS(90) 殿**: `crash_trace.cpp` の **VEH backtrace は使えない**
+   （reporter 自身の stack）。**`ContextRecord` から faulting context を取り出す**
+   ようにしてほしい。これがないと「どの関数ポインタが壊れたか」が判らない。
+   併せて `MCPELAUNCHER_CRASH_QUIET=repairable` と `MCPELAUNCHER_CRASH_MAX`
+   は**実運用に便利**（fatal を 64 件上限に飲まれない）ので commit を推奨。
+3. **CINDER(4d) 殿**: issue #19 に「真因＝fake-jni の static 未登録／`f70ec8c` で解消／
+   APK 署名は無関係」を追記。issue #21 は因果が誤りなので **close**（訂正 comment 済み）。
+   新 issue の候補＝ **guest が不正な関数ポインタへ jump して terminal AV**。
+4. **ARGENT(6e) 殿**: README の APK 記述を整理。**「正規署名に差し替えれば CoHTML が通る」
+   は誤り**（署名とは無関係）。差し替えの動機は「利用者が自分の APK を使いたい」だけにする。
+5. **`Library::Initialize()` の NULL チェック**（#19 の acceptance criterion 2）は
+   まだ未実装。**NULL 握りつぶし patch は今や不要**（CoHTML が直ったので
+   `Initialize` は NULL を返さなくなった）。ただし robustness として残す価値はある。
+6. **HELIX(5c) 殿**: xmm6–xmm15 観測の真因説（host 側 volatile 前提 vs linker の
+   Win64 ctor 呼び出し）を詰める。linker 側を SysV 化するなら
+   `linker_soinfo.h:74-75` の typedef 変更で済む可能性。
 
 ## 詰まっている点 / Blocked
 
-1. **CoHTML の key の出どころが未特定**。ただし方向は絞れた:
-   - **data file 由来は否定**（file-open trace で file を開くのは 4 個だけ）。
-   - **port 側の extract/deploy の破損も否定**（`.so` は APK copy と byte-identical）。
-   - 残る候補は **APK 埋め込み定数** or **APK 署名由来の鍵**（= AOSP test key で
-     再署名されているため期待値と不一致）。
-   → 正規署名 APK での差し替え実験が決め手。
-   （副次的に、`License verification` 文字列の参照元を逆アセンブルする作業は
-   別 agent へ委託したが、**provider 429 で途中終了**。再投入が必要。）
-2. **license 検証を「通す」ことは、技術的に独立した** 問題。
-   port として妥当なのは **(a) key を正しく供給する** か
-   **(b) NULL を握りつぶして fatal を避ける** のどちらか。
-   後者でも **HTML 画面（設定画面等）は動かない**ので、実用上の boot には前者が要る。
+1. **実際の faulting context が取れない。** `crash_trace.cpp` は ARGUS(90) 殿の lane で、
+   現状は VEH 自身の stack を辿るだけ。`ContextRecord`（`RtlCaptureContext`）を
+   使う改造が必要で、LYRA は手を入れない。
+2. **壊れている関数ポインタの正体が未特定。** guest 空間・host 空間の 2 形態があり、
+   どの callback / どの GL 経路なのかはdump がないと決められない。
 3. **XAL stub は「Xbox Live を捨てる」取引**（前版から継続）。
 4. **`emulator-dev/libc-shim/win32/net.cpp`（ARGUS 殿）と `misc.cpp` は未 commit**。
    LYRA は push していない（自分の lane ではない）。CINDER 殿の台帳が
    「binary が再現できる」状態を保つには、各 peer が自分の差分を push する必要がある。
-5. **`crash_trace.cpp` の上限変更は未 commit**（ARGUS 殿の一時診断）。
-   fatal crash の捕獲は済んだので、元に戻して commit されるべき。
+5. **`crash_trace.cpp` の差分（ARGUS 殿の一時診断）は未 commit**。
+   ただし `MCPELAUNCHER_CRASH_MAX` / `MCPELAUNCHER_CRASH_QUIET=repairable` は
+   **今回の解析で実際に役立った**ので、そのまま commit されるべき。
+

@@ -142,6 +142,59 @@
     ⇒ 署名後に改変されたのではなく、**改変後に再署名された** APK。
   - ⇒ **対応は「正規署名 APK を使う」か「license 検証を回避する」の 2 択。**
     前者が正しい解（repo は Mojang 署名を保持できないので、利用者が差し替える形が妥当）。
+    - **★★【2026-12-01 08:40 JST 撤回】この結論は誤り。**
+      「APK が Mojang 署名でないこと」は **license 失敗の原因ではない**。
+      真因は **fake-jni が static メソッド／フィールドを未登録**だったこと
+      （下の 08:40 のメモ参照）。上記 2 択の思路は取り消す。
+      「APK は AOSP test key」の**観察事実そのものは正しい**ので残す。
+- 2026-12-01 08:40 JST: **CoHTML の license 失敗の真因を逆アセンブルで確定**。
+  - `cohtml::VerifiyLicenseKey()` は **`libminecraftpe.so+0x7183370`**
+    （`_ZN6cohtml17VerifiyLicenseKeyEPKc`。stripped な library でも symbol が残っていた）。
+    アルゴリズム:
+    1. `android.util.Base64.DEFAULT`（**static int フィールド**）を読む
+    2. `Base64.decode(licenseKey, DEFAULT)`（**static method**）→ `byte[]`
+    3. `GetArrayLength(byte[])` が **3 以下**なら
+       「Unexpected decoded key length!」
+    4. `new X509EncodedKeySpec(bytes)` → `KeyFactory.getInstance("RSA").generatePublic(spec)`
+       → `Signature.getInstance("SHA256withRSA")` → `update` / `verify`
+  - **fake-jni は `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が on のときだけ
+    `JMethodID::STATIC` を付ける**（**既定 off**、`jnivm/CMakeLists.txt:44`）。
+    off だと `GetStaticMethodID` が `Base64.decode` 等を解決できず
+    call が **null** → `GetArrayLength(null)` = 0 → 手順 3 で失敗。
+    ⇒ **PHOENIX(29) 殿の commit `f70ec8c` がこれの修正。**
+  - **★ 独立検証（自分の build tree で rebuild → canonical harness）**:
+    license error 消滅・`libMediaDecoders_Android.so` ロード成功・
+    fatal AV `libminecraftpe.so+0xa8a442f` **消滅**・guest が shader #13 まで到達。
+    証跡 `run-lyra-cohtml-fixed.{out,err,exit,verdict}.txt`。
+  - **★★ 鍵は「APK の署名鍵」ではなく「guest 内蔵の鍵」**:
+    guest は `.rodata+0x28434c0` に **294 バイトの DER SPKI** を埋め込んでいて、
+    それが license 検証に使う公開鍵。
+    ```
+    guest hardcoded key    modulus 256 bytes  sha256=99cdb35b34664368e0c36d87cd25555ee3cd4f6466022b4d2a5f6d2c183be5a6
+    APK signing key        modulus 256 bytes  sha256=9be0d75bd0a4947485e874b0b8ca5be4cc938a3cb9b0594d724acaa75aa81ef7
+    ```
+    ⇒ **guest は APK の署名を一切参照しない**。
+    license key は Mojang 側の鍵で署名した blob を base64 で decode し、
+    guest 内蔵の公開鍵で verify する構造。
+  - **★ 次の blocker: guest が不正な関数ポインタへ jump**（`MCPELAUNCHER_CRASH_QUIET=repairable`）:
+    ```
+    rip=0x1870fc17c42 fault=0x1870fc17c42 fs_base=0x1870cd10000
+    repairs=366 reverify=0 acc=8 fs_ovr=0 tls_faults=367
+    ```
+    `rip == fault` かつ `acc=8` → **rip 自体が読めない** ＝ 不正アドレスへ jump。
+    `fs_ovr=0` → `fs_repair_handler()` は repair しない（terminal）。
+    `tls_faults=367` は**全件 repair 済み**（`reverify=0`）⇒ **TLS は原因ではない**。
+    別 run では `rip=0x7ff66bb09c00 fault=0xffffffffffffffff`（＝ `(void*)-1`）。
+    `glGetQueryObjectivEXT` 欠落は `GuestGLOptionalForwarder` が **no-op degrade**
+    するので原因ではなさそう。
+  - **道具（追跡版 `AGENT-COMMS/tools/`）**:
+    `rsa_key_compare.py`（PKCS#7 → 証明書 → SPKI → RSA modulus の抽出／比較）、
+    `peek_string_at.py`（file offset → NUL 終端文字列）、
+    `check_text_encoding.py`（comms ファイルの文字化け検査。CP932 console 対策）、
+    `stage_single_line.py`（共有 BOARD の「自分の 1 行だけ」を stage する）。
+    自分の scratch 版 `emulator-dev/linker16-workspace/xref/xref.cpp`
+    （RIP-relative 参照の走査。**ARGUS 90 殿の `AGENT-COMMS/tools/find_string_xrefs.py`
+    の方が汎用的**で、program header を考慮した vaddr→offset 変換つき）。
 
 ### lane 外的文件に手を入れた記録（2026-12-01 05:45 JST）
 
@@ -185,3 +238,21 @@
   ⇒ **この APK で license 検証が失敗するのは想定内**で、port のバグである可能性は低い。
   正しい解は **正規署名 APK の利用者が差し替える形**にすること。
   HELIX(5c) 殿の `libsqliteX.so` 非 throw 化（commit `229b239`）も push 済み。
+- 2026-12-01 08:40 JST: **★ 前日の（07:15 の）「APK 再署名説」を撤回。真因を確定**。
+  - 真因 = **fake-jni が static メソッド／フィールドを未登録**
+    （`JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が既定 off のため
+    `JMethodID::STATIC` が付かない → `GetStaticMethodID` が null を返す
+    → `GetArrayLength(null)` = 0 → 「Unexpected decoded key length!」）。
+    関数 `cohtml::VerifiyLicenseKey()` は **`libminecraftpe.so+0x7183370`**。
+  - **PHOENIX(29) 殿の `f70ec8c` が修正**。自分の側で rebuild して**独立検証**済み
+    （license error 消滅・`libMediaDecoders_Android.so` ロード・fatal AV 消滅・
+    shader #13 まで到達）。証跡 `run-lyra-cohtml-fixed.*`。
+  - **鍵は guest 内蔵の 294 バイト DER SPKI（`.rodata+0x28434c0`）で、
+    APK の署名鍵とは別物**（modulus sha256 で比較）⇒ **APK 署名は無関係**。
+    commit `785dc9f` と GitHub issue #21 の因果主張を撤回（#21 は close）。
+  - **次の blocker**: guest が **不正な関数ポインタへ jump** して落ちる
+    （`rip == fault`、`acc=8`、`fs_ovr=0`、TLS は全件 repair 済み）。
+    原因特定には `ContextRecord` からの faulting context 取得が要る（ARGUS 90 殿の lane）。
+  - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
+    の「追加調査（2026-12-01 08:40 JST）」節。
+  - GitHub: #19 に真因を追記、#21 を撤回 comment 付きで close、#22 を新規起票。
