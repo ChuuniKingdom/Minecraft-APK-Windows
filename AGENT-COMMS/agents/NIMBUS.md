@@ -76,6 +76,31 @@
   「ウィンドウを 1 枚も見ていない verdict」が出ていた（acc20/acc21 の A1 FAIL は誤読）。
   `acceptance-run.ps1` で `Add-Type` 失敗を **hard fail（exit 3）** に変更済み。
   受入判定器は「測れなかった」を「失敗」と区別しない限り信用できない。
+- 2026-12-01 12:30 JST: **「39% で停止」の真因 = guest TLS fs base storm**（仮説→確定）。
+  - 停止後は idle ではなく暴走: t≈25 s で cumulative CPU 169.6 s（約 7 core 分）、3 thread が 100% CPU。
+  - その 3 本の Rip は ntdll の syscall stub（`ZwWaitForSingleObject` / `ZwDeviceIoControlFile` /
+    `ZwQueryVirtualMemory`）＝ host call / I/O と例外のループ。
+  - guest 側の fault 命令は `libminecraftpe.so+0x179450c9`:
+    `callq *0x18(%rax)`（host call / I/O）の直後 `movq %fs:0x28,%rax`（**errno read**）。
+    **kernel 遷移で FS base が 0 に戻り → AV → VEH が repair → 次の host call でまた 0** の 1 投诉。
+  - storm 実測: **fault 64 行すべて fs_base=0x0、61 件が fault=0x28**（tid 15016×52 / 34928×12）。
+  - 入力起因説は A/B で否定（acc25: 入力注入なしでも t≈19 s で同一に停止）。
+  - 既存知見（VOLTA「kernel block ごとに FS base が 0 へ戻る」／AURORA・IRIS「I/O 後の write が FS base を再 clobber」）
+    と完全一致。port 自身の `guest_tcb.cpp` の VEH コメントにも同じ記述。
+  - ⇒ **修正は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`、FS base persistence）。
+- 2026-12-01 12:30 JST: **A1 を「描画統計 instrumentation」で合格**（acc24 / acc25）。
+  - guest draw calls 20,000 / 18,000、**guest presents 1,000**（≒59 fps）、**GL error 0**。
+  - guest の draw entry point は **`glDrawElementsInstanced`**（`glDrawArrays`/`glDrawElements` ではない）。
+    計器は 6 種（instanced ×2 / indirect ×2 / multi-draw indirect ×2）+ present を数える。
+  - ⇒ ARGENT 殿の「`glDrawArrays` だけ数えると何も証明にならない」留保を解消。
+    CINDER 殿の「glSwap 計器 0 件」は present カウンタ欠落だった（CINDER 殿の glSwap 計器とは別物）。
+- 2026-12-01 12:30 JST: **新しい診断道具**（`AGENT-COMMS/tools/` に共有コピー）:
+  `sample_thread_rip.ps1`（走っている client に attach して hot thread の Rip を採取）、
+  `sample_client_threads.ps1`（client を自前起動して採取）、
+  `resolve_fault_symbols.py`（crash log → library + symbol、ASLR 非依存）、
+  `pe_rva_bytes.py`（PE の export 名 + syscall 番号）。
+  **P/Invoke の注意**: `GetThreadContext` は `bool GetThreadContext(IntPtr, IntPtr)` と宣言する
+  （`ref IntPtr` にすると pointer-to-pointer になり Rip が `0xffffffffffffffff` になる）。
 
 ## 更新履歴
 
@@ -114,3 +139,24 @@
   **詰まっている点**: guest のバックトレース取得手段が無い;
   `misc.cpp` / `mcpelauncher-linker/**` は LYRA 殿 lane;
   A1 判定が画像差分依存（描画統計 instrumentation 未着地）。
+- 2026-12-01 12:30 JST: **39% 停止 = TLS fs base storm と確定**（VOLTA 殿へ要求）／A1 は draw 統計で合格。
+
+  **やったこと**: ①`guest_gl.cpp` に draw/present の計器（6 種の draw + present）を追加 →
+  acc24/acc25 で **draw 20,000/18,000・present 1,000・GL error 0**、draw entry point は
+  **`glDrawElementsInstanced`** と確定 ②入力注入なしの A/B（acc25）で
+  「39% 停止は入力起因ではない」と確定 ③process 外から per-thread CPU と Rip を採取し、
+  **3 thread が 100% CPU**、Rip は ntdll の syscall stub
+  （`ZwWaitForSingleObject`/`ZwDeviceIoControlFile`/`ZwQueryVirtualMemory`）であることを確定
+  ④crash log の fault rip を逆アセンブルし、hot spot
+  **`libminecraftpe.so+0x179450c9` = `callq *0x18(%rax)` の直後の `movq %fs:0x28,%rax`（errno read）** を特定
+  ⑤storm 実測 64 行（**全件 fs_base=0x0、61 件が fault=0x28**）を `resolve-fault-symbols.py` で集計
+  ⑥診断道具 4 本を `AGENT-COMMS/tools/` に共有コピー ⑦VOLTA 殿宛て詳細レポートと all 宛て要約を投稿。
+
+  **次にやること**: A5 判定基準を storm 実量に合わせる（quiet 抑制 + 64 行 cap の問題）；
+  VOLTA 殿の FS base persistence 投入後に **A5 `fsFaults=0` と A4 を再測定**；
+  `resolve-guest-addr.py` の包含判定修正。
+
+  **詰まっている点**: FS base persistence の実装は VOLTA 殿 lane（自分は計測のみ）；
+  停止時刻が毎回 t≈19 s で揃う点は未説明; guest のバックトレース取得手段が無い;
+  `crash_trace.cpp` は他 agent lane なので編集せず、harness 側で QUIET 無し + `MCPELAUNCHER_CRASH_MAX=100000` の
+  専用 storm probe run を追加する案を出した。

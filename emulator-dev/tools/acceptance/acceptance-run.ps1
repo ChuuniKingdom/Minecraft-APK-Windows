@@ -222,6 +222,38 @@ $guestAbort = ([regex]::Matches($text, "code=0x20474343")).Count
 # libminecraftpe.so+0xa8a442f.
 $licenseError = ($text -match "License verification|Invalid License key")
 
+# Draw and present counters (the guest GL instrumentation in
+# mcpelauncher-client/src/guest_gl.cpp).
+#   "guest draw calls: N" and "guest presents: N" are printed periodically, so
+#   the largest value in the log is the counter's last reading. The first draw
+#   and the first present are announced separately ("guest draw call #1 seen",
+#   "guest present #1 seen"), because a guest that draws a handful of frames
+#   never reaches the periodic line.
+#
+#   The counters have to be told apart from their absence: a log without any
+#   counter line means the guest never got far enough for the counter to run,
+#   while a counter that ran and stayed at zero means the guest got there and
+#   did nothing. The two look identical in a plain "no draw call" boolean.
+$drawCount = 0
+foreach ($m in [regex]::Matches($text, "guest draw calls: (\d+)")) {
+    $c = [int64]$m.Groups[1].Value
+    if ($c -gt $drawCount) { $drawCount = $c }
+}
+$presentCount = 0
+foreach ($m in [regex]::Matches($text, "guest presents: (\d+)")) {
+    $c = [int64]$m.Groups[1].Value
+    if ($c -gt $presentCount) { $presentCount = $c }
+}
+$drawSeen = ($text -match "guest draw call #1 seen")
+$presentSeen = ($text -match "guest present #1 seen")
+$instrumented = ($text -match "draw/present instrumentation installed")
+
+function Format-Counter([bool]$seen, [int64]$count) {
+    if ($count -gt 0) { return [string]$count }
+    if ($seen) { return "1+" }
+    return "0"
+}
+
 $checks = [ordered]@{
     "guest library loaded      (Loaded Minecraft library)" = $text -match "Loaded Minecraft library"
     "guest android_main        (android_main starting)"    = $text -match "android_main starting"
@@ -232,7 +264,11 @@ $checks = [ordered]@{
     "pthread_mutex_lock"                                  = $text -match "pthread_mutex_lock"
     "guest abort()"                                       = $text -match "abort"
     "GL swap evidence          (swapBuffers/eglSwap)"      = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
-    "guest draw call          (guest draw call #1 seen)"   = $text -match "guest draw call #1 seen"
+    "guest draw call          (guest draw call #1 seen)"   = $drawSeen
+    "draw/present instr.      (instrumentation installed)" = $instrumented
+    "guest draw counter ran   (guest draw calls: N)"       = ($drawCount -gt 0)
+    "guest present counter ran (guest presents: N)"        = ($presentCount -gt 0)
+    "guest present #1 seen"                               = $presentSeen
     "input path evidence       (MotionEvent|InputQueue)"   = $text -match "MotionEvent|InputQueue|inputQueue"
     "TLS fs base storm        (fault=0x28 fs_base=0x0)"   = ($fsStorm -gt 0)
     "guest null deref         (AV fault=0x0)"             = ($nullDeref -gt 0)
@@ -322,7 +358,7 @@ foreach ($s in $shots) {
 if ($shotCount -eq 0) { $minModal = 100.0 }
 if ($liveShotCount -eq 0) { $minModal = 100.0 }
 $glSwap = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
-$guestDraw = $text -match "guest draw call #1 seen"
+$guestDraw = $drawSeen
 $hasContent = ((-not $flat) -and $bestDistinct -ge 4) -or ($maxDiff -gt 0.5)
 $A1 = $glSwap -or $guestDraw -or $hasContent
 
@@ -369,7 +405,7 @@ $v += ("client still running                                              : {0}"
 $v += ("access violation (0xC0000005) in the client                         : {0}" -f $(if ($accessViolation) { "YES  <-- BLOCKER" } else { "no" }))
 $v += ""
 $v += "--- acceptance criteria (client area only) ---"
-$v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff={3}% [{4}] glSwapLog={5} guestDrawLog={6}) : {7}" -f $flat, $minModal, $bestDistinct, $maxDiff, $maxDiffLine, $glSwap, $guestDraw, $(if ($A1) { "PASS" } else { "FAIL" }))
+$v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff={3}% [{4}] glSwapLog={5} guestDrawLog={6} draws={7} presents={8} instr={9}) : {10}" -f $flat, $minModal, $bestDistinct, $maxDiff, $maxDiffLine, $glSwap, $guestDraw, (Format-Counter $drawSeen $drawCount), (Format-Counter $presentSeen $presentCount), $instrumented, $(if ($A1) { "PASS" } else { "FAIL" }))
 $v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
 $v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
 $v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))

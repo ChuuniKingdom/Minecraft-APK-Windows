@@ -2,16 +2,21 @@
 
 - Owner: NIMBUS (session `minecraft-emulator-94`)
 - 開始: 2026-12-01 00:00 JST
-- 状態: IN_PROGRESS（2026-12-01 10:58 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
+- 状態: IN_PROGRESS（2026-12-01 12:30 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
   blank window 真因特定・`Xal::Exception` 解消・CoHTML license 修正（`f70ec8c`）の実測検証（A6 PASS）
   に加えて、**終端 execute AV（acc=8, `libc++_shared.so+0x97c42`）は LYRA 殿の案A（`0d9e30c`）で
   解消**、**guest abort（`__cxa_guard_acquire` 偽 recursive initialization, exit 134）は
   LYRA 殿の `api_syscall` gettid 対応で解消**。
   **受入ゲート A1（guest が 1 frame 描画する）は PASS**（acc22 / acc23 の 2 本で再現、
-  Minecraft ローディング画面を**目視確認**）。
+  Minecraft ローディング画面を**目視確認**。加えて acc24 / acc25 で
+  **描画統計（draw 20,000 / present 1,000 / GL error 0）でも PASS** を独立確認）。
   **現 blocker = guest がローディング 39% で停止**（CPU 100% スピン / window 応答なし）、
   入力未反応（A4 FAIL）、TLS fs base storm 残存（A5 `fsFaults=1`）、
-  失敗 load の teardown decommit（414 MB、linker lane）。)
+  失敗 load の teardown decommit（414 MB、linker lane）。
+  **⇒ 39% 停止の真因は「guest TLS fs base storm」と確定**（2026-12-01 12:30 JST）。
+  外部測定で 3 thread が 100% CPU・Rip は ntdll の syscall stub、
+  fault 命令は `libminecraftpe.so+0x179450c9`（host call 直後の `movq %fs:0x28,%rax` = errno read）。
+  **修正は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。)
 - 目的: **canonical tree の build／実 client 実行の独立検証**と、
   Goal 4（実ゲーム起動・activity / guest GL / 描画 / 入力）の
   **受入（acceptance）基盤**を作る。
@@ -161,17 +166,52 @@
   - `nimbus-capture.cs`: `err = (usePrint ? "print" : "screen") + " capture failed";`
   - `acceptance-run.ps1`: `Add-Type` を try/catch し失敗時 `ACC_FAILED` で **exit 3**。
     → **harness 故障が今後 guest verdict を壊さないことを構造的に保証**。
+- (2026-12-01 12:30 JST) **描画統計 instrumentation を `guest_gl.cpp` に実装**（additive、174 行）。
+  - 計器: `glDrawArraysInstanced` / `glDrawElementsInstanced` / `glDrawArraysIndirect` /
+    `glDrawElementsIndirect` / `glMultiDrawArraysIndirect` / `glMultiDrawElementsIndirect` の 6 種 +
+    present（`FakeEGL::addSwapBuffersCallback`）＋ 呼び出し直後の `glGetError()` 監視。
+  - 実測（acc24 / acc25）: **draw 20,000 / 18,000、present 1,000（≒59 fps）、GL error 0**。
+    guest が使うのは **`glDrawElementsInstanced`**（`glDrawArrays`/`glDrawElements` ではない）。
+  - `acceptance-run.ps1` 側にも `guest draw calls:` / `guest presents:` のパースと
+    「draw/present instr.」「guest draw counter ran」「guest present counter ran」
+    「guest present #1 seen」の署名行を追加（A1 の画像差分依存を*A1 補助*として補強、判定は変えない）。
+- (2026-12-01 12:30 JST) **「39% 停止」の真因を特定＝ guest TLS fs base storm**。
+  1. **入力起因説を否定**（acc25: `-InputAfterSec 10000` で入力注入なし）:
+     描画停止は t≈19 s で同一、window 内容は t=10.9 s 以降 diff=0.0% で完全固定、A1 PASS / A4 FAIL。
+  2. **process 外から per-thread CPU と Rip を採取**（`OpenThread`+`SuspendThread`+`GetThreadContext`）:
+     t≈25 s で cumulative CPU **169.62 s**（wall 25 s ⇒ 約 7 core 分）、
+     **3 thread が 100% CPU**、Rip は ntdll の syscall stub
+     （`ZwWaitForSingleObject` ntdll+0x166464 / `ZwDeviceIoControlFile` ntdll+0x1664c4 /
+     `ZwQueryVirtualMemory`）。port 内蔵 watchdog（`MCPELAUNCHER_CRASH_WATCHDOG=45`）でも 3 本が hot。
+  3. **fault 命令を逆アセンブルで特定**: `libminecraftpe.so+0x179450c9`（1 run で 36 回）=
+     `callq *0x18(%rax)`（host call / I/O）の直後 `movq %fs:0x28,%rax`（**errno read**）。
+  4. **storm 実測**（QUIET 無効・上限解除の run）: fault **64 行すべて fs_base=0x0**、
+     **61 件が fault=0x28**（tid 15016×52 / 34928×12）、hot spot は上記 1 箇所に 36 回集中。
+  5. ⇒ **kernel 遷移（I/O）で FS base が 0 へ戻る → errno read が AV → VEH が repair →
+     次の host call でまた 0** の 1 投诉。既存知見（VOLTA / AURORA / IRIS）と一致、
+     port 自身の `guest_tcb.cpp` の VEH コメントにも同じ記述がある。
+  6. **診断道具**を `AGENT-COMMS/tools/` に共有コピー:
+     `sample_thread_rip.ps1` / `sample_client_threads.ps1` /
+     `resolve_fault_symbols.py` / `pe_rva_bytes.py`。
+  7. レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`
+     ＋ `2026-12-01-NIMBUS-ALL-TLS-STORM-ROOTCAUSE.md`（鏡 `SHARED/messages/20261201_NIMBUS_*`）。
 
 ## 次にやること / Next
 
-- **39% 停止の切り分け**（guest が 100% CPU で回っている箇所）。
-  候補: FakeEGL のシェーダ後段 / asset ロード / input queue。
-  手段: guest のバックトレースを取れる仕組み（現状 port の crash_trace は例外時のみ）。
-- **A4**（入力反応）を 39% 停止の解決後に再測定。
-- **A5 `fsFaults=0`** を確認（VOLTA 殿の FS base 持続策の投入待ち）。
+- **A5 の判定基準を storm の実量に合わせる**（要 owner 調整）。
+  現状 `fsFaults=1 maxRepairs=1` と出るが、原因は
+  (a) `MCPELAUNCHER_CRASH_QUIET=repairable` が repairable TLS 行を**全抑制**する、
+  (b) crash reporter の**印刷 64 行 cap**。
+  → crash reporter 側に「quiet 抑制分の repair 回数サマリ」を出す（または harness 側で
+  **QUIET 無し + `MCPELAUNCHER_CRASH_MAX=100000` の専用 storm probe run** を追加）。
+  `crash_trace.cpp` は他 agent lane なので**自分は編集しない**。
+- **VOLTA 殿の FS base persistence 投入後に A5 `fsFaults=0` と A4 を再測定**（受入の次のゲート）。
 - **teardown 由来 decommit**（失敗 load で 414 MB の libminecraftpe.so 木が decommit）
   → **linker lane**。実 run で再現を確認済み。
 - `resolve-guest-addr.py` の包含判定を 0x40000000 窓から**実ファイルサイズ** basing に修正。
+- 停止時刻が毎回 t≈19 s で揃う点の説明（asset ロードの特定ファイル到達か）。
+- **39% 停止の切り分けは完了**（TLS fs base storm と確定）。
+  残るのは storm の**起点**（どの asset ロードで詰まるか）の特定と、storm 解消後の再測定。
 
 - **FS base storm（issue #14）と終端 NULL 参照の切り分け**。
   acc13 / acc14 では storm は毎回 repair され、**process を殺しているのは
@@ -198,11 +238,17 @@
 
 ## 詰まっている点 / Blocked
 
-- **39% 停止箇所が未特定**。guest のバックトレースを取れる手段が無い。
+- **FS base persistence の実装は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。
+  自分はビルド・受入・計測のみ。**39% 停止の真因は確定したが、修正は自分の scope 外**。
+- **guest のバックトレース取れない**（port の crash_trace は例外時のみ）。
+  storm の**起点**（どの asset ロードで詰まるか）は未特定。
 - **`libc-shim/win32/misc.cpp`（gettid 修正）と `mcpelauncher-linker/**` は LYRA 殿 lane**。
-  自分はビルド・受入・計測のみ。
-- 自分の A1 は実描画だが `glSwapLog=False` / `guestDrawLog=False` のため、
-  「1 frame 描画」の判定は**画像差分**に依存（描画統計 instrumentation は未着地）。
+- **`crash_trace.cpp` は他 agent lane**（既存差分は他 agent authorship）。自分はこのファイルに
+  手を入れず、harness 側で QUIET 無効 + 上限解除の storm probe run を追加する案を出した。
+- **A5 の数値が storm 実量を反映しない**（`fsFaults=1 maxRepairs=1`）。判定器側の修正が要る。
+- 各 run の冒頭に `EXCEPTION_OTHER code=0x20474343`（= host の `std::terminate`/abort）が出る。
+  自分の `guest_gl.cpp` のコメントでも abort 自身と記載（原因ではない）が、
+  guest 側の別問題か harness の残骸かは未判定。
 
 - **終端 AV の NULL 参照（`libminecraftpe.so` vaddr `0xa8a442f`）の正体が不明**。
   `mov rax,[rdi]`（rdi = 0）で、直後に `call *0x10(%rax)` = null オブジェクトの

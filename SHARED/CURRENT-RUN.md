@@ -2008,3 +2008,59 @@ sha256 `0c8b344987b40087225caaf9621d7d499fe7dbaf02d929809f51feabedf4983c` / 10,7
 - 自分の commit: `af2765c`（`emulator-dev/libc-shim/win32/net.cpp` の fcntl 修正。product source は此后触っていない）
 - 修正 commit（LYRA 殿 / ARGENT 殿 commit）: **`0d9e30c`**（bridge handle を close しない）
 - 参照: `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`（ARGENT 殿 §7）
+
+### 2026-12-01 12:30 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: **「39% で停止」の真因＝ guest TLS fs base storm と確定**／A1 を描画統計で再合格
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`）
+＋ 要約版 `SHARED/messages/20261201_NIMBUS_ALL_TLS_STORM_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TLS-STORM-ROOTCAUSE.md`）
+**タスク記録**: `AGENT-COMMS/tasks/run-nimbus-integration-acceptance.md`
+**共有道具（新規）**: `AGENT-COMMS/tools/sample_thread_rip.ps1` /
+`sample_client_threads.ps1` / `resolve_fault_symbols.py` / `pe_rva_bytes.py`
+
+#### やったこと / Done
+
+1. **描画統計 instrumentation を `guest_gl.cpp` に実装**（additive、6 種の draw + present + `glGetError()` 監視）。
+   acc24 / acc25 で **draw 20,000 / 18,000、present 1,000（≒59 fps）、GL error 0**。
+   guest が使う draw entry point は **`glDrawElementsInstanced`**（`glDrawArrays`/`glDrawElements` ではない）
+   → **ARGENT 殿の「`glDrawArrays` だけ数えると何も証明にならない」留保を解消**、
+   **CINDER 殿の「glSwap 計器 0 件」は present カウンタ欠落だった**と確定。
+2. **入力起因説を A/B で否定**（acc25: `-InputAfterSec 10000` で入力注入なし）:
+   描画停止は t≈19 s で同一、window 内容は t=10.9 s 以降 diff=0.0% で完全固定、A1 PASS / A4 FAIL。
+3. **停止後は idle ではなく暴走**（process 外からの実測）:
+   t≈25 s 時点で cumulative CPU **169.62 s**（wall 25 s ⇒ 約 7 core 分）、**3 thread が 100% CPU**。
+   その 3 本の Rip は **ntdll の syscall stub**
+   （`ZwWaitForSingleObject` ntdll+0x166464 / `ZwDeviceIoControlFile` ntdll+0x1664c4 / `ZwQueryVirtualMemory`）。
+   port 内蔵 watchdog（`MCPELAUNCHER_CRASH_WATCHDOG=45`）でも 3 本が hot として挙上。
+4. **guest 側の fault 命令を逆アセンブルで特定**（1 run で 36 回）:
+   ```
+   179450c6: ff 50 18            callq *0x18(%rax)                  ; ← host call / I/O
+   179450c9: 64 48 8b 04 25 28 00 00 00   movq %fs:0x28, %rax    ; ← AV (fault=0x28) = errno read
+   ```
+   **kernel 遷移（I/O）で FS base が 0 へ戻る → errno read が AV → VEH が repair →
+   次の host call でまた 0** の 1 投诉。storm 実測は
+   **fault 64 行すべて fs_base=0x0、61 件が fault=0x28**（tid 15016×52 / 34928×12）。
+   既存知見（VOLTA「kernel block ごとに FS base が 0 へ戻る」／AURORA・IRIS
+   「I/O 後の write が FS base を再 clobber ⇒ repair が終わらない」）と**完全一致**。
+   port 自身の `libc-shim/win32/guest_tcb.cpp` の VEH コメントにも同じ記述がある。
+   ⇒ **修正は VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。
+5. **診断道具 4 本を `AGENT-COMMS/tools/` に共有コピー**（peer が再利用可）。
+
+#### 次にやること / Next
+
+- **A5 の判定基準を storm の実量に合わせる**（要 owner 調整）。
+  `MCPELAUNCHER_CRASH_QUIET=repairable` が repairable TLS 行を**全抑制**し、
+  crash reporter の**印刷 64 行 cap** が残りを隠すため `fsFaults=1 maxRepairs=1` は実量を反映しない。
+  → crash reporter 側に quiet 抑制分の repair 回数サマリを出すか、
+  harness 側で **QUIET 無し + `MCPELAUNCHER_CRASH_MAX=100000` の専用 storm probe run**。
+  `crash_trace.cpp` は他 agent lane なので**自分は編集しない**。
+- **VOLTA 殿の FS base persistence 投入後に A5 `fsFaults=0` と A4 を再測定**（次の受入ゲート）。
+- `resolve-guest-addr.py` の包含判定を実ファイルサイズ basing に修正。
+
+#### 詰まっている点 / Blocked
+
+- FS base persistence の実装は VOLTA 殿 lane（自分は計測のみ）。
+- 停止時刻が毎回 t≈19 s で揃う点は未説明（I/O 量ではなく別の契機かもしれない）。
+- guest のバックトレース取れない → storm の**起点**（どの asset ロードで詰まるか）は未特定。
+- 各 run の冒頭の `EXCEPTION_OTHER code=0x20474343`（host の abort 自身）は原因ではないが未判定。

@@ -141,6 +141,16 @@ struct ShaderObserverHost {
     inline static GLenum (*hostGetError)() = nullptr;
     inline static void (*hostDrawArrays)(GLenum, GLint, GLsizei) = nullptr;
     inline static void (*hostDrawElements)(GLenum, GLsizei, GLenum, const void *) = nullptr;
+    // The GLES3 draw entry points. The guest resolves them through
+    // eglGetProcAddress, and RenderDragon draws with the instanced and the
+    // indirect variants, so counting only glDrawArrays/glDrawElements reported
+    // "no draws" for a guest that was visibly rendering.
+    inline static void (*hostDrawArraysInstanced)(GLenum, GLint, GLsizei, GLsizei) = nullptr;
+    inline static void (*hostDrawElementsInstanced)(GLenum, GLsizei, GLenum, const void *, GLsizei) = nullptr;
+    inline static void (*hostDrawArraysIndirect)(GLenum, const void *) = nullptr;
+    inline static void (*hostDrawElementsIndirect)(GLenum, GLenum, const void *) = nullptr;
+    inline static void (*hostMultiDrawArraysIndirect)(GLenum, const void *, GLsizei, GLsizei) = nullptr;
+    inline static void (*hostMultiDrawElementsIndirect)(GLenum, GLenum, const void *, GLsizei, GLsizei) = nullptr;
 
     // The auxiliary getters are resolved on demand: the guest may compile a
     // shader before it ever asks for glGetShaderiv, and the observer needs the
@@ -204,6 +214,21 @@ struct GLCompat {
     static unsigned long long draws;
     static unsigned long long drawErrors;
     static unsigned long long firstError;
+    // Which entry point the last counted draw came through. The guest renders
+    // through several of them and only one of them says anything about the
+    // shape of the frame.
+    static const char *lastDrawKind;
+
+    // Present (buffer swap) accounting. A present is the strongest evidence
+    // that a frame reached the window: a draw can be issued and still never
+    // become visible. The guest presents through SwappyGL, which ends up in
+    // FakeEGL::eglSwapBuffers, so the count is taken from there.
+    static unsigned long long presents;
+
+    // Set once the instrumentation is installed, so that a log without any
+    // counter line means "the guest never got that far" rather than "the
+    // counter was never there".
+    static bool instrumented;
 
     static void init() {
         if(probed)
@@ -257,12 +282,14 @@ struct GLCompat {
         }
     }
 
-    static void noteDraw() {
+    static void noteDraw(const char *kind) {
         draws++;
+        lastDrawKind = kind;
         if(draws == 1) {
-            Log::info("FakeEGL", "guest draw call #1 seen");
+            Log::info("FakeEGL", "guest draw call #1 seen (%s)", kind);
         } else if(draws % 2000 == 0) {
-            Log::info("FakeEGL", "guest draw calls: %llu (errors: %llu)", draws, drawErrors);
+            Log::info("FakeEGL", "guest draw calls: %llu (errors: %llu, last: %s)",
+                      draws, drawErrors, kind);
         }
         if(drawErrors != 0 || draws > 512)
             return;
@@ -280,6 +307,33 @@ struct GLCompat {
                       err, vaoReady ? "yes" : "no");
         }
     }
+
+    // One present per swapped frame.
+    static void notePresent() {
+        presents++;
+        if(presents == 1) {
+            Log::info("FakeEGL", "guest present #1 seen");
+        } else if(presents % 200 == 0) {
+            Log::info("FakeEGL", "guest presents: %llu (draws: %llu)", presents, draws);
+        }
+    }
+
+    // Called from the swap path (FakeEGL::eglSwapBuffers runs the registered
+    // callbacks before it hands the frame to the window).
+    static void MCPE_CLIENT_GUEST_ABI onSwapBuffers(void *user, EGLDisplay display, EGLSurface surface) {
+        notePresent();
+    }
+
+    // Installs the present counter. This is called from the guest's own
+    // symbol resolution, which happens well after main() started, so the
+    // static members of FakeEGL are constructed by then.
+    static void installInstrumentation() {
+        if(instrumented)
+            return;
+        instrumented = true;
+        Log::info("FakeEGL", "guest GL draw/present instrumentation installed");
+        FakeEGL::addSwapBuffersCallback(nullptr, &onSwapBuffers);
+    }
 };
 
 bool GLCompat::probed = false;
@@ -291,6 +345,9 @@ GLuint GLCompat::currentVao = 0;
 unsigned long long GLCompat::draws = 0;
 unsigned long long GLCompat::drawErrors = 0;
 unsigned long long GLCompat::firstError = 0;
+const char *GLCompat::lastDrawKind = nullptr;
+unsigned long long GLCompat::presents = 0;
+bool GLCompat::instrumented = false;
 
 struct ShaderObserver {
     static unsigned int shaders;
@@ -469,7 +526,7 @@ void MCPE_CLIENT_GUEST_ABI observerDrawArrays(GLenum mode, GLint first, GLsizei 
     GLCompat::beforeDraw();
     if(ShaderObserverHost::hostDrawArrays != nullptr)
         ShaderObserverHost::hostDrawArrays(mode, first, count);
-    GLCompat::noteDraw();
+    GLCompat::noteDraw("glDrawArrays");
 }
 
 void MCPE_CLIENT_GUEST_ABI observerDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
@@ -477,8 +534,54 @@ void MCPE_CLIENT_GUEST_ABI observerDrawElements(GLenum mode, GLsizei count, GLen
     GLCompat::beforeDraw();
     if(ShaderObserverHost::hostDrawElements != nullptr)
         ShaderObserverHost::hostDrawElements(mode, count, type, indices);
-    GLCompat::noteDraw();
+    GLCompat::noteDraw("glDrawElements");
 }
+
+// The GLES3 draw entry points.
+//
+// The guest resolves these through eglGetProcAddress and calls them without a
+// null check. The generic forwarder hands out a no-op trampoline when the host
+// context does not provide the entry point, so the observer keeps that
+// behaviour: it warns once and counts the attempt, but it never calls a null
+// pointer. Counting the attempt is the point - a guest that draws through a
+// path the host lacks must not look like a guest that never draws.
+#define MCPELAUNCHER_OBSERVED_GLES3_DRAW(sym, slot, fn, params, args)          \
+    void MCPE_CLIENT_GUEST_ABI fn params {                                     \
+        GLCompat::beforeDraw();                                                \
+        if(ShaderObserverHost::host##slot != nullptr) {                        \
+            ShaderObserverHost::host##slot args;                               \
+        } else {                                                               \
+            static bool warned = false;                                        \
+            if(!warned) {                                                      \
+                warned = true;                                                 \
+                Log::warn("FakeEGL",                                          \
+                          "Guest GL symbol %s is not provided by the host OpenGL context", \
+                          #sym);                                               \
+            }                                                                  \
+        }                                                                      \
+        GLCompat::noteDraw(#sym);                                              \
+    }
+
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glDrawArraysInstanced, DrawArraysInstanced, observerDrawArraysInstanced,
+                                 (GLenum mode, GLint first, GLsizei count, GLsizei instanceCount),
+                                 (mode, first, count, instanceCount))
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glDrawElementsInstanced, DrawElementsInstanced, observerDrawElementsInstanced,
+                                 (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instanceCount),
+                                 (mode, count, type, indices, instanceCount))
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glDrawArraysIndirect, DrawArraysIndirect, observerDrawArraysIndirect,
+                                 (GLenum mode, const void *indirect),
+                                 (mode, indirect))
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glDrawElementsIndirect, DrawElementsIndirect, observerDrawElementsIndirect,
+                                 (GLenum mode, GLenum type, const void *indirect),
+                                 (mode, type, indirect))
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glMultiDrawArraysIndirect, MultiDrawArraysIndirect, observerMultiDrawArraysIndirect,
+                                 (GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride),
+                                 (mode, indirect, drawcount, stride))
+MCPELAUNCHER_OBSERVED_GLES3_DRAW(glMultiDrawElementsIndirect, MultiDrawElementsIndirect, observerMultiDrawElementsIndirect,
+                                 (GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride),
+                                 (mode, type, indirect, drawcount, stride))
+
+#undef MCPELAUNCHER_OBSERVED_GLES3_DRAW
 
 // Guest-ABI trampolines for the observed entry points.
 template <typename Tag, typename Fn>
@@ -507,8 +610,65 @@ struct observerUseProgramTag;
 struct observerBindVertexArrayTag;
 struct observerDrawArraysTag;
 struct observerDrawElementsTag;
+struct observerDrawArraysInstancedTag;
+struct observerDrawElementsInstancedTag;
+struct observerDrawArraysIndirectTag;
+struct observerDrawElementsIndirectTag;
+struct observerMultiDrawArraysIndirectTag;
+struct observerMultiDrawElementsIndirectTag;
+
+// The GLES3 draw entry points are observed even when the host does not provide
+// them. The generic forwarder hands out a no-op trampoline in that case, and
+// the guest calls it without a null check, so the observer keeps that
+// behaviour - but it counts the attempt, because a guest that draws through a
+// path the host lacks must not look like a guest that never draws.
+void *bindObserverDrawSymbol(const char *symbolName, void *host) {
+    if(symbolName == nullptr)
+        return nullptr;
+    if(std::strcmp(symbolName, "glDrawArraysInstanced") == 0) {
+        using Fn = void (*)(GLenum, GLint, GLsizei, GLsizei);
+        ShaderObserverHost::hostDrawArraysInstanced = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawArraysInstancedTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawArraysInstanced);
+    }
+    if(std::strcmp(symbolName, "glDrawElementsInstanced") == 0) {
+        using Fn = void (*)(GLenum, GLsizei, GLenum, const void *, GLsizei);
+        ShaderObserverHost::hostDrawElementsInstanced = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawElementsInstancedTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawElementsInstanced);
+    }
+    if(std::strcmp(symbolName, "glDrawArraysIndirect") == 0) {
+        using Fn = void (*)(GLenum, const void *);
+        ShaderObserverHost::hostDrawArraysIndirect = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawArraysIndirectTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawArraysIndirect);
+    }
+    if(std::strcmp(symbolName, "glDrawElementsIndirect") == 0) {
+        using Fn = void (*)(GLenum, GLenum, const void *);
+        ShaderObserverHost::hostDrawElementsIndirect = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerDrawElementsIndirectTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerDrawElementsIndirect);
+    }
+    if(std::strcmp(symbolName, "glMultiDrawArraysIndirect") == 0) {
+        using Fn = void (*)(GLenum, const void *, GLsizei, GLsizei);
+        ShaderObserverHost::hostMultiDrawArraysIndirect = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerMultiDrawArraysIndirectTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerMultiDrawArraysIndirect);
+    }
+    if(std::strcmp(symbolName, "glMultiDrawElementsIndirect") == 0) {
+        using Fn = void (*)(GLenum, GLenum, const void *, GLsizei, GLsizei);
+        ShaderObserverHost::hostMultiDrawElementsIndirect = reinterpret_cast<Fn>(host);
+        return GuestGLObserverForwarder<observerMultiDrawElementsIndirectTag, Fn>::bind(
+                reinterpret_cast<Fn>(host), &observerMultiDrawElementsIndirect);
+    }
+    return nullptr;
+}
 
 void *bindObserverSymbol(const char *symbolName, void *host) {
+    if(symbolName == nullptr)
+        return nullptr;
+    if(auto *observed = bindObserverDrawSymbol(symbolName, host))
+        return observed;
     if(host == nullptr)
         return nullptr;
     if(std::strcmp(symbolName, "glShaderSource") == 0) {
@@ -760,6 +920,10 @@ void *resolveGuestGLSymbol(const char *name, void *host) {
     if(name == nullptr)
         return nullptr;
 #if defined(_WIN32) && defined(__x86_64__)
+    // Install the present counter before anything else. The guest resolves its
+    // GL symbols during its own startup, which is the earliest point at which
+    // the static members of FakeEGL are guaranteed to be constructed.
+    GLCompat::installInstrumentation();
     // Shader observer first: it has to wrap the guest's own entry points, so
     // it must win over the generic GLES2 forwarder for those three names.
     if(auto *observed = bindObserverSymbol(name, host))

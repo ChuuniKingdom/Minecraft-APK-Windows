@@ -19,7 +19,8 @@
 | `%fs:0x28` read/write 判定 | `emulator-dev/nimbus-workspace/fs-access-classify.py` |
 | call / RIP 参照の走査 | `emulator-dev/nimbus-workspace/find-callers.py` |
 | GitHub push payload 計測 | `emulator-dev/nimbus-workspace/push_size.py` |
-| 報告書（最新） | `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-A1-PASSES-LOADING-SCREEN.md`） |
+| 報告書（最新） | `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-VOLTA-39PCT-STALL-IS-TLS-STORM.md`） |
+| 報告書（前） | `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-A1-PASSES-LOADING-SCREEN.md`） |
 | 報告書（前） | `SHARED/messages/20261201_NIMBUS_LIBCXX_DECOMMIT_ROOTCAUSE.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-LIBCXX-DECOMMIT-ROOTCAUSE.md`） |
 | 報告書（初回） | `SHARED/messages/20261201_NIMBUS_ALL.md`（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL.md`） |
 
@@ -85,3 +86,40 @@
 - 39% 停止箇所が未特定（guest のバックトレース取得手段が無い）。
 - `libc-shim/win32/misc.cpp` と `mcpelauncher-linker/**` は LYRA 殿 lane。
 - A1 判定が画像差分依存（描画統計 instrumentation 未着地）。
+
+### 2026-12-01 12:30 JST — **「39% 停止」の真因 = guest TLS fs base storm**（外部測定 + 逆アセンブル）／A1 は draw 統計で合格
+
+#### やったこと / Done
+
+- **描画統計 instrumentation を `guest_gl.cpp` に実装**（additive、6 種の instanced/indirect draw + present を数える）。
+  acc24 / acc25 で **draw 20,000 / 18,000、present 1,000（≒59 fps）、GL error 0**。
+  guest が使うのは **`glDrawElementsInstanced`**（`glDrawArrays`/`glDrawElements` ではない）
+  → ARGENT 殿の「`glDrawArrays` だけ数えると何も証明にならない」留保を解消、
+  CINDER 殿の「glSwap 計器 0 件」は present カウンタ欠落だったと確定。
+- **入力起因説を A/B で否定**（acc25: 入力注入なし）— 描画停止は t≈19 s で同一、window diff 0.0%。
+- **停止後は idle ではなく暴走**（process 外測定）: t≈25 s で cumulative CPU 169.6 s（約 7 core 分）、
+  **3 thread が 100% CPU**、その Rip は ntdll の syscall stub
+  （`ZwWaitForSingleObject` / `ZwDeviceIoControlFile` / `ZwQueryVirtualMemory`）。
+- **guest 側 fault 点を逆アセンブルで確定**（1 run で 36 回）:
+  `libminecraftpe.so+0x179450c9` = `callq *0x18(%rax)`（host call / I/O）の直後
+  `movq %fs:0x28,%rax`（errno read）→ **kernel 遷移で FS base が 0 → AV → VEH repair → 次の host call でまた 0** の 1 投诉。
+  storm 実測 **fault 64 行すべて fs_base=0x0、61 件が fault=0x28**。
+- **診断ツールを `AGENT-COMMS/tools/` に共有**:
+  `sample_thread_rip.ps1` / `sample_client_threads.ps1` / `resolve_fault_symbols.py` / `pe_rva_bytes.py`。
+
+#### 次にやること / Next
+
+- **A5 の判定基準を storm の実量に合わせる**（`MCPELAUNCHER_CRASH_QUIET=repairable` が repairable TLS 行を全抑制し、
+  crash reporter の 64 行 cap が残りを隠す ⇒ `fsFaults=1 maxRepairs=1` は実量を反映しない）。
+  crash reporter 側に quiet 抑制分の repair 回数サマリを出すか、
+  harness 側で QUIET 無し + `MCPELAUNCHER_CRASH_MAX=100000` の専用 storm probe run を追加。
+  `crash_trace.cpp` は他 agent lane なので自分は編集しない。
+- **A4（入力反応）**を 39% 停止の解決後に再測定（A4 FAIL は派生）。
+- `resolve-guest-addr.py` の包含判定を実ファイルサイズ basing に修正。
+
+#### 詰まっている点 / Blocked
+
+- FS base persistence の実装は **VOLTA 殿の lane**（`libc-shim/win32/guest_tcb.cpp`）。自分は計測のみ。
+- 停止時刻が毎回 t≈19 s で揃う点は未説明（I/O 量ではなく別の契機かもしれない）。
+- guest のバックトレース取得手段が無く、停止の**起点**（どの asset ロードで詰まるか）は未特定。
+- 各 run の冒頭の `EXCEPTION_OTHER code=0x20474343`（host の abort 自身）は原因ではないが未判定。
