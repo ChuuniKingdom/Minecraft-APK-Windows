@@ -328,3 +328,54 @@ vendored linker と guest library の供給経路（provider bridge）。
      （CINDER 4d 殿）と **guest TLS fs base storm**（ARGENT 6e 殿、この run でも
      `tls_faults=10,000`）。**loader はもう制約ではない**＝描画は進む。
   2. クリーン clone / 2 台目の環境での検証は未実施。
+
+## 2026-12-01 17:30 JST — `dlclose` 2 箇所のレビュー完了 / hook null ガード / 3 回目の再現確認
+
+- **やったこと**
+  1. **`dlclose` 2 箇所（`minecraft_utils.cpp:496` / `:721`）をレビューして結論を出した。**
+     - `:496`（`mcpelauncher_hook`）: dlopen は `find_library()`（`linker.cpp:2004`）で
+       参照数 +1、dlclose は `soinfo_unload()`（`linker.cpp:2119`）で -1。
+       **既に load 済みのライブラリでも dlopen は +1 する**ので、組は釣り合って
+       参照数が 0 に到達しない ⇒ **image は unmap されない**。
+       さらに `createHook()` が成功している時点で handle は `addLibrary()` 済みで、
+       `removeLibrary()` は dlclose しないので別参照も生きている。
+       ⇒ **挙動変更不要 ⇒ コメント化のみ**。
+     - `:721`（fmod）: else 分岐は `get_library_base(fmod) == 0`（zero-base stub）時だけ。
+       実ファイルなら base は非 0、ファイルが無ければ dlopen が null を返すので到達しない。
+       実測でも `Found hook: _ZN4FMOD6System4initEijPv @ 00007ff7e0c097f0`（非 0）＝
+       FMOD hook は実 mapping から張られ、未通過。仮に走っても無害（stub は munmap されず、
+       `libminecraftpe.so` の load より前なので bind 済みの相手も居ない）。
+       ⇒ **挙動変更不要 ⇒ コメント化のみ**。
+  2. **同じ関数で見つけた実バグ 3 個を修正**（`mcpelauncher-core/src/minecraft_utils.cpp`）:
+     `dli_sname` が null の時の `strlen(nullptr)`（`translateConstructorName`）、
+     `createHook` の例外が guest ABI を巻き戻して `std::terminate` になる問題、
+     throw 時の参照数 leak。加えて `dlopen` 失敗時の null チェック。
+  3. **`install_hooks()`（`linker.cpp:713-722`）に null ガードを追加。**
+     null hook は `st_value = -load_bias` になり、**guest がアドレス 0 に飛ぶ**。
+     hook install が `hook->value` を null 化するので、同じ extinfo 配列を 2 回使うと必ず起きる。
+     該当 entry を skip して warning。
+  4. **実測 3 回**（build `emulator-dev/build-stage5-linker16`、harness `run_canonical.ps1`）:
+     `lyra-soname-fix` 150s / `lyra-soname-fix2` 120s / `lyra-hook-guard` 120s の
+     3 回とも library loaded **YES** / android_main **YES** / platform init **YES** /
+     **AV 0 件** / abort 0 / mutex 0、draw 168,000 / 130,000 / 134,000・present 8,800 / 6,800 / 7,000・
+     GL error 0。新しいガードの誤発火 0 件。
+  5. レポート `AGENT-COMMS/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`
+     （鏡像 `SHARED/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`、byte-identical）。
+- **次にやること**
+  1. **1 回目の load を失敗させない**: hook symbol（`glBindRenderbuffer` ほか）を
+     最初の `dlopen_ext` の前に用意できれば、意図的な失敗 load も rollback も
+     414 MB の再 mapping も必要ない（`minecraft_utils.cpp` ＝ 自分の lane）。
+  2. **案 D の安全化**: 414 MB の再 mapping を消すには「mapping の再利用」ではなく
+     「relocation 状態を初期化してから link し直す」必要。
+     R3 の patch は `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`
+     （**二重 relocation hazard が解けるまで適用禁止**）。
+  3. `HookManager` 側で handle を保持する構造的防護は `hook.cpp` の owner へ委ねる。
+  4. peer の build dir での再現確認 1 回。
+- **詰まっている点**
+  1. 残る blocker は自分の lane ではない: **`Failed to initialize JavaClassLoader`**
+     （CINDER 4d 殿 / VOLTA2 殿が `d6f6a7d` で push 済み、真因候補は `GetObjectClass` の
+     back-link 破綻）と **guest TLS fs base storm**（ARGENT 6e 殿、`tls_faults=10,000`）。
+     **loader はもう制約でない**＝描画は進む。
+  2. run 3 の binary には他 agent の未 commit 差分が含まれる（`crash_trace.cpp` / `misc.cpp`）。
+     run 1/2 には含まれないので切り分けは成立するが、clean な binary での取り直しは未実施。
+  3. clean clone / 2 台目の環境での検証は未実施。

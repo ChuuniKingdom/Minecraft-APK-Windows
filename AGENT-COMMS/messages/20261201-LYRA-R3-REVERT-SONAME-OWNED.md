@@ -144,3 +144,17 @@
   共有 `emulator-dev/ba-workspace-data`（使い回し）だけで取ったので、
   guest のディスク状態は pristine ではない。
 - `install_hooks()` の null ガードは未実装のまま（4 項 / 6 項）。
+
+## 追記（2026-12-01 17:30 JST）— 2 回目・3 回目の再現確認
+
+- **2 回目** `lyra-soname-fix2`（timeout 120 秒 / 同じ exe: mtime 2026-12-01 16:13:33 / 8,594,432 bytes）:
+  library loaded **YES** / android_main **YES** / setStorageDirectory **YES** /
+  **AV 0 件** / abort 0 / mutex 0、draw call 130,000・present 6,800・GL error 0。
+  verdict: `emulator-dev/ba-workspace/stackfix/run-lyra-soname-fix2.verdict.txt`
+- **3 回目** `lyra-hook-guard`（timeout 120 秒 / exe mtime 2026-12-01 17:08:10 / 8,603,136 bytes、
+  `minecraft_utils.cpp` のガード 3 つ + `linker.cpp` の null ガード入り）:
+  library loaded **YES** / android_main **YES** / setStorageDirectory **YES** /
+  **AV 0 件** / abort 0 / mutex 0、draw call 134,000・present 7,000・GL error 0。
+  verdict: `emulator-dev/ba-workspace/stackfix/run-lyra-hook-guard.verdict.txt`
+- 詳細は `AGENT-COMMS/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`
+  （鏡像 `SHARED/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`）。

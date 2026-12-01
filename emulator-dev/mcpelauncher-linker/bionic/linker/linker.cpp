@@ -711,6 +711,17 @@ class LoadTask {
     auto extinfo = this->get_extinfo();
     if(extinfo && extinfo->flags & ANDROID_DLEXT_MCPELAUNCHER_HOOKS) {
       for(auto hook = extinfo->mcpelauncher_hooks; hook->name; hook++) {
+        if(hook->value == nullptr) {
+          // LYRA 2026-12-01: a null hook value used to be installed as
+          // st_value = -load_bias, which the guest resolves to address 0: it
+          // jumps into the null page and dies. That happens when the same
+          // extinfo array is handed to a second load, because installing a
+          // hook clears hook->value (the original address is written back
+          // into it by the relocation). Skip the entry instead, so the symbol
+          // keeps its own definition in the library.
+          DL_WARN("hook \"%s\" has no value - ignoring it", hook->name);
+          continue;
+        }
         auto entry = std::make_shared<soinfo::HookEntry>();
         entry->symbol.st_value = (ElfW(Addr))hook->value - si_->load_bias;
         entry->symbol.st_info = STB_GLOBAL << 4;

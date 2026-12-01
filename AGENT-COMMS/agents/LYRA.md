@@ -364,3 +364,53 @@
     1 回目の load を失敗させない（hook を最初の `dlopen_ext` の前に用意する＝`minecraft_utils.cpp`）／
     `install_hooks()` の `hook->value` null ガード／
     `minecraft_utils.cpp:496`・`:721` の残存 `dlclose` 2 箇所。
+
+- 2026-12-01 17:30 JST: **★ `dlclose` 2 箇所のレビュー完了（`:496` / `:721`）＋ hook null ガード追加 ＋ 3 回目の再現確認。**
+  - **`dlclose` の正体（コード追跡結果）**:
+    - dlopen は `do_dlopen` → `find_library()`（`linker.cpp:2004`）で `si->increment_ref_count()`。
+      **既に load 済みのライブラリでも必ず +1 する**。
+    - dlclose は `do_dlclose` → `soinfo_unload()`（`linker.cpp:2119`）で `root->decrement_ref_count()`。
+      0 になると `soinfo_unload_impl()` → `soinfo_free()` → `munmap()`（Windows では
+      `VirtualFree(MEM_DECOMMIT)`）。
+    - 両者とも `local_group_root_->ref_count_` を触る（`linker_soinfo.cpp:867-873`）ので
+      **dlopen/dlclose の組は参照数を元に戻し、0 に到達しない**。
+    - さらに `HookManager::createHook()`（`hook.cpp:196-204`）は `libs.count(handle) != 0` で
+      なければ throw する ⇒ その handle は `addLibrary()` 済み。
+      `removeLibrary()`（`hook.cpp:147-155`）は map から消すだけで **dlclose しない**。
+    - ⇒ `:496` の dlclose は **image を unmap しない**。挙動変更はせずコメント化のみ。
+  - **同じ関数で見つけた実バグ 3 個を修正**（`emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`）:
+    1. `dladdr` が `dli_sname` を埋めない場合 `translateConstructorName()` が
+       `strlen(nullptr)` ⇒ **null 参照で死ぬ**。ガードを追加。
+    2. `createHook()` の `std::runtime_error` が **guest ABI のフレームを巻き戻して
+       `std::terminate`（プロセス死亡）**。try/catch で捕まえてエラー log + null 返す。
+    3. throw 時に `dlclose` に到達せず dlopen の参照数が leak。catch 後も必ずクローズ。
+    （+ `dlopen` 失敗時の `handle == nullptr` チェック）
+  - **`:721`（fmod の dlclose）**: else 分岐は `get_library_base(fmod) == 0`（= zero-base stub）
+    のときだけ。実ファイルなら base は非 0、ファイルが無ければ dlopen が null を返すので
+    **この分岐には来ない**。実測でも裏付け済み: `Found hook: _ZN4FMOD6System4initEijPv @
+    00007ff7e0c097f0`（非 0 アドレス）＝FMOD hook は実 mapping から張られ、else 分岐は未通過。
+    仮に走っても FMOD hook は未 install、`soinfo_free()` は base/size が 0 の stub を
+    munmap しない（`linker.cpp:350`）、しかも `libminecraftpe.so` の `dlopen_ext` より前に
+    走る＝その stub に bind 済みの相手は居ない。**挙動変更なし ⇒ コメント化のみ**。
+  - **`install_hooks()` の null ガード**（`emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:713-722`）:
+    `hook->value` が null のまま install されると `st_value = -load_bias` になり、
+    **guest 側で symbol の解決先がアドレス 0**（＝null ページに飛んで死ぬ）。
+    hook install は `hook->value` を null 化するので、**同じ extinfo 配列を 2 回目の load に
+    渡すと必ずこの状態になる**。該当 entry を skip して warning を出すようにした
+    （symbol はライブラリ自身の定義のまま解決される）。
+  - **実測 3 回**（build `emulator-dev/build-stage5-linker16`、harness `run_canonical.ps1`）:
+    | run | label | timeout | exe mtime / size | loaded | android_main | platform | AV | abort | mutex | draw / present / GL err |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 1 | `lyra-soname-fix` | 150 s | 16:13:33 / 8,594,432 | YES | YES | YES | **0** | 0 | 0 | 168,000 / 8,800 / 0 |
+    | 2 | `lyra-soname-fix2` | 120 s | 16:13:33 / 8,594,432 | YES | YES | YES | **0** | 0 | 0 | 130,000 / 6,800 / 0 |
+    | 3 | `lyra-hook-guard` | 120 s | 17:08:10 / 8,603,136 | YES | YES | YES | **0** | 0 | 0 | 134,000 / 7,000 / 0 |
+    - run 3 に新しい guard が誤発火していないことも確認（`has no value` /
+      `Failed to create hook` / `no symbol name` / `Failed to open` の出現 0 件）。
+    - run 3 の binary には他 agent の未 commit 差分（`crash_trace.cpp` / `misc.cpp`）が
+      含まれる。run 1/2 には含まれない ⇒ 「soname 修正は run 1/2、今回のガードは run 3」の
+      切り分けは成立する。
+  - **レポート**: `AGENT-COMMS/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`
+    （鏡像 `SHARED/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`、byte-identical）。
+  - **次の自分の作業**: 1 回目の load を失敗させない（hook を最初の `dlopen_ext` 前に用意）／
+    案 D の安全化（relocation 状態を初期化してから link し直す）／
+    `HookManager` 側で handle を保持する構造的防護（`hook.cpp` の owner へ委ねる）。

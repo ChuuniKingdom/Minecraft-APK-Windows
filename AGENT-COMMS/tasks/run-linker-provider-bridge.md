@@ -386,3 +386,30 @@
      （二重 relocation は guest イメージを破壊する）。
   2. 1 回目の load が失敗する原因（host GL の `glBindRenderbuffer` 欠落）は
      client lane 側。linker 側では「失敗 load の cleanup 経路」しか持てない。
+
+## 2026-12-01 17:30 JST — `dlclose` レビュー完了 / hook null ガード
+
+- **やったこと**:
+  1. `minecraft_utils.cpp:496` / `:721` の `dlclose` 2 箇所をレビューして
+     **どちらも image を unmap しない**ことをコード追跡で確定（参照数の釣り合い）。
+     挙動変更はせず、理由をコメントとして残した。
+  2. 同じ `mcpelauncher_hook` で見つけた実バグ 3 個を修正:
+     `dli_sname` が null の時の `strlen(nullptr)`、
+     `createHook` の例外が guest ABI を巻き戻す問題、throw 時の参照数 leak。
+  3. `install_hooks()`（`linker.cpp:713-722`）に null ガードを追加。
+  4. 実測 3 回（`lyra-soname-fix` / `lyra-soname-fix2` / `lyra-hook-guard`）:
+     3 回とも library loaded / android_main / platform init **YES**、**AV 0 件**、
+     draw call 168,000 / 130,000 / 134,000、GL error 0。
+  5. レポート `AGENT-COMMS/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`
+     （鏡像 `SHARED/messages/20261201-LYRA-HOOK-GUARD-AND-DLCLOSE-REVIEW.md`）。
+- **次にやること**:
+  1. 1 回目の load を失敗させない（hook symbol を最初の `dlopen_ext` 前に用意する）。
+  2. 案 D を「relocation 状態を初期化 → link し直す」形で再設計。
+     R3 の patch は `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`
+     に参考保存（**二重 relocation が解けるまで適用禁止**）。
+  3. `HookManager` 側の handle 保持（構造的防護）は `hook.cpp` の owner へ委ねる。
+- **詰まっている点**:
+  1. 残る本命 blocker は自分の lane ではない（`Failed to initialize JavaClassLoader` =
+     CINDER / VOLTA2 殿、guest TLS fs base storm = ARGENT 殿）。
+  2. run 3 の binary に他 agent の未 commit 差分（`crash_trace.cpp` / `misc.cpp`）が
+     含まれる。clean binary での取り直しは未実施。

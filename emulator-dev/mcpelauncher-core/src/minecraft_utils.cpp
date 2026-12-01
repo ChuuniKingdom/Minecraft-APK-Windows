@@ -490,9 +490,41 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
             Log::error("Hook", "Failed to resolve hook for symbol %llx", (unsigned long long)(uintptr_t)sym);
             return (void*)nullptr;
         }
+        // LYRA 2026-12-01: dladdr() only fills dli_sname when the address is
+        // inside a symbol it knows about. It stays null otherwise, and
+        // HookManager::translateConstructorName() calls strlen() on it.
+        if(i.dli_sname == nullptr) {
+            Log::error("Hook", "Failed to resolve hook for symbol %llx in %s (no symbol name)",
+                       (unsigned long long)(uintptr_t)sym, i.dli_fname);
+            return (void*)nullptr;
+        }
         void* handle = linker::dlopen(i.dli_fname, 0);
+        if(handle == nullptr) {
+            Log::error("Hook", "Failed to open %s for hook: %s", i.dli_fname, linker::dlerror());
+            return (void*)nullptr;
+        }
         std::string tName = HookManager::translateConstructorName(i.dli_sname);
-        auto ret = HookManager::instance.createHook(handle, tName.empty() ? i.dli_sname : tName.c_str(), hook, orig);
+        void* ret = nullptr;
+        try {
+            ret = HookManager::instance.createHook(handle, tName.empty() ? i.dli_sname : tName.c_str(), hook, orig);
+        } catch(const std::exception& e) {
+            // LYRA 2026-12-01: createHook() throws when the library is not
+            // registered with the HookManager or the symbol is missing. The
+            // exception would unwind through the guest's stack frames (the
+            // guest called this function directly), which is undefined
+            // behaviour and ends the process with an abort. Report it and let
+            // the guest continue with a null hook handle.
+            Log::error("Hook", "Failed to create hook for %s in %s: %s", i.dli_sname, i.dli_fname, e.what());
+        }
+        // The dlopen()/dlclose() pair is reference count balanced: dlopen()
+        // increments the load group's reference count (find_library() in the
+        // linker) and dlclose() decrements it again (soinfo_unload()), so the
+        // count never reaches zero and the image is never unmapped.
+        //
+        // The library is loaded anyway: createHook() only accepts a handle
+        // that HookManager::addLibrary() has already registered, and that
+        // registration holds a reference of its own (nothing closes it -
+        // removeLibrary() only drops it from the map).
         linker::dlclose(handle);
         HookManager::instance.applyHooks();
         return (void*)ret;
@@ -718,6 +750,23 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
                                                        }});
             }
         } else {
+            // LYRA 2026-12-01: reviewed. This branch is only reached when
+            // libfmod.so resolved to a zero-base virtual stub: a real file
+            // always has a non-zero base (get_library_base() returns the
+            // mapping start), and when the file is missing dlopen() returns
+            // null, so we never get here at all.
+            //
+            // In the current layout libfmod.so is a real file
+            // (game/lib/native/x86_64/libfmod.so.12.0), so this branch is
+            // dead in practice and the handle is kept for the lifetime of the
+            // process (see the comment on the fmod handle further down).
+            //
+            // If it ever does run, the dlclose is harmless: no FMOD hook was
+            // installed (the setup lives in the branch above), and
+            // soinfo_free() does not munmap a stub whose base and size are
+            // both zero, so only the stub is dropped from the linker solist.
+            // This block runs before libminecraftpe.so is loaded, so nothing
+            // has bound to that stub yet.
             linker::dlclose(fmod);
             fmod = nullptr;
         }
