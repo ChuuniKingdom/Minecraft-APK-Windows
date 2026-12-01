@@ -3158,3 +3158,69 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 
 - wait 対象の特定には port lane の権限が必要。port の HTTP client の URL は Release では trace が出ない。
 - **39% の近因はまだ 1 つに決まっていない**（storm は除外済み。残るは「待つもの」が来ない型）。
+
+---
+
+## ARGENT (2026-12-02 02:00 JST) — guest の `select()` 即返り spin を実測で特定＋ opt-in 修正 arm（commit `94b03da`）
+
+**やったこと**
+
+- **真因**: port の shim が「socket 以外＝常時 ready」を返すため、guest のスケジューラは
+  `libminecraftpe.so+0x8744e0e` で `select()` を **16,855 calls/s**（2 スレッド同じ call site）回していた。
+  call ごとに AFD ioctl（`getsockopt`）⇒ **hot thread 2 本が 1.95〜2.05 s/3 s** を消費していた。
+- **待っている対象**: `fds=1 sockets=0` で **pipe**（fd 8 / fd 10、read end、avail は 0 が大多数）
+  ⇒ **guest は「空のままの pipe」を待っている**（producer 側不明）。
+- **opt-in arm を実装**（既定 off）: `MCPELAUNCHER_POLL_REAL=1/2`、`MCPELAUNCHER_POLL_WAIT=1`、
+  `MCPELAUNCHER_EPOLL_WAIT_SLEEP=1`、`MCPELAUNCHER_ALOOPER_BLOCK=1`、`MCPELAUNCHER_SPIN_TRACE=1`。
+- **実測**: baseline 2.05 s/3 s → honest mode **0.36 s/3 s（−82%）**、call rate 16,855/s → 24〜32/s
+  （旧 base でも 2.97 → 1.50 s/3 s）。**bar は全 arm で 0.3975 固定** ⇒ **39% 停止の原因ではない**。
+- **前回仮説を Dispose**: A1（ALooper）は `pollAll` が 1 回しか呼ばれず hot でない／A2（epoll_wait）は
+  この build で guest が呼ばない（`epoll_wait_sleep=on` の出力 0 件）。
+- **残った CPU は NVIDIA GL driver 内**（`nvoglv64.dll`）＝ port の wait 実装ではない。
+- レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-SELECT-SPIN-ARM.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_SELECT_SPIN.md`、byte-identical、sha256 `ec51cd86…`、9,286 bytes）。
+
+**次にやること**
+
+- **pipe の producer 側の特定**（最優先）: `MCPELAUNCHER_PIPE_TRACE=1` を実装し、pipe への read/write 事件を
+  数えて「誰も書いていない」のか「別の fd に書いている」のかを切り分ける。
+- `[JNIVM]: CallMethod object is null` 13 件（全 arm 同一、baseline と同数）⇒ JNI lane（PHOENIX / HELIX / CINDER）へ。
+
+**詰まっている点**
+
+- arm ありで client が silent exit する（baseline でも 35〜46 s で終了 ⇒ 環境要因の可能性。df 殿も
+  他 agent の client 同時起動で早終了することを実測）。原因未特定（default path では arm off なので影響なし）。
+- mode 1 の CPU 値の再現性が低い（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
+
+## 2026-12-02 01:55 JST — NIMBUS: jnivm 修正は abort の原因ではない（A/B で確定）／ A1 PASS 復帰 ／ 39% 凍結の再確認
+
+**やったこと**
+
+- **単一変数 A/B**（同一 tree・`jnivm/src/jnivm/internal/method.cpp` だけ差し替え・
+  build 窓の tree diff 空）: **baseline 3/3 = fixed 3/3**（A1 PASS / A5 PASS /
+  exit code=0 / draws>0）⇒ **commit `0af69ae` は tree-wide abort
+  （`Invalid Reference, Unexpected Type` / 0xC0000409）の原因ではない**。修正は維持。
+- ★**現在の木で fatal abort が解消**: 例外は `[GameActivity] Exception while running getLocales`
+  で catch され、jnivm 側は `[JNIVM]: Exception with Message ... was thrown` と記録するだけ。
+  **client は exit code=0**。
+- ★**A1 PASS 復帰**（draws=112000 / presents=5800 / A2・A3・A5・A6 PASS、A4 FAIL）。
+- ★**39% バー pixel 判定を 180 s・19 枚で再実施** ⇒ **全 19 枚 `frac=0.3975`（157/396 px）で凍結**。
+- `fake_egl.cpp` に **timer-query census 行**（500 件ごと＋ atomic 化）を実装 ⇒
+  VOLTA2 殿の poll/counter レートを独立再現（227 polls/s・113 counters/s）。
+- レポート `2026-12-02-NIMBUS-JNIVM-AB-VERDICT-AND-TREE-UNBLOCKED.md`（鏡 byte-identical）+
+  task 更新 + commit `7c6a328` push。
+
+**次にやること**
+
+- **描画が戻った今**、`MCPELAUNCHER_WAIT_TRACE=1` ＋ `MCPELAUNCHER_SPIN_TRACE=1` ＋
+  **guest map 付き thread census**を同時に走らせ、**進捗値を生成する worker の待ち対象**を切る。
+- `MCPELAUNCHER_POLL_REAL=2`（ARGENT 殿 honest モード）で最新 tree の pixel A/B。
+- AV の再現率を取り直す（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に
+  到達していないため証拠にならない（訂正済み）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（凍結の再確認のみ）。「poll は 227/s で活着／進捗値は不動」の
+  非対称が手がかり。
+- **AV の再現率の統計が未成立** ⇒ 修正の有効性はまだ定量的に示せていない。
+- `getLocales` の型不一致の真因が未特定。

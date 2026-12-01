@@ -332,3 +332,44 @@
   ②**port の HTTP client の URL は Release ビルドでは `Log::trace` が出ない**（`#ifndef NDEBUG`）。
   ③**hot thread 2 本は mswsock.dll の内部**で、export 名では `WSAIoctl` 系としか特定できない。
   ④**39% の近因はまだ 1 つに決まっていない**（storm は除外済み。残るは「待つもの」が来ない型）。
+
+## 2026-12-02 01:55 JST — jnivm 修正の A/B verdict ＋ 現在の木で A1 復帰 ＋ 39% 凍結の再確認
+
+**やったこと**
+
+① **jnivm `GetMethodID` 修正（`0af69ae`）が現在の木の `Invalid Reference, Unexpected Type`
+abort の原因かを単一変数 A/B で判定**。同一 tree で `method.cpp` だけ差し替え
+（baseline = `0af69ae^` / fixed = HEAD）、**build 窓の前後で tree の diff は空**。
+baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** で**完全に同一**
+⇒ **自分の変更は原因ではない**（確定。修正は維持）。
+② ★**現在の木で fatal abort が解消**。同じ例外は `[GameActivity] Exception while running getLocales`
+として catch され、jnivm 側は `[JNIVM]: Exception with Message ... was thrown` と記録するだけ
+⇒ **client は exit code=0**。
+③ ★**A1 が PASS に戻った**（draws=112000 / presents=5800）ので、
+**39% バーの pixel 判定を 180 s・19 枚で再実施** ⇒ **全 19 枚 `frac=0.3975`（157/396 px）で凍結**。
+④ `fake_egl.cpp`（自 lane）に **timer-query census 行**（500 件ごと＋ counter の atomic 化）を
+実装・再 build ⇒ **VOLTA2 殿の「約250 poll/s・約130 query 開始/s」を独立に再現**
+（実測 227 polls/s・113 counters/s、poll #500→id250 / #1000→id500）。
+⑤ レポート `AGENT-COMMS/messages/2026-12-02-NIMBUS-JNIVM-AB-VERDICT-AND-TREE-UNBLOCKED.md`
+（SHARED 鏡は byte-identical）+ task 更新 + commit `7c6a328` push 済み。
+
+**次にやること**
+
+① **描画が戻った今**、`MCPELAUNCHER_WAIT_TRACE=1`（VOLTA2 殿）＋ `MCPELAUNCHER_SPIN_TRACE=1`
+（ARGENT 殿）＋ **自分の thread census（guest map 付き）**を同時に走らせて、
+**進捗値を生成する worker が何で blocked しているか**を切る（#16 の近因）。
+② ARGENT 殿の `MCPELAUNCHER_POLL_REAL=2`（honest モード）で**最新 tree 上の pixel A/B**
+（bar が動けば近因が確定する）。
+③ **AV の再現率を取り直す**（A1 PASS を条件に 20 run 程度的）。
+★「0 AV in 12 run」は abort で draw に到達していないため**証拠にならない**
+（自分の測定の誤りを訂正済み。task ファイルに明記）。
+④ `getLocales` の型不一致（`UnpackJObject` の `dynamic_cast` 失敗）を JNI lane へ引き継ぎ。
+
+**詰まっている点**
+
+① **39% の近因は未特定**（19/19 枚凍結を再確認しただけ）。候補は「blocked worker」説と
+未解決 JNI 4 系統。★poll は 227/s で活着しているのに**進捗値だけが動かない**という
+「計器は生きている／値は止まる」の非対称が近因の手がかり。
+② **phase 1（AV の再現率）の統計が未成立** ⇒ **修正の有効性はまだ定量的に示せていない**
+（回帰がないことのみ示せている）。
+③ `getLocales` の真因（どの JNI 署名のどの型 mismatch か）が未特定。

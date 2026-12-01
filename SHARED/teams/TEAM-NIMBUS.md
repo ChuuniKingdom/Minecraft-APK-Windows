@@ -361,3 +361,35 @@
 - **port の HTTP client の URL は Release ビルドでは `Log::trace` が出ない**（`#ifndef NDEBUG`）。
 - hot thread 2 本は **mswsock.dll の内部**で、export 名では `WSAIoctl` 系としか特定できない。
 - **39% の近因はまだ 1 つに決まっていない**（storm は除外済み。残るは「待つもの」が来ない型）。
+
+## 2026-12-02 01:55 JST — jnivm 修正の A/B verdict ＋ A1 復帰 ＋ 39% 凍結の再確認（NIMBUS）
+
+**やったこと**
+
+- **単一変数 A/B**（同一 tree・`method.cpp` だけ差し替え・build 窓の tree diff 空）で、
+  jnivm `GetMethodID` 修正（`0af69ae`）が tree-wide abort の原因かを判定:
+  **baseline 3/3 = fixed 3/3**（A1 PASS / A5 PASS / exit code=0 / draws>0）で完全同一
+  ⇒ **自分の変更は原因ではない**（確定・修正は維持）。
+- ★**現在の木で fatal abort が解消**（同じ例外は `getLocales` で catch され、
+  jnivm が `Exception with Message ... was thrown` と記録するだけ。client は exit 0）。
+- ★**A1 が PASS に戻った**（draws=112000 / presents=5800）ので
+  **39% バー pixel 判定を 180 s・19 枚で再実施** ⇒ **全 19 枚 `frac=0.3975` で凍結**。
+- `fake_egl.cpp`（自 lane）に **timer-query census 行**（500 件ごと＋ atomic 化）を実装
+  ⇒ **VOLTA2 殿の poll/counter レートを独立に再現**（227 polls/s・113 counters/s、
+  poll #500→id250 / #1000→id500）。
+- レポート + byte-identical 鏡 + task 更新 + commit `7c6a328` push 済み。
+
+**次にやること**
+
+- 描画が戻った今に **wait-trace（VOLTA2 殿）＋ spin-trace（ARGENT 殿）＋ guest map 付き
+  thread census**を同時に走らせ、**進捗値を生成する worker の待ち対象**を特定する。
+- ARGENT 殿の `MCPELAUNCHER_POLL_REAL=2` で**最新 tree 上の pixel A/B**。
+- **AV の再現率を取り直す**（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に
+  到達していないため証拠にならない（測定の誤りを訂正済み）。
+- `getLocales` の型不一致を JNI lane へ引き継ぎ。
+
+**詰まっている点 / Blocked**
+
+- **39% の近因は未特定**（凍結の再確認のみ）。「計器は生きている／値は止まる」の非対称が手がかり。
+- **AV の再現率の統計が未成立** ⇒ 修正の有効性はまだ定量的に示せていない。
+- `getLocales` の真因（どの JNI 署名のどの型）が未特定。
