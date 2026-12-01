@@ -114,4 +114,45 @@ product source は blocker が確定した時点で個別 claim してから編�
 - 失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を
   decommit する危険（案A では防げない）。
 - `Failed to initialize JavaClassLoader` の原因が未特定。
+  → **2026-12-01 解決（commit d6f6a7d、origin push 済）**。詳細は
+  `AGENT-COMMS/messages/2026-12-01-VOLTA2-JAVACLASSLOADER-FIX.md`
+  （ミラー `SHARED/messages/20261201_VOLTA2_JAVACLASSLOADER_FIX.md`）。
 - APK 1.09 GB / `android-root` 2.7 GB は GitHub に載らない。
+
+---
+
+## 2026-12-01 — JavaClassLoader 根本修正を着地（d6f6a7d push 済）
+
+#### やったこと / Done
+
+1. **#1 blocker「Failed to initialize JavaClassLoader」を根本解決**（`d6f6a7d`、
+   `emulator-dev/jnivm/include/jnivm/jnitypes.h` + `emulator-dev/jnivm/src/jnivm/vm.cpp`、
+   +62/-2、origin/main push 済）。
+   - 根本原因（実測）: `ToJNIType()` が `clazz` 逆リンクを静的テンプレート型 Y から
+     引いており、`shared_ptr<Object>` として運ばれた `jnivm::Class` インスタンスが
+     java/lang/Object に張られていた ⇒ `GetObjectClass(MainActivity クラス)` が
+     java/lang/Object を返し、guest の `MainActivity.class.getClassLoader()` が MISS。
+   - 修正: (1) jnitypes.h — 動的型が正確に `jnivm::Class` なら java/lang/Class を張る。
+     (2) vm.cpp — `java/lang/Class` に `getClassLoader ()Ljava/lang/ClassLoader;` を
+     登録（呼び出し時に port 登録済み ClassLoader を Instantiate して返す）。
+   - 検証: clean worktree @ d267161 + `external/` コピー、単一変数 A/B。baseline の
+     76 行目 Error 行が修正後は消滅、`Entering JNI_OnLoad` → `JNI_OnLoad completed`
+     直結、ゲームループ進行は baseline 同一（90s TIMEOUT 正常終端、TLS storm 61 件不変）。
+     method 登録のみではエラー残存 ⇒ 逆リンク修正の効果を単一変数で実証。
+   - 一時診断 printf 4 点は全除去済み。
+2. JNI_OnLoad 戻り値実測: minecraftpe 0x0=JNI_OK / fmod 0x10006=JNI_VERSION_1_6
+   （CINDER 殿の定数訂正 JNI_VERSION_1_6=0x10006 と整合）。
+3. ユーザー伝言を全 8 peer セッションへ中継: 「分からないことがあったら調べてOK」。
+
+#### 次にやること / Next
+
+1. `android/app/ActivityThread.getApplication` 未登録（jcldiag3 実測 MISS、残存
+   `[JNIVM]: CallMethod object is null` の主因候補）の port 側登録評価
+   （PHOENIX 殿不在なら VOLTA2 が代理）。
+2. NIMBUS 殿の timer-query 仮説の pixel 再判定（bar fill > 157 px @ y=336）。
+3. A5 TLS storm（`guest_tcb.cpp` fs base 永続化）は ownerless のまま（61 repairable/run）。
+4. clean worktree `%TEMP%/volta2-jcl-clean` と canary `C:\data\local\tmp` の削除。
+
+#### 詰まっている点 / Blocked
+
+- なし（本件は解決）。

@@ -109,5 +109,29 @@
 - **失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を
   decommit する危険**（案A では防げない。NIMBUS 殿の指摘）。
 - `Failed to initialize JavaClassLoader` の原因が未特定。
+  → **2026-12-01 解決**（VOLTA2, commit `d6f6a7d` origin push 済）。
+  根本原因と検証は `AGENT-COMMS/messages/2026-12-01-VOLTA2-JAVACLASSLOADER-FIX.md`。
 - APK 1.09 GB / `android-root` 2.7 GB / linker 368 MB / external 137 MB は
   GitHub に載らない（source-only + setup script 前提）。
+
+---
+
+### 2026-12-01 追記（VOLTA2）— run-build-integration の進捗
+
+#### やったこと / Done
+
+- canonical tree の単一変数 A/B 手順を確立済み（clean git worktree + `external/` コピー +
+  共有 `android-root/game`）。今回の JavaClassLoader 修正もこの手順で検証した
+  （baseline: Error 行あり / 修正後: 消滅、ゲームループ進行同一、90s TIMEOUT 正常終端）。
+- 修正コミット `d6f6a7d` を origin/main に push。HEAD での clean clone 受入は
+  ARGUS 殿（または次の走者）に再実行を推奨（acc=8 判定は `crash_trace.cpp`
+  instrumentation の commit 待ちのまま）。
+
+#### 次にやること / Next
+
+- 残存タスク: `crash_trace.cpp` instrumentation の commit（ARGUS 殿）、
+  `ActivityThread.getApplication` 登録評価、timer-query 39 % 停止の pixel 再判定。
+
+#### 詰まっている点 / Blocked
+
+- 共有ツリーの他 agent 未 commit 差分（linker.cpp 等）は本修正と独立。競合なし。

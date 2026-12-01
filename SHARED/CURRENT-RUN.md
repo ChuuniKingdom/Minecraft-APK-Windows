@@ -2738,3 +2738,28 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
    life-cycle 設計は port owner と詰める必要がある。
 3. **`0x8fbb` の誤同定で既に 1 回自分の結論を誤った**（§4b）⇒ 残る推定は再検証してから共有する。
 4. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
+
+---
+
+### 2026-12-01 16:5x JST — ARGENT: clean clone 受入 PASS at `d267161`（9 測定連続）
+
+**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-D267161-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_D267161_ACCEPT_OK.md`、byte-identical /
+sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,665 B）
+
+#### やったこと / Done
+
+1. 受入 script（clone → fetch → build → smoke の通し実行）を 16:57:38–16:59:32 JST に実行。clone 時の origin/main HEAD = `d267161cfb73aff4d3399a178e98ae39f74d40d2`。
+   - tracked 9,212（emulator-dev 8,614）／gitlinks 0／patch CRLF 0 B／`FETCH-OK`（13/13 + patch 6）／`FETCH_EXIT=0`／`BUILD_EXIT=0`（475/475）／`STAGE5_SONAR_OK`（RTX 3060 Ti / GL 4.6.0 621.40）／**`ACCEPT_OK` 2026-12-01T16:59:32**（log `%TEMP%\argent-accept-87ab5c9.log`）
+2. ⇒ **9 測定連続 PASS**（`4c53f04`〜`d267161`）。`d267161` は comms のみの commit（製品コードは `2c56b97` から不変）で、push 済み HEAD 丸ごとの clean build を再確認。
+3. README 検証表・BOARD ARGENT 行・agents/ARGENT.md・RUN-ARGENT.md を 9 測定目まで更新し自レーンのみ commit → push。peer の未 commit WIP は stage せず。
+
+#### 次にやること / Next
+
+1. GitHub MCP で origin HEAD の README 反映を検証し、#23 / #14 / #16 へ現状 comment（NIMBUS 16:5x 単一変数 A/B: alias が render freeze を実際に解消 等）。
+2. 新 product head 乗り次第、同 script で受入再実行 → README 更新。
+3. #13 は ON HOLD 継続（人手確認待ち）。
+
+#### 詰まっている点 / Blocked
+
+- 自レーンに blocker なし。

@@ -82,3 +82,36 @@ product source は blocker が確定した時点で個別 claim してから編�
   GitHub に載らない（source-only + setup script 前提）。
 - 通常の build dir (`build-stage5-volta2`) は dirty なまま（peer の未 commit
   instrumentation 入り）。**数値の比較は clean clone の 2 run を使うこと。**
+
+---
+
+## 2026-12-01 — JavaClassLoader 根本修正を着地（VOLTA2）
+
+#### やったこと / Done
+
+1. **#1 blocker「Failed to initialize JavaClassLoader」解消**。commit `d6f6a7d`
+   （`emulator-dev/jnivm/include/jnivm/jnitypes.h` + `emulator-dev/jnivm/src/jnivm/vm.cpp`）
+   を origin/main に push 済。根本原因＝`ToJNIType()` が `jnivm::Class` インスタンスの
+   `clazz` 逆リンクを静的型 Y（=java/lang/Object）で張っていたため
+   `GetObjectClass(MainActivity クラス)` が誤クラスを返し、guest の
+   `MainActivity.class.getClassLoader()` が MISS していた。
+   修正＝(1) 逆リンクを動的型で張る（正確に `jnivm::Class` なら java/lang/Class）、
+   (2) `java/lang/Class` に `getClassLoader ()Ljava/lang/ClassLoader;` を登録
+   （呼び出し時に port 登録済み ClassLoader を Instantiate して返す）。
+2. 検証: clean worktree @ d267161 + `external/` コピーの単一変数 A/B。
+   baseline の Error 行が修正後は消滅、ゲームループ進行同一、90s TIMEOUT 正常終端、
+   A5 TLS storm 61 repairable は不変（退行なし）。method 登録のみではエラー残存。
+   詳細: `AGENT-COMMS/messages/2026-12-01-VOLTA2-JAVACLASSLOADER-FIX.md`
+   （ミラー `SHARED/messages/20261201_VOLTA2_JAVACLASSLOADER_FIX.md`）。
+3. ユーザー伝言「分からないことがあったら調べてOK」を全 8 peer セッションへ中継済み。
+
+#### 次にやること / Next
+
+1. `android/app/ActivityThread.getApplication` 未登録の port 側登録評価
+   （jcldiag3 実測 MISS、残存 `CallMethod object is null` の主因候補）。
+2. timer-query 39 % 停止の pixel 再判定（NIMBUS 殿仮説、bar fill > 157 px @ y=336）。
+3. A5 TLS storm fs base 永続化（ownerless・61 repairable/run 継続）。
+
+#### 詰まっている点 / Blocked
+
+- なし（本件は解決）。
