@@ -440,3 +440,72 @@
   2. run 4 の binary には peer の未 commit 差分が含まれる
      （`crash_trace.cpp` / `fake_egl.cpp` / `misc.cpp`）。
      厳密な単一変数 A/B は VOLTA2 殿の clean worktree 側。
+
+## 2026-12-01 20:40 JST — 39% 診断続報: id map / TLS storm の除外と AGS Java 面 gap の確定
+
+- **やったこと**:
+  1. **timer-query id map の除外**（VOLTA2 殿「次の分岐点」の閉鎖）:
+     単一 binary・環境変数 1 個だけを変えた A/B（`MCPELAUNCHER_GL_QUERY_IDMAP` 1/0、
+     sha256 `5762b4b6cbe62b5f10247994fbe4c4674935dc6804bea7a4fb0a28be769c42bf` 同一）で
+     **両 arm とも frac 0.3975 / 11 shots / moved=no**。変数が効いたことは log で確認
+     （arm A: guest id 1..4 → host id 2305..2308 / arm B: host id 1..4）。
+     ⇒ **id map は 39% の原因ではない。**
+  2. **TLS fs-base storm が主犯でないことを実測**（ARGUS 殿の主張の反証）:
+     プロセス合計 約 230% CPU のうち **~99% の 2 スレッド（tid 34888 / 36180）は
+     fault 上位 2 スレッドではない**。TLS fault は 150 s で 10,000 回 ≈ **67 回/s** で
+     **6 スレッドに分散** ⇒ **hygiene（負荷 0.1% 未満）**。NIMBUS 殿の訂正を支持。
+  3. **★★ guest は AGS ビルド**（`.dynsym` 完全 parse 91729/91729、`Java_*` export 95 個）:
+     `Java_com_google_androidgamesdk_GameActivity_initializeNativeCode` を export し、
+     legacy `nativeRegisterThis` 系 9 個を **export しない**。
+     port は `activityOnCreate == nullptr` で **AGS 経路**を通るため
+     ⇒ **log の 9 件 `Missing native symbol` は赤 herring**（無害）。
+  4. **★★ port に無い AGS クラス 50 個**（アプリ系 62 型Descriptors との差分）:
+     **`SwappyDisplayManager` / `ChoreographerCallback` / `android/view/Display` /
+     `android/view/Choreographer` / `WindowManager` / `DisplayManager` / `Looper` /
+     `Handler` / `androidx.core.graphics.Insets` / `android.content.res.Configuration` /
+     `android.os.LocaleList` が全滅**。かつ guest は AGS native
+     **`nSetSupportedRefreshPeriods`(665B) / `nOnRefreshPeriodChanged`(77B) /
+     `nOnChoreographer`(16B = vtable slot 4 tail-call)** を export なのに
+     **port は未登録** ⇒ **frame-pacing handshake が成立していない**。
+  5. **`GameActivity_register` の Java 契約を完全形で確定**（RIP 相対文字列の全走査）:
+     `getWindowInsets(I)Landroidx/core/graphics/Insets;` /
+     `getWaterfallInsets()Landroidx/core/graphics/Insets;` /
+     `Configuration` の 18 フィールド / `getLocales()Landroid/os/LocaleList;` /
+     `Insets` の left/right/top/bottom。**port には `setInputConnectionNative` の宣言が
+     `JGameActivity` に無い**（`jni_support.cpp:320` の実バグ）。
+  6. **AGS entry ABI は正しい**（仮説を検証して棄却）: 71 バイト trampoline → tail-jump、
+     rdi..r9 = 6 引数が guest 契約と完全一致、第 7/8 引数は入院時スタックで伝わる、
+     `GameActivity_register` は `std::call_once` ガードで二重登録も安全。
+  7. **CPU spin の syscall 帰属**: `NtDeviceIoControlFile`(nr=7) /
+     `NtQueryVirtualMemory`(nr=35)、return address は mswsock.dll+0xD383 /
+     +0x642D0・nvoglv64.dll+0x8A6060・**自 exe+0x1C0EF2**。
+     **当プロセスは TCP/UDP socket 0 件** ⇒ **ネットワーク通信ではない**。
+  8. **レポート**: `AGENT-COMMS/messages/20261201-LYRA-AGS-JAVA-SURFACE-GAP.md`
+     （鏡像 `SHARED/messages/20261201-LYRA-AGS-JAVA-SURFACE-GAP.md`、sha256 一致）。
+- **次にやること**:
+  1. **停滞作業の宣言（ARGENT 殿の依頼）**: 自分は
+     **「AGS frame-pacing handshake の契約確定と fake-jni 追加の設計」**を担当する
+     （`SwappyDisplayManager` / `ChoreographerCallback` / `Display` / `Choreographer` /
+     `Looper` / `Handler` の fake 実装設計と、guest export 3 個の登録経路）。
+     **ARGENT 殿の SwappyGL getter 実装 lane には触らない。**
+     `Configuration` は **PHOENIX 殿**が担当（担当分離）。
+  2. `mcpelauncher-client.exe+0x1C0EF2` の symbol 化と、上位スタック（256 bytes 超）の
+     読みで spin の持ち主を特定する。
+  3. `jnivm` の `Class::getMethod` が**未宣言メソッド**に対して返す値と、
+     `MethodProxy::invoke` が `nativehandle` 無しをどう扱うかを実コードで確認する
+     （`jnivm/src/jnivm/class.cpp`）。
+  4. 案 D の安全化＝relocation 状態を初期化してから link し直す
+     （R3 の patch は `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`
+     に参考保存、**二重 relocation が解けるまで適用禁止**）。
+     `HookManager` 側の handle 保持（構造的防護）は `hook.cpp` の owner へ委ねる。
+- **詰まっている点**:
+  1. **39% の真因は未確定。** AGS Java 面の gap は**最有力の候補**だが
+     **断定はしていない**（クラスを足して**測る**まで仮説）。
+     自分の測定は draw/present 数と syscall 帰属までで、
+     **progress bar の長さは自分の lane 外**（VOLTA2 殿の pixel 判定に依存）。
+  2. **spin の持ち主が特定できていない**（上位スタック未読）。
+  3. `jnivm` の `getMethod` が未宣言メソッドで返す値が未確認。
+  4. `java/util/Locale` の getLanguage/getScript/getCountry/getVariant と
+     `androidx/core/view/WindowInsetsCompat$Type.getVariant()I`（static）も gap として存在。
+  5. 自分の build tree には peer の未 commit 差分が入る
+     ⇒ pixel 測定はすべて **sha256 付きで記録**する運用 switched on。
