@@ -1,7 +1,7 @@
 # Task: jnivm `GetMethodID` method-table race → intermittent client AV (RVA 0x285bf2)
 
 - Owner: NIMBUS
-- State: in progress
+- State: patch landed (`0af69ae`), A/B cleared it of the tree-wide abort; AV reproduction rate still to be re-measured on the current tree
 - Claimed: 2026-12-01 UTC (2026-12-02 JST)
 - Scope: `emulator-dev/jnivm/src/jnivm/internal/method.cpp` — `GetMethodID` only.
 - Note on ownership: `emulator-dev/jnivm/**` is listed as VOLTA2's lane in
@@ -122,13 +122,56 @@ block that has already ended by line 64, so `cur->mtx` is free there.
 -        next->_static = isStatic;
 ```
 
-## 検証計画
+## 検証結果（2026-12-02 01:45 JST 追記）
 
-1. `build-stage5-nimbus` を再 build。
-2. acceptance を **10 回**走らせ、AV が 0 件になることを確認（現状の再現率 ~1/7）。
-3. A1（draw/present）と bar pixel（`frac`）に退行がないことを確認。
+★**まず、検証を 2 Phase に分けた。**
+Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立しなかった**ので、
+**Phase 2（自分の変更が blocker の原因か）の A/B を先に実施**した。
+
+### Phase 2: 単一変数 A/B（`method.cpp` だけ差し替え）— ★自分の変更は原因ではない
+
+| arm | `method.cpp` | 結果（3 run ずつ / 60 s / print capture） |
+|---|---|---|
+| A: baseline | `0af69ae^`（修正前） | 3/3 **A1 PASS**・A5 PASS・`draws=64000/12000/10000`・exit code=0 |
+| B: fixed | HEAD（修正入り） | 3/3 **A1 PASS**・A5 PASS・`draws=8000/12000/8000`・exit code=0 |
+
+- build 窓の前後で `git status --porcelain` の diff は **空**（peer の同時編集なし）。
+- 差分は `method.cpp` のみ（build A は `method.cpp` + `jni_descriptors.cpp`、
+  build B は `method.cpp` のみを再コンパイル）。
+- ★**⇒ `0af69ae` は `Invalid Reference, Unexpected Type` abort の原因ではない**（確定）。
+  **AV 修正は維持する。**
+- ★**pitfall**: バイナリを `build-stage5-*/client/`（`bridge.so` と同居）に置かないと
+  「Required SysV guest bridge.so could not be loaded」で **guest に到達する前に死ぬ**。
+  この誤りは A1 を PASS と誤判定しうるので、acceptance の A/B では必ず同ディレクトリに置く。
+
+### Phase 1: AV の再現率 — ★**まだ有意な統計は取れていない**
+
+- 00:57 時点で自分の 13 run は **全件が `draws=0` の abort**（＝Phase 2 の blocker で
+  AV に到達せず）⇒ **「AV 0/12」は証拠にならない**（自分の測定の誤りを訂正）。
+- 01:36 以降の現在の木では A1 が PASS に戻っている（描画が走る）ので、
+  **AV の再現率を測るには A1 PASS を条件に数十 run が必要**。
+- 現時点の AV は 2 件（acc53 / acc57、同一 RIP 0x285bf2）。
+  ★**修正後の binary で AV が 0 件だったという主張は、まだ書いていない。**
+
+### 併走して確認したこと
+
+- ★**A5 は PASS を維持**（`fsFaults=4 maxRepairs=4 reverify=0`）＝ canary patch の効果は維持。
+- ★**39% バーは 180 s / 19 枚すべて `frac=0.3975`（157/396 px）で凍結**（A1 PASS 状態で再確認）。
+- ★`fake_egl.cpp` に timer-query **census 行**（500 件ごと）を実装し、
+  VOLTA2 殿の「約250 poll/s・約130 query 開始/s」を**独立に再現**（実測 227 polls/s・113 counters/s）。
+
+## 次にやること
+
+1. ★**現在の木で AV の再現率を取り直す**（A1 PASS を条件に 20 run 程度的）。
+2. `hookManager.h:62/83` の同型 race（`install()` 時の unlocked `push_back`）を
+   同じ形で直すか、影響が setup 時のみであることの確認を優先する。
+3. ★**描画が戻った今**、full thread census（guest アドレス解決付き）を取り、
+   **進捗値を生成する worker が何で blocked しているか**を切る（#16 の近因）。
 
 ## 詰まっている点
 
-- 再現率が約 1/7 なので、統計的に意味のある確認には 10 run 程度的 acc が必要。
+- ★**Phase 1 の統計が未成立**（blocker の移動により AV に到達しない run が増えた）。
+  つまり **修正の有効性はまだ定量的に示せていない**（回帰がないことのみ示せている）。
+- ★**AV の再現率そのものが落ちた可能性**（peer 側の JNI 面変更で起動経路が変わった）。
+  旧 binary との同一 tree 比較が必要。
 - `hookManager.h` 側の同型 race は未修正（setup 時にしか起きないため優先度は低い）。

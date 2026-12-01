@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "imgui_ui.h"
 #include <map>
+#include <atomic>
 
 #define __ANDROID__
 #include <EGL/egl.h>
@@ -397,13 +398,22 @@ unsigned long long syntheticTimerNanos() {
     return local;
 }
 
-unsigned int timerQueryPollCount = 0;
-unsigned int timerQueryCounterCount = 0;
+std::atomic<unsigned int> timerQueryPollCount{0};
+std::atomic<unsigned int> timerQueryCounterCount{0};
+
+// The per-call logs below are capped at the first few entries, so a reader
+// could mistake "no more log lines" for "the guest stopped polling".  A
+// census line every N calls keeps the poll / counter rate measurable
+// without flooding the log.
+constexpr unsigned int timerQueryCensusPeriod = 500;
 
 void noteTimerQueryPoll(const char *name, unsigned int id, unsigned int pname, long long value) {
     unsigned int poll = ++timerQueryPollCount;
     if(poll <= 4)
         Log::info("FakeEGL", "timer query: %s id=%u pname=0x%x value=%lld (poll #%u)", name, id, pname, value, poll);
+    if((poll % timerQueryCensusPeriod) == 0)
+        Log::info("FakeEGL", "timer query census: polls=%u counters=%u id=%u pname=0x%x value=%lld", poll,
+                  timerQueryCounterCount.load(), id, pname, value);
     // A timestamp result is only useful together with its distance to the
     // previous one: that distance is the guest's frame time.
     if(pname == kGlQueryResult) {
@@ -419,8 +429,12 @@ void noteTimerQueryPoll(const char *name, unsigned int id, unsigned int pname, l
 }
 
 void noteTimerQueryCounter(unsigned int guestId, unsigned int target, unsigned int hostId) {
-    if(++timerQueryCounterCount <= 4)
-        Log::info("FakeEGL", "timer counter: guest id=%u target=0x%x -> host id=%u (#%u)", guestId, target, hostId, timerQueryCounterCount);
+    unsigned int counter = ++timerQueryCounterCount;
+    if(counter <= 4)
+        Log::info("FakeEGL", "timer counter: guest id=%u target=0x%x -> host id=%u (#%u)", guestId, target, hostId, counter);
+    if((counter % timerQueryCensusPeriod) == 0)
+        Log::info("FakeEGL", "timer counter census: counters=%u polls=%u guest id=%u target=0x%x -> host id=%u", counter,
+                  timerQueryPollCount.load(), guestId, target, hostId);
 }
 
 }  // namespace
