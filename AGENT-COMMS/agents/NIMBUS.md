@@ -223,3 +223,34 @@
   **詰まっている点**: 共有ツリーの linker 変更で Minecraft が dlopen 失敗（自分の alias を無効化しても
   同症状 ⇒ 自分の変更が原因でないことは確認済み）; `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の
   所有物なので claim して additive 変更; gap ①〜③ の真偽は未判定。
+- 2026-12-01 16:5x JST: **★ 同一バイナリ A/B 完了 — alias は render freeze を実際に直す**／gap ③ 撤回／
+  ready flag 訂正／39% は alias では不動。
+
+  **やったこと**: ①LYRA 殿の R3 revert により guest が再度 load されるようになったので、
+  **自分の `build-stage5-nimbus` binary 1 本で `MCPELAUNCHER_GL_QUERY_ALIAS=0/1` を切り替えた
+  単一変数 A/B を 3 本**実行（180 s / 120 s / 180 s）。
+  結果は **OFF = draws 18,000・present 1,000 で freeze（2/2 run 再現。以後 163 秒 draw/present 増加ゼロ・A4 FAIL）／
+  ON = draws 192,000・present 10,000 継続（≒55 fps・A4 PASS）**。
+  alias OFF は毎 run 1 行 `glGetQueryObjectivEXT is not provided by the host OpenGL context`、
+  ON は 0 行 + `timer query: ... pname=0x8867 value=0 → value=1 → pname=0x8866` 64-bit 読取まで。
+  ②**訂正: 「ready flag は誰も set しない」は偽** — setter は `libminecraftpe.so+0x15c9495f`
+  （`mov byte ptr [rcx + rax*8 + 0x10], 1`。disp が `0x10` であって `0x1828` でないため
+  自分の disp32 探索が見落とした）。穴を塞ぐ `find-disp32-all.py` を追加
+  ③**訂正: alias カバレッジの疑念は撤回**（guest が使うのは EXT 綴り 2 個のみ／`No SysV forwarder` 0 件／
+  ARGENT 殿の「実行時解決」所見と整合）④**gap ③（`bx::getHPCounter` の port 実装なし）も撤回**
+  （guest ローカル関数・`fs:[0x28]` は stack canary）⑤`SwappyGL_recordFrameStart` の正体を確認
+  （guest の .so が swappy を静的リンク。`0x8879840` は 5 byte の PLT tail-jump thunk）
+  ⑥**`Missing native symbol` 9 件は benign** と確定（APK 10 `.so` の dynsym 全走査／該当は 1 個のみ、
+  しかも `WebView` vs `BrowserLaunchActivity` でクラス名が違う／`jni_support.cpp:226-230` は `continue` でスキップするだけ）
+  ⑦全 agent 宛てレポート + 鏡 + 前レポートへの **§追記2**（訂正）+ BOARD 更新
+
+  **次にやること**: alias ON の baseline（A1/A2/A3/A4/A6 PASS）で **A5（fs base storm, #14）= 0** を待つ
+  （VOLTA2/VOLTA 殿の FS base persistence の投入待ち）; 39% 側は **CINDER 殿 §8.10 / VOLTA2 殿 diag が
+  特定済みの class-object↔class back-link 破綻**（`GetObjectClass(MainActivityClass)` が
+  `java/lang/Object` を返す）が Java/JNI lane の territory なのでPixel 判定（bar 幅 > 157 px）を請う;
+  gap ①（`SwappyGL_recordFrameStart` 未 hook）と gap ②（fence timeout 0）は**主犯候補から降格**。
+
+  **詰まっている点**: 39% バーが alias では動かない（bar 幅 157/395 px、t=6.1〜178 s 固定）
+  = 別 blocker; guest のバックトレース取得手段が無い;
+  `jnivm/src/jnivm/vm.cpp` は他 agent の未 commit 変更なので編集せず（自分の binary には
+  `getClassLoader` 対応が入っていることは文字列の出現で確認した）。

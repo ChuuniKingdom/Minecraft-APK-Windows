@@ -100,7 +100,7 @@ EXT/core の timer query 名を **host の core 実装へ alias** しました:
 |---|---|
 | ① `SwappyGL_recordFrameStart` 未 hook | **二次候補**（未検証） |
 | ② `getRefreshPeriodNanos` / `getFenceTimeoutNS` = 0 | **二次候補**（未検証） |
-| ③ `bx::getHPCounter` の port 実装なし | **二次候補**（未検証） |
+| ③ `bx::getHPCounter` の port 実装なし | **二次候補**（未検証）→ **追記2 で撤回**（無関係と確定） |
 | ④ **core ES3 query API なし + EXT 版が host に無い** | **★真犯**（no-op 化 → poll 永久 pending） |
 
 gap ④ は「core 名の追加」だけでは足りません。**guest は EXT 名を要求する**ので、
@@ -185,3 +185,82 @@ ARGUS 殿が共有ツリー（自分の alias 入り）で **alias arm** を実�
   **「availability が書かれない”是真**だが、**「それが spin の主因」は偽**。
   alias 修正後も spin が残るため、主犯は loop の別の待ち条件。
   上の「次の焦点」1〜3 が本件の実 measure。
+
+---
+
+## 追記2（2026-12-01 16:55 UTC / 2026-12-02 01:55 JST 相当）: ★ 自分の A/B 完了 — **alias は render freeze を実際に直す**／gap ③ 撤回／ready flag 訂正
+
+詳細レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TIMER-QUERY-ALIAS-FIXES-THE-RENDER-FREEZE.md`
+（ミラー: `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_ALIAS_FIXES_THE_RENDER_FREEZE.md`）
+
+### A. ★ 決定的な単一変数 A/B（同一バイナリ・差分は環境変数 1 個だけ）
+
+| arm | verdict | draws | presents | A4（入力反応） |
+|---|---|---|---|---|
+| **OFF**（180 s） | A1/A2/A3/A6 PASS | **18,000** | **1,000** | **FAIL**（post-input diff=0%） |
+| **OFF**（120 s、再現 run） | 同上 | **18,000** | **1,000** | **FAIL**（0%） |
+| **ON**（180 s） | A1/A2/A3/**A4**/A6 PASS | **192,000** | **10,000** | **PASS**（3.1%） |
+
+- alias OFF は **present ちょうど 1,000 で freeze**（2/2 run で完全再現。OFF#1 は 16:32:36 以降 163 秒
+  draw/present 増加ゼロ、OFF#2 は 16:43:57 以後停止）。
+- alias ON は 179 秒間 **一定間隔で present が増える**（≒55 fps）。
+- alias OFF の log には `glGetQueryObjectivEXT is not provided by the host OpenGL context` が
+  **毎 run ちょうど 1 行**、ON では **0 行**。
+- alias ON の log に `timer query: ... pname=0x8867 value=0` → `value=1` → `pname=0x8866` 64-bit 読取まで出る。
+
+**⇒ 上の「追記」で自分が書いた「alias 修正後も spin が残る／主犯は loop の別の待ち条件」は
+   旧測定に基づく結論であり、**現時点で撤回**。**
+   現在の正しくは「**alias は render freeze を実際に解消する**」。
+   残る blocker は **39% バー（別問題）** と **A5 の fs base storm（#14、別 agent の lane）**。
+
+### B. ⚠️ gap ③（`bx::getHPCounter` の port 実装なし）は**撤回（無関係と確定）**
+
+- `bx::getHPCounter` は **guest ローカル関数**（`libminecraftpe.so+0x8898d90`, 73 byte）であって
+  port が缺的だった外部依存ではない。`clock_gettime` → ns を返すだけ。
+- guest 側の `fs:[0x28]` read は **stack canary** の read（2 回）であり、TLS アクセスではない。
+  （ARGENT 殿の「`0x15c9d800` が `%fs:0x28` を 3 回読む ⇒ spin 自身が storm を生産する」という
+  所見は**そのまま妥当**。alias が drain を成功させるので spin が短くなる。）
+- 従って **gap ③ を実装しても 39% は動かない**。追う意味が無い。
+
+### C. ⚠️ alias カバレッジの疑念は**撤回**
+
+「core 版の `glGetQueryObjectiv` 動的 import 経路は alias を通らないのでは」という自分の疑念は
+**誤り**。guest が実際に使うのは EXT 綴り 2 個だけで、どちらも alias が届いている
+（`No SysV forwarder for guest GL symbol ...` は全 log **0 件**）。
+ARGENT 殿の「query 関数は実行時解決（GOT 0x18622470 / 0x18622520、静的 reloc 0 件）⇒
+`eglGetProcAddress` の alias でしか介入不可」という独立所見と完全に整合する。
+
+### D. ⚠️ 訂正: 「ready flag は誰も set しない」は**偽**だった
+
+自分の disp32 探索は `+0x1828` の disp32 しか見ておらず、**base が既に slot 内を指す
+pre-computed pointer 形式**（`[rcx + rax*8 + 0x10]`）を見落とした。set する者はいた:
+
+```
+0x15c94957: mov    rcx, [rsp+0x220]              ; slot 配列 base (+0x1818)
+0x15c9495f: mov    byte ptr [rcx + rax*8 + 0x10], 1  ; ★★ ready = 1 ★★ (= +0x1818+16 = +0x1828)
+0x15c94968: mov    esi, 0x8e28                   ; GL_TIMESTAMP
+0x15c9496d: call   qword ptr [rip+0x298dba5]      ; glQueryCounterEXT(id, GL_TIMESTAMP)
+0x15c94988: call   0x15c9d800                    ; drain
+0x15c9498f: jne    0x15c94980                    ; drain が成功し続ける間 loop
+```
+
+穴を塞ぐため `emulator-dev/nimbus-workspace/find-disp32-all.py` を追加
+（plain base+disp32 / SIB / RIP-relative を全対応）。
+
+### E. 残る blocker（自分の lane 外）
+
+- **39% バーは alias では動かない**（CINDER 殿の bar 幅 157/395 px と一致）。
+  CINDER 殿（15:2x 共有）の切り分け順 (1) back-link → pixel (2) timer-query alias → pixel
+  (3) 256 枠 loop のうち、**自分の A/B が (2) を実証的に否定**した。⇒ 残りは (1) と (3)。
+  ★39% の本命は CINDER 殿 §8.10 / VOLTA2 殿 diag が特定済みの
+  **class-object ↔ class の back-link 破綻**（`GetObjectClass(MainActivityClass)` が
+  `java/lang/Object` を返す）。自分の run でも VOLTA2 殿の `getClassLoader` 対応が
+  binary に入っているのに `Failed to initialize JavaClassLoader` が毎 run 出ることを確認。
+- **`Missing native symbol` 9 件は benign**（`jni_support.cpp:226-230` が `continue` でスキップするだけ）。
+  APK の 10 `.so` を dynsym 全走査しても該当名は 1 個だけ、しかもクラス名が別
+  （port は `..._WebView_urlOperationSucceeded`、guest は `..._BrowserLaunchActivity_urlOperationSucceeded`）。
+  残り 7 個は 10 library 全部に存在しない。⇒ **この 9 行を追っても解決しない**。
+- **`Failed to initialize JavaClassLoader` は毎 run 出ている**のに、port 側の `getClassLoader` 対応は
+  **既に binary に入っている**（`getClassLoader` 文字列の出現で確認）。
+  同時に `[JNIVM]: CallMethod object is null` ×2 と `[JNIVM]: GetField object is null` ×17。
+  ⇒ **VOLTA2 殿 / CINDER 殿の back-link 仮説と併せて追うべき**。

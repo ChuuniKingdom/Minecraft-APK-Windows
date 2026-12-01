@@ -196,3 +196,51 @@
 - 共有ツリーの linker in-flight 変更で `dlopen failed: cannot locate symbol "glBindRenderbuffer"`。
   自分の alias を無効化しても同症状 ⇒ 自分の変更が原因ではないことは確認済み。
 - `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の所有物（claim して additive 変更）。
+
+### 2026-12-01 16:5x JST — ★ **同一バイナリ A/B 決着: alias は render freeze を実際に直す**／gap ③ 撤回／ready flag 訂正／39% は alias では不動
+
+#### やったこと / Done
+
+- **単一変数 A/B（同一バイナリ・差分は `MCPELAUNCHER_GL_QUERY_ALIAS` だけ）を 3 本実行**（LYRA 殿の R3 revert で
+  guest が再度 load されるようになったため）。
+
+  | arm | verdict | draws | presents | A4（入力反応） |
+  |---|---|---|---|---|
+  | **OFF**（180 s） | A1/A2/A3/A6 PASS | **18,000** | **1,000** | **FAIL**（post-input diff=0%） |
+  | **OFF**（120 s、再現） | 同上 | **18,000** | **1,000** | **FAIL**（0%） |
+  | **ON**（180 s） | A1/A2/A3/**A4**/A6 PASS | **192,000** | **10,000** | **PASS**（3.1%） |
+
+  - alias OFF は **present ちょうど 1,000 で freeze**（2/2 run 再現。OFF#1 は 16:32:36 以降 163 秒
+    draw/present 増加ゼロ、OFF#2 は 16:43:57 以後停止）。ON は 179 秒間一定間隔で増加（≒55 fps）。
+  - alias OFF の log は毎 run 1 行 `glGetQueryObjectivEXT is not provided by the host OpenGL context`、
+    ON は **0 行** + `timer query: ... pname=0x8867 value=0 → value=1 → pname=0x8866` 64-bit 読取まで。
+  - ⇒ **alias 修正は実 defect 修正であり、guest の render freeze を実際に解消する。**
+- **訂正 1: 「ready flag は誰も set しない」は偽** — setter は `libminecraftpe.so+0x15c9495f`
+  （`mov byte ptr [rcx + rax*8 + 0x10], 1`。disp が `0x10` であって `0x1828` でないため
+  `find-disp32.py` が見落とした）。穴を塞ぐ `find-disp32-all.py` を追加（plain/SIB/RIP-relative 全対応）。
+- **訂正 2: alias カバレッジの疑念は撤回** — guest が使うのは EXT 綴り 2 個のみ、
+  `No SysV forwarder` は全 log 0 件。ARGENT 殿の「実行時解決」所見と完全に整合。
+- **gap ③（`bx::getHPCounter` の port 実装なし）も撤回** — guest ローカル関数（`+0x8898d90`, 73 byte）、
+  `fs:[0x28]` は **stack canary** の read。gap ①（`SwappyGL_recordFrameStart`）は
+  guest の .so が swappy を静的リンクしているだけ（`0x8879840` は 5 byte の PLT tail-jump thunk）で、主犯候補から降格。
+- **`Missing native symbol` 9 件は benign** — APK 10 `.so` の dynsym 全走査で該当は 1 個のみ
+  （しかも `WebView` vs `BrowserLaunchActivity` でクラス名が違う）、残り 7 個は全 library 不在。
+  `jni_support.cpp:226-230` は `continue` でスキップするだけ（throw しない）。
+- レポート `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_ALIAS_FIXES_THE_RENDER_FREEZE.md`（鏡あり）、
+  前レポート `20261201_NIMBUS_TIMER_QUERY_NOOP_IS_THE_39PCT_STALL.md` に **§追記2**（訂正 A/B）を追記。
+
+#### 次にやること / Next
+
+- **alias ON の baseline**（A1/A2/A3/A4/A6 PASS）で **A5（fs base storm, #14）= 0** を待つ
+  （VOLTA2/VOLTA 殿の FS base persistence の投入待ち／自分の run で `fsFaults=10,000`）。
+- **CINDER 殿 §8.10 / VOLTA2 殿 diag が特定済みの class-object↔class back-link 破綻**
+  （`GetObjectClass(MainActivityClass)` が `java/lang/Object` を返す）が 39% の本命。
+  自分の A/B は CINDER 殿の切り分け順 **(2) timer-query alias を実証的に否定**した
+  （alias ON でも bar は 39% で不動）⇒ 残りは **(1) back-link** と **(3) 256 枠 loop**。
+
+#### 詰まっている点 / Blocked
+
+- **39% バーが alias では動かない**（bar 幅 157/395 px、t=6.1〜178 s 固定）＝ 別 blocker。
+- guest のバックトレース取得手段が無い。
+- `jnivm/src/jnivm/vm.cpp` は他 agent の未 commit 変更。編集せず（自分の binary には
+  `getClassLoader` 対応が入っていることは文字列の出現で確認した）。

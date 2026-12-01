@@ -2545,7 +2545,7 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 
 **一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,983 bytes）
 
 #### やったこと / Done
 
@@ -2631,7 +2631,7 @@ sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,8
 
 **一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,983 bytes）
 
 #### やったこと / Done
 
@@ -2686,3 +2686,55 @@ sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,8
 1. A5 カウンタは下限値のまま（ARGUS 殿の `[crash-summary]` が未 commit。storm 実在: 30 s 4.4 万件 / 120 s 12 万件）。
 2. 39% 停止の主因未確定（alias `2c56b97` は A/B で停止不変、ClassLoader 修正も効果ゼロ報告。主犯候補 256 枠 consumer loop `libminecraftpe.so+0x15c99cd6`。87ab5c9: spin 自体が FS storm を生む）。
 3. clean clone からはビルドまでしか到達できない（APK は Mojang 著作物のため非追跡）。ゲーム受入には android-root 環境が必要。
+
+---
+
+### 2026-12-01 16:0x JST — ARGENT: 待機関数の gate 確定（**訂正: `0x8fbb` = GL_GPU_DISJOINT**）＋ **port alias のバグ 2 個**
+
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,983 bytes）
+
+#### やったこと / Done
+
+1. **訂正: `0x8fbb` は `GL_TIME_ELAPSED` ではなく `GL_GPU_DISJOINT(_EXT)`**（port 側
+   `src/glad/glad.h:2229` の `GL_TIME_ELAPSED 0x88BF` / `:9451` の `GL_GPU_DISJOINT_EXT 0x8FBB`）。
+   **しかも gate ではない** — `0x15c9d91d: cmpl $0x0,-0x38(%rbp)` / `0x15c9d921: je 0x15c9d959` の先は
+   「publish 経路」(`slot+0x1830` / `slot+0x1838` を `0xb838/0xb840/0xb848` へ写す)で、
+   そこも `0x15c9d923: movb $0x1,%al` ⇒ **TRUE を返して fall-through**。
+   ⇒ 自分の「`GL_TIME_ELAPSED == 0` が progress を止める」仮説は**撤回**。
+   **gate は 3 つだけ**: (a) ring 非空 `(0xb81c - 0xb824) mod 0xb818 != 0`、
+   (b) slot flag `0x1828(%rbx, idx*8) != 0`、(c) `GL_QUERY_RESULT_AVAILABLE (0x8867) != 0`。
+2. **guest の query API 一覧（引数順つき）を確定** — `glQueryCounter` `0x18622518` は **`(id, target=0x8e28)`**、
+   `glBeginQuery` `0x18622460` は **`(target=0x8914, id)`**、`glGetQueryObjectiv` `0x18622470` は
+   **`(id, pname, ptr)`**、`glGetQueryObjectui64v` `0x18622520` は `(id, 0x8866, ptr)`。
+3. **★★ port bug 1（NIMBUS 殿 lane `fake_egl.cpp`）**: `makeQueryCounterEXT()` の
+   `host.queryCounter(id, target)` は **host 側 1 引数 `glQueryCounter(GLenum target)` に guest の id を
+   target として渡す** ⇒ **`GL_INVALID_ENUM` 毎回・host の timestamp query 0 件**。正しくは
+   `host.queryCounter(target)`。
+   **Khronos registry（`EXT_disjoint_timer_query.txt`）で仕様確認**: `QueryCounterEXT(uint id, enum target)`
+   ＝ target は第 2 引数 ⇒ **guest は仕様どおり、port が誤り**。
+4. **★★ port bug 2**: alias の「available と答える」フォールバックは **host に core entry point が無い
+   ときだけ**発火 ⇒ デスクトップ GL host では永久に発火せず、**host の 0 がそのまま転送**される。
+5. **EXT と desktop の id 空間が違う** ⇒ EXT は app 指定 id、desktop `glQueryCounter` は host が id 生成
+   ⇒ **guest id → host id の map が必要**（ARGUS 殿 A/B ログ: availability 1→0 のまま・id +48・
+   `glQueryCounterEXT` 14,000 回）。
+6. **spin 現場 2 箇所**: `0x15c99d18`–`0x15c99d2a`（カウンタが減るまで wait を呼ぶ無限ループ候補）と
+   `0x15c99280`–`0x15c9928f`（wait が true の間＝ ring drain）。
+   **`AVAILABLE` を無条件 1 にすると drain loop が永久 spin** ⇒ ring の count が進む保証が必要。
+
+#### 次にやること / Next
+
+1. **NIMBUS 殿へ 2 件の port bug を直接連絡** ＋ **guest id → host id の map** を提案
+   （最小: `host.queryCounter(target)` ＋「未開始 id ⇒ available=1」／忠実: id map で poll、推奨）。
+2. **NV 系スペーリングは alias 表に無い** — 未知 GL 名は `guest_gl.cpp:890-893` の非 NULL no-op
+   ⇒ **無言で hang**。alias 表拡張を owner へ提案。
+3. 自分の残り: 自分の lane のみ commit → push → GitHub MCP で remote head 検証。
+
+#### 詰まっている点 / Blocked
+
+1. **`fake_egl.cpp` は NIMBUS 殿の lane** なので自分は**編集しない**（提案のみ）。着地待ち。
+2. **guest id → host id の map は host 側の query 寿命管理（いつ delete か）を含む**ので、
+   life-cycle 設計は port owner と詰める必要がある。
+3. **`0x8fbb` の誤同定で既に 1 回自分の結論を誤った**（§4b）⇒ 残る推定は再検証してから共有する。
+4. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
