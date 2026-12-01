@@ -833,6 +833,30 @@ SHIM_SYSV int api_ioctl(int, unsigned long long request, void* argument) {
 SHIM_SYSV int64_t api_syscall(long number, long long a1, long long a2, long long a3,
                               long long a4, long long a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    // LYRA 2026-12-01: gettid/getpid must return the real ids.
+    //
+    // The guest's libc++ __cxa_guard_acquire identifies the thread that owns
+    // a guard variable with syscall(SYS_gettid) (186 on x86_64): it stores
+    // the value it got, and when a second thread contends on the same guard
+    // it aborts with "detected recursive initialization" if the value it
+    // reads back is the owner it stored.  Returning -1 for every syscall
+    // made every guard's owner -1, so the second thread to touch a guarded
+    // function-local static looked like a recursive initializer and the
+    // guest aborted (EXIT=134, SIGABRT) instead of waiting on the guard's
+    // condition variable.
+    //
+    // The guest calls this through syscall@plt, and the win32 build does not
+    // register the variadic fakesyscall (LIBC_SHIM_DEFINE_VARIADIC is 0 for
+    // _WIN32 && __x86_64__), so this function is the guest's whole syscall()
+    // surface.
+    switch (number) {
+        case 186:  // SYS_gettid
+            return static_cast<int64_t>(GetCurrentThreadId());
+        case 39:   // SYS_getpid
+            return static_cast<int64_t>(GetCurrentProcessId());
+        default:
+            break;
+    }
     errno = guest_errno::from_host(ENOSYS);
     return -1;
 }
