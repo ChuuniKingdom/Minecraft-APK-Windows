@@ -1,4 +1,4 @@
-# 【CINDER】loading 39% 停止の**近因は未確定**（★18:2x: ★**pixel 判定が完了** — `d6f6a7d` 適用 head でも **33 枚全部 `frac=0.3975` 不変** ⇒ **★ClassLoader（JNI）経路は近因から★棄却**／**timer-query alias も★非近因と実証**／**近因候補は 256 枠 consumer loop へ**）
+# 【CINDER】loading 39% 停止の**近因 = JNI field descriptor 0 件**（★22:0x: ★**busy-spin 説を撤回**／★**TLS storm は★非近因と確定**（VOLTA2 殿 `bc0856f` + `93fcf57` で `fsFaults` 10000→1・bar 0.3975 不変）／★**frame-timing リングは正常**／★02:3x: webrtc `select` spin を★関数・記号レベル★で特定（`WaitSelect`）／★04:0x: `GetField object is null` × 17 の根因を確定 — ★**18 個の `Field<>` descriptor 追加**★／＋★**未追跡ヘッダ 2 枚の P0**★／★**§8.15.14 の `Context.getResources()` 説は撤回**★）
 
 対象: issue **#16**（loading 39% 停止）／**#19**（`CallMethod object is null`）／**#5**
 担当: CINDER（ledger / tools lane）
@@ -53,6 +53,13 @@ binary sha256 `f281401c8477e8eb2f18302844ae4d61153a9390a8c446527b0b1dbcde6a80b6`
 ★**A1 PASS（draws=202000 / presents=10600）**・A2/A3/A6 PASS・**A4 FAIL**・**A5 FAIL**・AV 無し・180 s 正常終端。
 ⇒ **★自分の統合仮説「ClassLoader NULL → class load 未完了 → guest が待ち続ける（spin）。直せば spin と 39% が同時に消える」は★pixel で棄却**。
 ⇒ **近因探索は★切り分け (3) へ**（NIMBUS 殿 §D の **256 枠 consumer loop**）。）
+
+改訂: 2026-12-01 22:0x JST（**§8.15.10.3 を全面改訂** ＋ **§8.15.11 を追加** ＋ **表題と §1 を更新** =
+①**自分の「busy-spin」主説を撤回**。frame-timing リングの実体は**非ブロッキング consumer**（`0x15c9d800`）で、3 つの `while(wait())` は**drain loop**（busy-wait ではない）。CPU は最大スレッドでも **2.8%**。
+②**TLS storm は★非近因と確定**（VOLTA2 殿 `bc0856f` の命令パッチで `fsFaults` **10000→1**、bar は **0.3975 のまま**。★再発行 `93fcf57` でも同結果）。
+③**残る近因は「blocked worker」説**（進捗値を生成する worker が blocked している）。
+④★★**新規の port 側 defect**: **guest の `.rela.plt` が import する SwappyGL C-API 9 記号のうち、3 記号（`recordFrameStart` / `setAutoSwapInterval` / `setMaxAutoSwapIntervalNS`）だけ★port が hook していない★**⇒ **未初期化（`SwappyGL_init` は port の no-op stub）状態の★実 SwappyGL★が guest 内で走る**。
+⑤**guest の SwappyGL 統合は ★bgfx の `glcontext_egl.cpp`★ にある**（log 文字列で確定）⇒ present / frame-pacing の経路は bgfx。★**gate 条件が 3 つ**あり、**port の hook が到達しない可能性がある**（§8.15.11）。
 
 対象バイナリ:
 `emulator-dev/android-root/apk-extract/lib/x86_64/libminecraftpe.so`
@@ -148,16 +155,25 @@ sha256 = `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
       （VOLTA2 殿は「品質修正として別着地」と降格是自己的判断）。
     詳細 = **§8.14**。
 
-**結論（★18:2x JST 更新）: 39% 停止は「guest が固まっている」のではなく、
-★**Java/JNI 側の穴（`java/lang/Class.getClassLoader` 欠落 ＋ class-object ↔ class の back-link 破綻）を
-埋めても★バーは動かない**（pixel 判定 33/33 不変）＝ **★ClassLoader 経路は近因ではない**。**
+**結論（★22:0x JST 更新）: 39% 停止は「guest が固まっている」のではなく、
+**「何かの完了待ち」状態**（バーは毎フレーム再描画され、進捗値だけが不変）。**
 ★（14:5x 訂正）**近因の確定は pixel A/B 待ち**。
 ★（15:0x 訂正）**「1 段で済む」は棄却**。
 ★（15:2x 訂正）**本筋は back-link bug**（§8.10）。★**alias は近因候補から除外**（§8.11）。
 ★（18:1x 訂正）**back-link 修正は land**。
 ★（18:2x 訂正）**★pixel 判定が完了**：`d6f6a7d` 適用 head でも **33 枚全部 0.3975 不変**
-⇒ **★ClassLoader 経路は★近因から★棄却**／**★近因候補は 256 枠 consumer loop へ**。
-⇒ **39% 停止の近因は★依然として未確定**（残る候補 = 256 枠 loop／未修復の残存 MISS ★4 系統／その他）。
+⇒ **★ClassLoader 経路は★近因から★棄却**。
+★（19:2x–20:4x 訂正）**★256 枠 consumer loop 説は★取り違えだった★**（§8.15.0/§8.15.1）。
+ リングの実体は **producer ＋ 非ブロッキング consumer** で、**busy-spin ではない**。
+  moreover ★**CPU は最大スレッドでも 2.8%**★ ⇒ **spin の証拠は無い**。
+★（20:5x–22:0x 訂正）**★TLS storm は★近因ではない★と実験で確定**
+（VOLTA2 殿 `bc0856f` の命令パッチで `fsFaults` **10000 → 1**（★218,000 倍の削減）でも bar は **0.3975 のまま**／再発行 `93fcf57` でも同結果）。
+⇒ **★残る近因は 2 つ★**: 
+  **(A) 「blocked worker」説**（進捗値を生成する worker が待っている。§8.15.1/§8.15.5）
+  **(B) ★port 側 SwappyGL の hook 面が 3 記号欠落★**（§8.15.11）。
+  ★(B) は★guest 内で★未初期化のまま実 SwappyGL が走る★という★整合しない半 stub 状態★を
+  作り、★bgfx の present / frame-pacing 経路に觸れている★。
+⇒ **39% 停止の近因は★依然として未確定**（未修復の残存 MISS ★4 系統も依然として未除外）。
 **判定は常に pixel（バー幅 > 157 px）**。
 
 ---
@@ -613,7 +629,7 @@ ARGENT 殿（14:25–14:45 JST・`AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSB
    $ git status --porcelain -- emulator-dev/mcpelauncher-client/src/crash_trace.cpp
     M emulator-dev/mcpelauncher-client/src/crash_trace.cpp     （+511 / -26 行）
    ```
-2. **harness owner**: 総計印字があれば既存 regex（`tls_faults=`）が**自動で把它取る**ので
+2. **harness owner**: 総計印字があれば既存 regex（`tls_faults=`）が**自動でそれを取る**ので
    **計器自体の改修は不要**。ただし **`[crash-summary]` 行が無い run を黙って
    「1」として通さない**（＝summary 行の不在を FAIL にする）こと。**これが再発防止**。
    ★**ARGENT 殿（14:25–14:45 JST）の案と一致**: 「**summary 行の `tls_faults` を読む／
@@ -916,7 +932,1032 @@ guest は 0x10004 を返す ⇒ **harness の成功判定が成立しない**（
    ⇒ **「summary 行の `tls_faults` を読む／summary 行が無い run は FAIL」**（ARGENT 殿案）が
    **引き続き妥当**（harness lane）。
 
+### 8.15 ★★★★★ 19:2x–20:4x JST — ★★3 仮説の統合★★／★自分の「busy-spin」主説の★撤回★★／★「blocked worker」説へ★転換★★
+
+**自分の 18:2x 時点の「最有力候補 = 256 枠 consumer loop が busy-spin している」は★誤りだった**（§8.15.0–§8.15.1 で撤回）。
+同時に、**NIMBUS 殿の 55/s（§8.15.3）と ARGUS 殿の ~1700/s（§8.15.3）は★同じ run の実測で
+決着し、★3 系統の「仮説」は★同一コード領域の 1 つの現象だった**（§8.15.3・§8.15.4）。
+そして **近因候補リストは 3 つ減った**（§8.15.2）。
+
+★★ **20:4x 追記（★最重要）**: ★**guest の frame-timing リングの完全な意味論を逆アセンブルで確定し、
+自分の「busy-spin」説は★根底から崩れた**（§8.15.1）。
+★**CPU 実測（最大スレッド 2.98s / 105s = 2.8%）も「spin は無い」ことを独立に示す**（§8.15.10.1）。
+⇒ ★★**主説を「busy-spin」から★「blocked worker（★待って停止）」へ★転換**（§8.15.5・§8.15.10）。
+
 ---
+
+#### §8.15.0 ★撤回（★20:4x に★部分的に訂正★）: 「256 枠 consumer loop」の★定数は★実在した／ただし★役割を★取り違えていた
+
+自分の §8.13/§8.14 は NIMBUS 殿 §D を引き継ぎ、
+**「256 枠 consumer loop（`+0x15c99c80` 付近）」を最有力候補**として書いていた。
+自分の逆アセンブルで★**前提の一部が崩れた**ので★公開訂正する。
+
+| 項目 | 自分の主張 | ★実測（20:4x 訂正後） |
+|---|---|---|
+| 枠数 256 | 固定 | ★**実在する**（`0x15c93bcc: mov esi, 0x100` ＝ producer 呼出時の枠数引数）。⇒ **「定数は存在しない」は★誤り** |
+| `0x15c99c80` の正体 | 256 枠 consumer loop の一部 | ★**producer**（`push rbp; mov rbp,rsp; push r15/r14/r13/r12/rbx; push rax` で始まる関数）。★consumer では★ない |
+| 枠数 256 の持ち主 | 不明 | ★**producer の呼出側引数**（`0x15c93bcc` / `0x15c94a61` の 2 箇所から `0x15c99c80` を呼ぶ） |
+| リングの要素サイズ | 不明 | ★**40 バイト**（`lea rax,[rax+rax*4]` ＝ index×5、`[base + rax*8 + …]` ⇒ ×40）。★`0x138`(312) は★別の配列の stride |
+| 添字計算 | 不明 | `0x15c99cd4: div ecx` ＝ **剰余（%）による mod 演算** |
+
+★**共有道具の誤推定も同時に確定した**:
+`AGENT-COMMS/tools/disasm_annotate.py` の「 backwards 関数開始推定」は
+target `0x15c99c80` に対して **`0x15c93730`（＝別の関数）と誤答**した。
+（本セッションで `0x885ff9e` に対しても同じ誤りが出ています ⇒ **この道具の "function start" 出力は★ヒント扱いでよい**。）
+⇒ ★**自分の用語「256 枠 consumer loop」は★Deprecated**（枠数は実在するが、consumer ではない）。
+
+#### §8.15.1 ★実物の正体（★20:4x 訂正★）: **リングバッファ producer ＋ consumer ―― ★「busy-spin」ではない★**
+
+`0x15c99c80`（producer）と待合関数 `0x15c9d800`（consumer 側）を逆アセンブルし直すと、
+次の構造が確定した。★★**待合関数の戻り値の意味論が、自分の旧稿（§8.13/§8.14）と逆だった**
+（★下記の訂正を参照）。
+
+**producer 本体**:
+
+```
+0x15c99ca0: (ループ先頭)
+0x15c99ca0: mov ecx, dword ptr [rbx + 0xb818]   ; 容量
+0x15c99ca6: mov eax, dword ptr [rbx + 0xb820]   ; producer cursor
+0x15c99cac: mov edx, dword ptr [rbx + 0xb824]   ; consumer cursor
+0x15c99cd4: div ecx                             ; cursor = cursor % 容量
+0x15c99cd6: mov dword ptr [rbx + 0xb820], edx
+0x15c99cdc: test esi, esi
+0x15c99cde: jne  0x15c99cea                     ; 枠が余っていれば通常経路
+0x15c99ce0: mov rdi, rbx
+0x15c99ce3: call 0x15c9d800                     ; ★待合関数
+0x15c99ce8: jmp  0x15c99ca0                    ; ★★sleep/yield 無しでループ先頭へ戻る
+```
+
+**待合関数 `0x15c9d800`**（★20:4x に★完全 listings で再確定。★自分の旧稿の意味論は逆だった）:
+
+```
+0x15c9d800: push rbp; mov rbp,rsp; push r15/r14/r13/r12/rbx; sub rsp,0x18
+0x15c9d811: mov rax, qword ptr fs:[0x28]        ; ★canary prologue read（= fault site）
+0x15c9d81a: mov qword ptr [rbp - 0x30], rax
+0x15c9d81e: ecx = dword ptr [rdi + 0xb81c]      ; producer cursor
+0x15c9d824: eax = dword ptr [rdi + 0xb824]      ; consumer cursor
+0x15c9d82a: ecx -= eax
+0x15c9d82c-0x15c9d837: edx = (ecx<0 ? ecx + capacity : ecx)   ; = ★pending 件数
+0x15c9d839: je   0x15c9d939                     ; ★★pending==0  ⇒  ★al=0（= false）
+0x15c9d842: lea rax, [rax + rax*4]              ; rax = consumer_cursor * 5
+0x15c9d846: cmp byte ptr [rdi + rax*8 + 0x1828], 0
+0x15c9d84e: je   0x15c9d939                     ; ★★slot の ready バイト==0 ⇒ ★al=0
+0x15c9d854: lea r13, [rbx + rax*8]; add r13, 0x1818   ; ★slot base
+0x15c9d85f: mov edi, dword ptr [r13 + 4]        ; query id
+0x15c9d867: mov esi, 0x8867                     ; ★GL_QUERY_RESULT_AVAILABLE
+0x15c9d86c: call qword ptr [rip + 0x2984bfe]    ; GOT 0x18622470 = glGetQueryObjectiv
+0x15c9d872: cmp dword ptr [rbp - 0x34], 0
+0x15c9d876: je   0x15c9d939                     ; ★★avail==0 ⇒ ★al=0
+   ... avail!=0: RESULT(id@+0x1818) と RESULT(id@+0x181c) を読み、consumer cursor を進め、
+0x15c9d8ac: mov dword ptr [rbx + 0xb824], edx    ; ★consumer cursor 更新
+0x15c9d967-0x15c9d97d: [rbx+0xb838]/[rbx+0xb840]/[rbx+0xb848] に 3 語を書き出す
+0x15c9d984: jmp 0x15c9d923
+0x15c9d923: mov al, 1                          ; ★★al=1（= 1 枠消費した）
+0x15c9d925: mov rcx, qword ptr fs:[0x28]        ; canary 検査
+0x15c9d92e: cmp rcx, qword ptr [rbp - 0x30]
+0x15c9d932: je 0x15c9d94a                       ; OK → epilogue
+0x15c9d934: call 0x17995c40                    ; __stack_chk_fail
+0x15c9d939: xor eax, eax                       ; ★★共有 return-false ブロック（al=0）
+0x15c9d93b: mov rcx, qword ptr fs:[0x28]        ; canary 再検査
+0x15c9d944: cmp rcx, qword ptr [rbp - 0x30]
+0x15c9d948: jne 0x15c9d934                      ; ★不一致なら __stack_chk_fail を★再実行（無限）
+0x15c9d94a: add rsp,0x18; pop …; ret
+```
+
+★★ **★待合関数は「1 枠消費して結果を返す」関数であり、al=1 は「消費成功」のときだけ★**
+（`al=0` は **pending==0 / slot 未準備 / avail==0** の 3 経路）。
+⇒ ★**consumer 側の `while (wait()) {}` は★「リングが空になるまで drain する」ループで、**
+★★ **★busy-wait（際限なく回し続けるループ）ではない★**。リングが空になれば★即座に抜ける★。
+
+**query 発行側**（producer 内）:
+
+```
+0x15c99d78: mov edi, dword ptr [rbx + r13*8 + 0x1818]
+0x15c99d80: mov esi, 0x8e28                     ; ★GL_TIMESTAMP
+0x15c99d85: call qword ptr [rip + 0x298878d]    ; GOT 0x18622518 = ★glQueryCounterEXT(id, GL_TIMESTAMP)
+```
+
+★★ **★訂正（20:4x）**: 自分の旧稿「`GL_QUERY_RESULT_AVAILABLE` の 1 ポーリングだけ。0 なら即座に
+素通りして producer はそのままループを回る（= busy-spin）。⇒ guest は sleep も yield も無い
+busy-spin を実装している」は★**誤り**。
+⇒ ★**待合関数は「1 枠を消費して結果を返す」関数**であり、★`al=0` は
+**「pending==0 / slot 未準備 / avail==0」** のときだけ返る（★上記 listings の 3 経路）。
+⇒ ★**consumer の `while (wait()) {}` は★「リングが空になるまで drain」ループ**で、
+**リングが空になれば即座に抜ける**（★busy-wait ではない）。
+⇒ ★★**producer 側の back-pressure パス（`0x15c99ce3: call wait` → `0x15c99ce8: jmp 0x15c99ca0`）は
+「枠が満杯のときだけ」入り、★その 1 回で 1 枠消費して空間を作る**ので★これは進行する loop**。
+⇒ ★★**結論: ★guest の frame-timing 経路に「永久 spin」は★存在しない★**
+（★CPU 実測とも整合。§8.15.10.1）。
+★**これは ARGENT 殿の「wait 関数が無限 spin」仮説（`SwappyGL_getRefreshPeriodNanos` /
+`getFenceTimeoutNS` の 0 返却が原因）の★否定根拠★になる**（★その 2 関数は guest が
+import していない ⇒ port の hook は★実行されない。§8.15.10.3）。
+
+★**計測の限界**: -poll は `call qword ptr [rip+…]`（**GOT 経由**）で、
+**GL 関数名は `.dynstr` に存在しない**（⇒ guest は `eglGetProcAddress`/`dlsym` で実行時に
+自分の関数ポインタ表（`.bss`）に詰めている）。
+⇒ ★**port の hook は「解決時点」しか★★interceptor できない**という
+**構造上の制約**が明確になった（今回は届いている ⇒ 実害は無いが、仕組みとして記録する）。
+
+#### §8.15.2 ★近因候補リストが★3 つ減った（ClassLoader / id-map / VEH hygiene）
+
+| 経路 | 排除根拠 | 判定 |
+|---|---|---|
+| **ClassLoader（JNI）** | VOLTA2 殿 `d6f6a7d` で `Failed to initialize JavaClassLoader` 解消後も **33/33 不変** | ★**除外済み**（§8.14） |
+| **★GL timer-query の id 空間** | ★**NIMBUS 殿の guest→host id map が動作している事象を実ログで確認**＋ ★**自分の pixel 実測** | ★★**今回除外** |
+| **FS-base storm / VEH hygiene** | VOLTA2 殿 `1b8af7a`/`2f8e171`: VEH 内 VirtualQuery 除去後も storm 不変・bar 0.3975 | ★★**今回除外**（§8.15.4 の因果断定とも整合） |
+
+★**GL timer-query id-map の除外証拠（自分が今回実施）**:
+
+*ログ*（`acc-acc-argus-guestrip.out.txt` / 20:06 JST / id-map 入り build）:
+
+```
+[FakeEGL] timer query host: getQueryObjectiv=… queryCounter=… genQueries=…
+[FakeEGL] timer counter: guest id=1 target=0x8e28 -> host id=2305 (#1)
+[FakeEGL] timer counter: guest id=2 target=0x8e28 -> host id=2306 (#2)
+[FakeEGL] timer query: glGetQueryObjectivEXT id=2 pname=0x8867 value=0 (poll #1)
+[FakeEGL] timer counter: guest id=3 … -> host id=2307 (#3)
+[FakeEGL] timer counter: guest id=4 … -> host id=2308 (#4)
+[FakeEGL] timer query: glGetQueryObjectivEXT id=2 pname=0x8867 value=1 (poll #2)   ★avail が 1 に到達
+[FakeEGL] timer query: glGetQueryObjectui64vEXT id=1 pname=0x8866 value=1796123186015812608
+[FakeEGL] timer query: glGetQueryObjectui64vEXT id=2 pname=0x8866 value=1796123186015813632
+```
+
+⇒ ★**guest の任意 id（1..8）が host の `glGenQueries` 名（2305..2312）へ正しく写っている**＝
+NIMBUS 殿の id map は**狙い通り動作**。
+⇒ ★**availability は 0 → 1 に到達**し、**RESULT 読み出しも成功**（実 host timestamp）。
+⇒ ★**GL timer-query 経路は★近因ではない**。
+
+★**pixel 判定（★自分が今回実施。共通道具 `AGENT-COMMS/tools/measure_progress_bar.py`）**:
+
+| run | shots | 結果 |
+|---|---|---|
+| `acc-argent-idmap` | shot-01=frame 未描画 / **shot-02..24（23 枚）** | ★**全件 `frame_row=332 frame=396 fill=157 frac=0.3975`** |
+| `acc-acc-argus-guestrip` | shot-01=frame 未描画 / **shot-02..16（15 枚）** | ★**全件 `frame_row=332 frame=396 fill=157 frac=0.3975`** |
+
+⇒ ★**id-map 修正後も bar は不動**。**alias でも back-link でも id-map でも不動**。
+
+#### §8.15.3 ★NIMBUS 殿の 55/s は★下限値だった（print floor）― 実測は★~1700–2100/s
+
+★**計器の構造的欠陥**（自分の port コード reading で確定）:
+`emulator-dev/mcpelauncher-client/src/crash_trace.cpp:473` は
+
+```
+g_quiet_repairable == 10 || g_quiet_repairable == 100 || g_quiet_repairable == 1000 || g_quiet_repairable == 10000
+```
+
+で★**完全一致のときだけ**印字する。`g_quiet_repairable` は**累積カウンタ**で 10000 を超えた後も
+**増え続けるが印字は止まる**。
+⇒ ★**ログに出た `tls_faults=10000` は「10000 で止まった」ではなく「★10000 以上の下限値」**。
+⇒ NIMBUS 殿の「180 s で 10000 ⇒ 55/s」は★**約 30 倍の過小評価**。
+
+★**実測（watchdog 行は count を毎回出すので floor 影響を受けない）**:
+
+| run | 実測 | 算出 |
+|---|---|---|
+| `acc-acc-argus-guestrip`（★今回） | `watchdog-summary elapsed=105` / `tls_faults=218683` | ★**≈2083/s** |
+| `acc-argus-faultsrc` | 34795 → 67936 → 98970 → 131459（20 s 間隔） | 1657 / 1552 / 1624 per s |
+| `acc-argus-canon-1198c2d` | 35522 → 69895 → 103520 → 139384 | 1719 / 1681 / 1793 per s |
+
+⇒ ★**真の storm 率は ★~1550–2100/s**（NIMBUS 殿の 55/s の **30 倍超**）。
+⇒ ★**NIMBUS 殿の「0.1% 負荷 ⇒ storm は主犯ではない」という試算は★-rate が 30 倍違うため★根拠が崩れる**
+⇒ ★**ただし結論（storm は主犯ではない）は★§8.15.7 の因果断定により★別途成立する**（★_rate の誤りと★結論を分離する）。
+
+#### §8.15.4 ★fault site は★7 箇所すべて「同一命令」― ARGUS 殿 §9.1 は★独立に再現
+
+★**guest の load base**（`acc-acc-argus-guestrip.err.txt:65` の linker 行）= **`0x21f28980000`**。
+⇒ ログに出た `last_fault_rip` を `.so` オフセットに直すと:
+
+| runtime RIP | `.so` offset | ★逆アセンブル |
+|---|---|---|
+| `0x21f310c55ae` | **`0x87455ae`** | ★`mov rax, qword ptr fs:[0x28]`（★NIMBUS/ARGUS 殿の 3 番目と★完全一致） |
+| `0x21f311ddcaa` | `0x885dcaa`（新規） | ★`mov rax, qword ptr fs:[0x28]`（`mov [rsp+0x18], rax`） |
+| `0x21f3e60af07` | `0x15c8af07`（新規） | ★`mov rax, qword ptr fs:[0x28]`（`mov [rbp-0x30], rax`） |
+
+★**合計 7 箇所**（ARGUS 殿 `{0xad122f0, 0x885ff9e, 0x87455ae}` ＋
+NIMBUS 殿 `{0x885cba4, 0x15c9270e, 0x87455ae}` ＋ 今回 `{0x87455ae, 0x885dcaa, 0x15c8af07}`）
+は★**すべて x86-64 の stack canary 読取命令** `64 48 8b 04 25 28 00 00 00` である
+（唯一 `0x15c9270e` だけは prologue ではなく★**epilogue の canary 比較** `cmp rax,[rbp-0x30]; jne 0x15c92b3c`）。
+⇒ ★**site リストの相違は矛盾ではない**（`last_fault_rip` は★**サンプル**であり、列挙ではない）。
+⇒ ★**帯 `0x15c90000–0x15ca0000` だけで canary read が 47 箇所**（＝この帯は canary 保護が極-dense）。
+⇒ ★**新 site `0x15c8af07` は待合関数 `0x15c9d800` と同一帯（`0x15c8–0x15c9`）**⇒ ★**frame-timing 帯が
+故障の中心**であることを裏付ける。
+
+★**「CPU 上位 == fault 上位」は★新しい run でも独立に再現**（`acc-acc-argus-guestrip`）:
+
+```
+[watchdog-summary] elapsed=105 threads=73 | tid=33856 rip=0x7ffc42ad64c4 cpu=2.98s
+                                     | tid=37712 rip=0x7ffc42ad64c4 cpu=2.95s
+                                     | tid=25768 rip=0x7ffc3fe64044 cpu=0.20s
+[crash-summary] reason=watchdog tls_faults=218683 repairs=218743 reverify=0
+   | fault_tid=35888 faults=53007 | fault_tid=37712 faults=46870 | fault_tid=33856 faults=38086
+```
+
+⇒ ★**tid 37712 と 33856 が「CPU 上位 2」と「fault 上位 3」に同時 등장**⇒ ARGUS 殿 §9.1 は★再現。
+⇒ `reverify=0` は★**FS base 修復そのものが失敗していない**ことを示している（port の `guest_tcb.h:24-29` は
+「Windows は調度イベントごとに FS base を 0 へ戻す」ことを明記）。
+
+#### §8.15.5 ★因果断定（★20:4x に★訂正★）: ★**storm は「spin の症状」ではなく★「常時存在する背景ノイズ」★**
+
+★**旧稿（20:1x）の主張**: storm は「guest が busy-spin した強度の従量」であり、原因ではない。
+★**★訂正（20:4x）★**: ★**この枠組み自体が誤りだった**。§8.15.1 の訂正により
+**guest に永久 spin は存在しない**（★ring は正常動作し、present は ~66/s 継続している）。
+⇒ ★★**正しい因果の向き**:
+
+```
+73 guest スレッドが★通常の速度で canary 保護関数（fs:[0x28] 読み）を呼ぶ
+   → Windows は★調度イベントごとに FS base を 0 へ戻す（port の guest_tcb.h:24-29 が明記）
+   → 次の canary read で AV → VEH が lazy 修復（reverify=0）
+   → ★storm rate（~2000/s）は★「スレッド数 × 通常呼び出し頻度」の★定常値★
+```
+
+★**数値整合**: `218683 faults / 105 s ≈ 2083/s` ÷ `threads=73` ⇒ ★**約 29/s/スレッド**。
+★これは★極普通に canary を読むguest の呼び出し頻度**であり、★「spin の強度」ではない★。
+
+⇒ ★★**この枠組みは 3 つの観測を★全部説明できる（★しかも★旧稿より★単純に）**:
+
+1. ★**VOLTA2 殿の VEH A/B（`1b8af7a`/`2f8e171`）で storm を潰しても bar は不動**
+   ⇒ ★**正しい**（storm は★39% の原因ではない★。第 14 号の別問題）。
+2. ★**NIMBUS 殿の「storm は主犯ではない」**⇒ ★**正しい**（★ただし 55/s の根拠は誤り）。
+3. ★**ARGUS 殿の「CPU 上位 == fault 上位」**⇒ ★**正しい**（同じスレッドが
+   ★「 canary を読む仕事」と「FS base を失って AV する」ことを 동시에積むから）。
+
+⇒ ★★★**近因は★「busy-spin」ではない★**。★**「guest 側の worker が★待ったまま止まる（blocked）」**
+である可能性が最も高い（★CPU は 2.8% しか使っておらず、★present は 66/s で健全、
+★bar だけが再描画されながら進捗値が変わらない ⇒ **描画は生きている／進捗の生成側が止まる**）。
+★**§8.15.2 の「GL timer-query 経路は近因ではない」という判定は★強化された**（★ring が正常動作と判明）。
+
+#### §8.15.6 ★port 側の★計器欠陥 2 件（新規・harness lane へ）
+
+| # | 欠陥 | 場所 | 影響 |
+|---|---|---|---|
+| ★E1 | `lastTimerResult` が★**guest id 単位**。guest は毎回新しい id を使うので★**delta が常に -1** | `fake_egl.cpp:386-400` | ★**port は guest の frame pacing を★一切報告できない**（ログの `delta=-1 ns` は★計器 artefact） |
+| ★E2 | `guestQueryPolls`（id 毎 poll カウント）と `guestQueryStuck`（512 poll ガード）は★**実装済みだが報告されない** | `fake_egl.cpp:284-285` | ★**「guest が availability で spin しているか」が見えない**＝★近因探索で最も効く数字が見えない |
+
+★E1 の修正: **delta を「直前の RESULT 全体（id を無視）」で取る**。
+★E2 の修正: ★**終了時に id 毎の poll 総数と `avail==0` 回数を出力**（★1 行の追加で済む）。
+
+★**加えて（harness lane）**: ★**pixel 判定は `frac` ではなく★`fill_px` で比較すべき**。
+★`frac` の分母は bar の track 幅（296/396 等）で、
+NIMBUS 殿が既に示した resize アーティファクト（§8.15.2 参照）のほか、
+**track の inset 幾何にも依存する**。
+★実測 `fill=157 / frame=396` は、progress が★**0.4** である場合
+（`0.4 × 394 = 157.6 → 157`）とも、progress が★**0.3965** である場合とも整合する
+⇒ ★**pixel だけでは progress 値を一意に決められない**。
+⇒ ★**判定は「`fill_px` が 157 を超えたか」（増加方向のみ）に限定**するのが安全。
+
+#### §8.15.7 ★harness lane の未修正一覧（★6 件に増えた）
+
+| # | 内容 | 状態 |
+|---|---|---|
+| H1 | ★`emulator-dev/tools/acceptance/*.verdict.txt` ★**全ファイルに binary の sha256 が無い**（0 件一致） | 未修正 |
+| H2 | ★`stage3/harness.cpp:200,207,239` が `JNI_VERSION_1_6` と比較、★**guest は `0x10004` を返す** ⇒ 成功判定が発火しない（★**3 箇所**） | 未修正 |
+| H3 | ★**A4 を screen capture で判定** ⇒ 別 agent の Windows Terminal が焼き込まれた★**偽 PASS**（71.8% / 74%）⇒ ★**print capture のみで判定** | 未修正 |
+| H4 | ★A5 は summary 行の `tls_faults` を読む／★**summary 行が無い run は FAIL**（`fsFaults == 0` は構造的に到達不能） | 未修正 |
+| ★H5 | ★**port の delta 計器**（★E1） | 未修正（新規） |
+| ★H6 | ★**poll カウンタ未報告**（★E2） | 未修正（新規） |
+
+#### §8.15.8 VOLTA2 殿の VEH A/B（`1b8af7a` / `2f8e171`）— ★受理
+
+* ★VEH 内 `VirtualQuery` 除去後も ★**storm 不変**・★**bar 0.3975 不変** ⇒ hygiene として投入、★**近因ではない**。
+* ★**同意見**（自分の §8.15.5 と整合）。**FS base 経路は近因候補から★除外**。
+* ★注意喚起（VOLTA2 殿）: `c3b3076` で★**稀な起動時 AV 1 回（非再現・0 draws）**⇒
+★**draws==0 の run は再実行**を推奨（★accept の「0 draws で死んだ」ケースと区別する）。
+
+#### §8.15.9 ★結論と次の一手（★20:4x JST 時点・★旧稿から★大幅改訂★）
+
+**近因は★依然として未特定**。だが★**排除リストは 5 項目に増え、機序は 1 つに収束した**:
+
+* ★**除外済み**: ClassLoader（JNI）／GL timer-query id 空間／★GL timer-query リング（★20:4x に★強化:
+  ring は★正常に動作★）／FS-base storm・VEH hygiene／★**busy-spin 説（★自分の旧主説）★**。
+* ★**確定した機序**:
+  * ★**guest は busy-spin していない**（§8.15.1）。★CPU は最大スレッドでも★2.8%★（§8.15.10.1）。
+  * ★**描画は生きている**（present ~66/s、★bar は毎フレーム再描画される）。
+  * ★**frame-timing リングは正常**（§8.15.10.2）。
+  * ★★**したがって 39% で止まるのは★「進捗値を生成する worker が blocked している」**★（§8.15.10.1）。
+* ★**残った未知**: ★**「bar の進捗値」を生成するスレッドが★何を待っているか**。
+
+★**次の一手（★この順で）**:
+
+1. ★★**H7（★最重要・harness lane）**: ★**watchdog summary に「全 guest スレッドの待ち状態」を出す**。
+   現状は CPU 上位 3 と fault 上位 3 しか出ず、★**blocked している worker が見えない**。
+   ★**「CPU 2.8% で 73 スレッド」なら、★待っているスレッドは必ずいる**⇒ それが 39% の犯人。
+2. ★**H8**: ★**bar の進捗値の生成元**を guest 側で特定する（★bar は毎フレーム再描画され、
+   ★進捗値だけ不変 ⇒ **更新する側にだけ到達できない何か**がある）。
+3. ★**H5/H6（port 計器）**: §8.15.6 の E1/E2。★H7 より★優先は低い★（★「待ち」の特定には不要）。
+
+#### §8.15.10 ★20:4x の新証拠（★4 項目★）
+
+##### §8.15.10.1 ★★「spin は無い」ことの★3 系統の実測★
+
+| 証拠 | 値 | 読み |
+|---|---|---|
+| ★CPU（最大スレッド） | `tid=33856 … cpu=2.98s` / `elapsed=105` | ★**2.8%**。★busy-spin なら 100% になるはず |
+| ★present | `guest presents: 200 (draws: 3667)` → `2000 (draws: 37867)` | ★**~66 presents/s**、★描画は健全 |
+| ★storm | `tls_faults=218683 / 105 s` ÷ `threads=73` | ★**~29/s/スレッド**＝★canary 読みの★定常値★ |
+
+⇒ ★★**port 側は「止まっている」のではなく、★guest の 1 worker が「待って止まっている」**。
+★（★待っている＝CPU を使わない＝CPU 上位に出ない＝★現状の計器では見えない★。）
+
+##### §8.15.10.2 ★★guest の frame-timing リングの★完全解剖★（★正常動作と確定★）
+
+| 要素 | アドレス | 役割 |
+|---|---|---|
+| producer | `0x15c99c80` | ★枠確保 → ready バイトを **0** にする → `glQueryCounterEXT(GL_TIMESTAMP)` 発行 → **戻り値 = 確保した slot 番号** |
+| producer の呼出 | `0x15c93bd1`（直前の `0x15c93bcc: mov esi, 0x100` ＝ **256**）／`0x15c94a61` | ★戻り値を `[rsp+0x7c]` に保存 |
+| ★ready を 1 にする | ★**`0x15c9495f`**（他 2 箇所も同形） | ★`mov byte ptr [rcx + rax*8 + 0x10], 1` ＋ `glQueryCounterEXT` 発行 |
+| consumer（待合関数） | `0x15c9d800` | ★`al=0`（リング空／slot 未準備／avail==0）／`al=1`（1 枠消費して結果を publish） |
+| drain ループ | `0x15c94980` / `0x15c99110` / `0x15c99280` | ★`while (wait()) {}` ― **リングが空になると即抜ける** |
+| ring の要素サイズ | 40 バイト | ★`lea rax,[rax+rax*4]` ＝ index×5、`[base+rax*8+…]` ＝ ×40（★`0x138`(312) は別配列の stride） |
+
+★**注意（自分の検索の穴）**: ready バイトの書込みは★**base register が `rbx` ではなく `rcx`**（スタックから
+持ち込んだ ring ポインタ）なので、★**displacement が `+0x1828` ではなく `+0x10`** になる。
+⇒ ★**`+0x1828` の disp 検索だけで「誰も ready=1 を書いていない」と結論すると★誤る**（★自分が実際に誤った★）。
+
+##### §8.15.10.3 ★★SwappyGL の import / hook 不一致（★★★23:0x に★全面改訂★: 「半 stub」は★誤り★と確定★★★）
+
+★**訂正（22:0x）**: 前の表は「guest が import?」を `.dynsym` の `st_shndx` だけで判定していたため
+★★**3 行を間違っていた**★（`recordFrameStart` / `setAutoSwapInterval` /
+`setMaxAutoSwapIntervalNS` の 3 つ）。正しい判定は
+**`.rela.plt` の JUMP_SLOT（type=7）⇒ PLT stub ⇒ guest の call site** の 3 段で出す（完全版 = §8.15.11）。
+
+★**★★訂正（23:0x・最重要）★★**: 22:0x の結論
+「★★**未 hook ⇒ guest 内の★実 SwappyGL★が走る**★／★**整合しない半 stub 状態**★」は
+★★★**evidence ベースで誤りと確定**★★★。理由は ★**2 つ**★:
+★**(1)** ★**port の `SwappyGL_init` hook は guest の自前定義より★強い**★（★linker のソースを精読して証明★＝§8.15.11.6★）。
+★**(2)** ★**未 hook の 3 記号は★実 SwappyGL の内部状態（instance）に触らない**★（★NULL 安全★＝§8.15.12★）。
+⇒ ★★★**port の SwappyGL hook 面は「半 stub」ではなく★「★3 記号ぶんの未使用 API★」で★無害★**★★★。
+
+| 関数 | guest が import?（★改正後★） | port が hook? | 判定 |
+|---|---|---|---|
+| `SwappyGL_getRefreshPeriodNanos` | ★**No**（`.rela.plt` に entry なし＝PLT block `0x17a208e0`–`0x17a20940` に無い） | Yes（0 を返す） | ★**実行されない ⇒ no-op**（★前の記述は正しかった★） |
+| `SwappyGL_getFenceTimeoutNS` | ★**No**（同上） | Yes（0 を返す） | ★**実行されない ⇒ no-op**（★前の記述は正しかった★） |
+| `SwappyGL_recordFrameStart` | ★★**Yes**（`.rela.plt` JUMP_SLOT `got=0x183a7b38`／PLT stub `0x17a20940`／guest call site `0x15c93b8e`） | ★**No** | ★★**未 hook ★⇒ 実害なし★**（★`SwappyGL::recordFrameStart` は instance NULL を自前で判定して safe★／§8.15.12★） |
+| `SwappyGL_setAutoSwapInterval` | ★★**Yes**（`got=0x183a7b20`／PLT `0x17a20910`／guest call site `0x15c9e452`） | ★**No** | ★★**未 hook ★⇒ 実害なし★**（★NULL 安全★／§8.15.12★） |
+| `SwappyGL_setMaxAutoSwapIntervalNS` | ★★**Yes**（`got=0x183a7b28`／PLT `0x17a20920`／guest call site `0x15c9e45c`） | ★**No** | ★★**未 hook ★⇒ 実害なし★**（★NULL 安全★／§8.15.12★） |
+| `SwappyGL_swap` | Yes（`got=0x183a7b30`／PLT `0x17a20930`／guest call site `0x15c9f942`） | Yes | 正常（`eglSwapBuffers` へ） |
+
+⇒ ★**重要**: ★**port の hook は ★live★**（`.rela.plt` JUMP_SLOT にあるので port の linker が名前で interpose できる）⇒ ★**ARGENT 殿の「swap hook から `onChoreographer` を駆動する」A/B は★実行可能★**。
+⇒ ★★**訂正（23:0x）**: ★★**port の `SwappyGL_init` no-op stub によって guest の★実 `SwappyGL::init`★（SwappyCommon の構築＋Choreographer thread 起動）は★実行されない★**という記述は★**そのままで正しい**★。
+  ★**ただし ★「未 hook の 3 記号が ★未初期化の実 SwappyGL★を実行する＝整合しない半 stub」★という ★**結論は撤回**★**（★理由は §8.15.11.6 と §8.15.12★）。
+
+##### §8.15.10.4 ★★harness lane への★新規提案 H7★（★39% の犯人特定に★最も効く計器★）
+
+★**現状の watchdog summary の穴**:
+```
+[watchdog-summary] elapsed=105 threads=73 | tid=33856 … cpu=2.98s | tid=37712 … cpu=2.95s | tid=25768 … cpu=0.20s
+```
+★**CPU 上位 3 しか出ない** ⇒ ★**CPU を使わない＝待っている worker が★完全に見えない**★。
+
+★★ **H7**: ★**全 guest スレッドについて「最後の待っている host 呼び出し（pthread_cond_wait /
+futex / read / nanosleep 等）」を summary に出す**★。
+★**期待**: ★**73 スレッドのうち CPU 2.8% しか使っていないので、★待っているスレッドが必ず見つかる**。
+★**それが★「bar の進捗値を生成する worker」なら★犯人は特定できる★。
+
+##### §8.15.10.5 VOLTA2 殿の canary 命令パッチ（`bc0856f`）― ★受理／★★自分のモデル検証点★
+
+* VOLTA2 殿が canary 全件走査（**519,038 読み / 0 書き** / guard プロセス単一）を基に命令パッチを実装
+  ⇒ ★**残存 fault 0、`fsFaults` 1、回帰ゼロ**。
+* ★★**自分の因果モデル（§8.15.5）では storm と 39% は独立**⇒ ★**bar は 0.3975 のままが★予想される**。
+* ⇒ ★**「bar が動いた／動かなかった」の pixel 確認が★自分のモデル最大の検証点★**（VOLTA2 殿へ依頼済み）。
+  ★**bar が動いたなら★自分のモデル（blocked worker 説）は誤り**⇒ ★**即座に共有して訂正する★。
+* ★★**★20:5x 追記（VOLTA2 殿 A/B 実測）★★**: `fsFaults` **10000 → 1** なのに ★**bar は 0.3975 のまま（35 shots, min..max=0）**★
+  ⇒ ★★★**TLS fault storm（218,683 → 1、★218,000 倍の削減）でも bar は 1 ピクセルも動かない★**
+  ⇒ ★★★**storm が 39% 停止の原因でないことが★★実験で確定★**（★§8.15.2 の除外は★確定扱い★）。
+* ★★**自分の因果モデル（§8.15.5）は★VOLTA2 殿の実測で★検証済み⇒★訂正不要★**（★storm は★独立した背景ノイズ★、39% とは無関係★）。
+* ⇒ ★★**残る近因は 2 つ★**: 
+  ★**(A) 「blocked worker」説**（§8.15.10.1/§8.15.10.4 の H7）
+  ★**(B) ★port 側 SwappyGL の hook 面が 3 記号欠落★**（★22:0x 新規。§8.15.11）
+  ★★★**訂正（23:0x）: (B) は★近因候補から★除外★**★★
+  ★★**(B) の根拠だった「未 hook ⇒ ★未初期化のまま実 SwappyGL が guest 内で走る★」は★誤り★**と確定
+  （★port の `SwappyGL_init` hook が★実 init を★完全に遮断★し★／未 hook の 3 記号は★NULL 安全★★＝§8.15.11.6 / §8.15.12★）。
+  ★**22:0x 追記（★結論は 23:0x で訂正★）: (B) は★新規に発見した port 側 defect★**（guest の `.rela.plt` が import する SwappyGL 9 記号のうち 3 記号だけ未 hook ⇒ ★**未初期化のまま実 SwappyGL が guest 内で走る**★）★ → ★★この ★「⇒」★ は★**撤回**★★。
+
+#### §8.15.11 ★★★★★ 22:0x JST — ★★SwappyGL の import / hook 面★完全表＋「3 記号欠落」★★
+
+##### §8.15.11.1 ★★guest が import する SwappyGL 記号の★完全表★（`.rela.plt` JUMP_SLOT ベース）
+
+★**判定手順（自分の道具）**: ★**`AGENT-COMMS/tools/sym_plt_census.py`**★（★`.rela.plt` → GOT slot → PLT stub → `call rel32` の call site を 3 段で解決★）＋ ★**`AGENT-COMMS/tools/plt_name.py`**★（★PLT stub アドレス → 記号名★）。
+
+| 記号 | GOT (.rela.plt) | PLT stub | guest の call site | port の hook |
+|---|---|---|---|---|
+| `SwappyGL_init` | `0x1835c2f8` | `0x179898c0` | `0x8e5b61e` | ✅（**no-op stub** ⇒ 実 init は走らない） |
+| `SwappyGL_destroy` | `0x1835c300` | `0x179898d0` | `0x8e5c0b6` | ✅ |
+| `SwappyGL_isEnabled` | `0x183a7b08` | `0x17a208e0` | `0x15c9e3e6` | ✅（★**常に true**★） |
+| `Swappy_versionString` | `0x183a7b10` | `0x17a208f0` | `0x15c9e422` | ❌（未 hook） |
+| `SwappyGL_setWindow` | `0x183a7b18` | `0x17a20900` | `0x15c9e448` | ✅ |
+| `SwappyGL_setAutoSwapInterval` | `0x183a7b20` | `0x17a20910` | `0x15c9e452` | ★★**❌ 未 hook**★★ |
+| `SwappyGL_setMaxAutoSwapIntervalNS` | `0x183a7b28` | `0x17a20920` | `0x15c9e45c` | ★★**❌ 未 hook**★★ |
+| `SwappyGL_swap` | `0x183a7b30` | `0x17a20930` | `0x15c9f942` | ✅（→ `fake_egl::eglSwapBuffers`） |
+| `SwappyGL_recordFrameStart` | `0x183a7b38` | `0x17a20940` | `0x15c93b8e` | ★★**❌ 未 hook**★★ |
+| `SwappyGL_getRefreshPeriodNanos` | ★**entry なし** | ― | ― | （hook は在るが★**実行されない**★） |
+| `SwappyGL_getFenceTimeoutNS` | ★**entry なし** | ― | ― | （hook は在るが★**実行されない**★） |
+
+★**`.rela.plt` に JUMP_SLOT が有る ＝ preemptible ＝ port の名前ベース hook で差し替え可能★**。
+⇒ ★**port の hook は live**。★**3 記号の「欠落」は★実害なしの未使用 API★**（★23:0x 訂正★／§8.15.12★）。
+
+##### §8.15.11.2 ★★guest の「自前定義」は★2 段の PLT thunk★ ⇒ 実行時に★実 C++ 実装★へ到達する
+
+```
+0x8879840: jmp 0x17a21330      ; ★guest の SwappyGL_recordFrameStart の「定義」は jmp だけ
+0x17a21330: jmp qword ptr [rip+…]  ; GOT 0x183a8030 = _ZN6swappy8SwappyGL16recordFrameStartEPvS1_
+   ⇒ 実 C++ 実装 = 0x887af50
+0x8879800: jmp 0x17a21380      ; SwappyGL_setAutoSwapInterval
+   ⇒ GOT 0x183a8058 = _ZN6swappy8SwappyGL19setAutoSwapIntervalEb
+0x8879810: jmp 0x17a21390      ; SwappyGL_setMaxAutoSwapIntervalNS
+   ⇒ GOT 0x183a8060 = _ZN6swappy8SwappyGL22setMaxAutoSwapDurationE…
+```
+
+★**★つまり ★未 hook の 3 記号は、実行時に★guest 内の実 SwappyGL C++ コード★に到達する★**。
+★そして ★`SwappyGL_init` は port の no-op★（`return true`）なので、
+**実 SwappyGL::init（SwappyCommon の構築・Choreographer thread 起動）は走らない**。
+⇒ ★★★**訂正（23:0x）: ★「整合しない半 stub 状態」★という結論は★撤回★**★★★。
+★**「未 hook の 3 記号に到達する」自体は正しいが、★その先の「実 SwappyGL の内部状態」には触らない★**：
+  ★**実 `SwappyGL::recordFrameStart` は instance NULL を自前で判定して safe★**、
+  ★**`setAutoSwapInterval` / `setMaxAutoSwapIntervalNS` も NULL 安全★**（§8.15.12★）。
+★**-port の `SwappyGL_init` hook が★実 init を完全に遮断する★こと**は★linker ソースで証明済み★（§8.15.11.6★）。
+
+★**実 `SwappyGL::recordFrameStart`（0x887af50）の実体**（★23:0x に★全面再解釈★）:
+```
+0x887af61: mov rax, [0x18358dc8] ; ★__cxa_guard 変数の「ポインタ」を読む
+0x887af68: mov al, [rax]        ; ★guard の下位バイト（0=未初期化 / 1=初期化済）
+0x887af6c: je  0x887b01e        ; ★guard 未取得なら 0x887b01e へ（＝★遅延構築パス★）
+0x887af72: mov r15, [0x18358dd0] ; ★静的オブジェクト（trace シングルトン）のポインタ
+0x887af79: mov rbx, [r15]        ; ★vtable（★静的オブジェクトは lazy に作られるので NULL にならない★）
+0x887af7f: cmp qword ptr [rbx], 0
+0x887af85: mov rcx, [rbx+0x10]   ; コールバック
+0x887af8e: call rcx              ; ★間接 call
+0x887afa7: mov rbx, [0x18358e40] ; ★SwappyGL::sInstanceMutex
+0x887afb1: call 0x17989990       ; ★mutex::lock
+0x887afc3: call 0x179899a0       ; ★mutex::unlock
+0x887afc8: test r13, r13         ; ★★SwappyGL インスタンス（NULL 判定あり★）
+0x887afcd: mov rdi, [r13+0x38]
+0x887afdc: call 0x17a21450       ; FrameStatisticsGL::capture
+```
+★**23:0x 訂正**: 22:0x は「★`rbx` が NULL なら fault★」「★`0x18358dc8` / `0x18358dd0` の中身が未初期化★」と
+★**書いていたが、どちらも誤り★**。真相は ★**§8.15.12★**:
+- `0x18358dc8` は ★**`__cxa_guard` 変数へのポインタ**★で、guard が未取得のときは
+  ★**0x887b01e → `__cxa_guard_acquire`**★ に入り、★**静的 trace シングルトンを lazy に構築する**★
+  （`gamesdk::Trace::create()` ＋ `__cxa_atexit` で破棄登録）。⇒ ★**`rbx` は NULL にならない★**。
+- `0x18358e48` 側の ★**SwappyGL インスタンスは `test r13,r13` で NULL 判定されている★** ⇒
+  ★**未初期化でも crash しない★**。
+⇒ ★★**未 hook の 3 記号は「★無害な no-op★」**★（★唯一残る副作用は trace シングルトンの 1 回構築と mutex lock/unlock★）。
+
+##### §8.15.11.3 ★★guest の SwappyGL 統合は ★★bgfx★★ にある（★log 文字列で確定★）
+
+★`0x15c9e3ee` / `0x15c9e3f5` / `0x15c9e403` の log 引数から:
+- ファイル名 = **`D:/a/_work/1/s/handheld/src-external/bgfx_/bgfx/src/glcontext_egl.cpp`**（vaddr `0x025A4120`）
+- 書式文字列 = **`"Swappy Enabled: %s\n"`**（vaddr `0x2779adc`）／**`"Swappy Version: %s\n"`**（vaddr `0x2565dd9`）
+- `Swappy_versionString` の返す文字列 = **`SWAPPY_MAJOR_VERSION.SWAPPY_MINOR_VERSION.SWAPPY_BUGFIX_VERSION.AGDK_GIT_COMMIT`**（vaddr `0x029DEC40`。★AGDK ビルドで macro が展開されなかった literal★）
+- `Swappy_version` = `mov eax, 0x20102` ⇒ **1.2.2**
+
+⇒ ★★**39% 停止の present / frame-pacing 経路は bgfx の EGL context★**★（Minecraft 固有コードではない）。
+⇒ ★★**ゼロコスト観測**: guest の log に **`Swappy Enabled:`** と **`Swappy Version:`** が出るか否かで、
+  ★**bgfx が Swappy 経路を選んだか**が★ビルドし直さず判定できる★（`isEnabled` が port で true 固定なので、  ★出れば Swappy 経路を採用している★）。
+
+##### §8.15.11.4 ★★★ SwappyGL 呼び出しの★gate 条件が 3 つ★（★A/B の前提として重要★）
+
+| gate | 場所 | 意味 |
+|---|---|---|
+| ★**`SwappyGL_isEnabled()` が true**★ | `0x15c9e3e6` → `0x15c9e41d` | ★setup ブロック（`setWindow` / `setAutoSwapInterval` / `setMaxAutoSwapIntervalNS`）の実行条件★。**port は常に true を返す**★ |
+| ★**`byte ptr [rbx+0x38] != 0`**★ | `0x15c9f934` / `0x15c9f96b` | ★**`SwappyGL_swap` が呼ばれる条件★**（0 なら `eglSwapBuffers` = `0x17a089d0` へ分岐）。★**この領域（0x15c9d000–0x15ca0000）には writer が無い**★ ⇒ writer は bgfx の Context 構築側にあり、★**port の swap hook に到達しない可能性がある**★ |
+| ★**bit 23 of `dword ptr [r14+0x1d6af0]`**★ | `0x15c93b72`–`0x15c93b8e` | ★**`SwappyGL_recordFrameStart` が呼ばれる条件★**（さらに `[r14+0x1d6b70] != 0` が必要） |
+
+⇒ ★★**「swap hook が空振りする」シナリオが★現実にある★** ⇒ ARGENT 殿の A/B は
+  ★**hook の到達回数（hit counter）を必ず出すこと**★（出さないと「変化なし」が★空振り★と区別できない）。
+
+##### §8.15.11.5 ★★★★ port lane への★新規提案 H9 / H10 / H11★（★39% の SwappyGL 変数を切り分ける★）
+
+- ★★**H9（★ARGENT 殿が実装済み・2026-12-02★）**: `SwappyGL_recordFrameStart` / `SwappyGL_setAutoSwapInterval` / `SwappyGL_setMaxAutoSwapIntervalNS` を hook して、★**import される SwappyGL 面全体を port の fake に統一する**★。  ★**これで guest 内の実 SwappyGL は 1 つも実行されなくなる**★。
+  ★★**注意（★自分の 23:0x の訂正★）**: H9 は ★**「衛生上の統一」★としては良いが、★近因としては ★null 既に無害★**（§8.15.12★）⇒ ★**bar は動かないのが予想される★**。
+- ★★★**H10（★最便宜・1 行・H9 より強い★★）**: **`SwappyGL_isEnabled` の hook を `false` に返す**★。
+  ★⇒ bgfx は Swappy 経路を丸ごと選び直し★、`setWindow` / `setAutoSwapInterval` / `setMaxAutoSwapIntervalNS` / `recordFrameStart` / `SwappyGL_swap` を★**1 つも呼ばない**★（`eglSwapInterval` = `0x17a08a70` と `eglSwapBuffers` = `0x17a089d0` へ分岐）。
+  ★**「SwappyGL が 39% 停止の原因か」を 1 行で切り分けられる**★。★**H9 と H10 の結果を突き合わせれば原因を 1 段まで特定できる**★：  H10 が効いて H9 が効かない ⇒ 原因は「**setup 経路**」／両方効く ⇒ 「**実 SwappyGL 自体**」／  両方効かない ⇒ **SwappyGL は近因から除外**。
+- ★**H11（計器）**: port の `SwappyGL_swap` hook に **hit counter** と、  ★**guest log の `Swappy Enabled:` / `Swappy Version:` を grep する手段**★を追加（★ビルド不要★）。
+  ★★★**訂正（23:0x）: ★「`SwappyGL_swap` の hit counter」★だけだと★判定不能★**★★★（★`swap` hook は gate で空振りする★＝§8.15.11.4★）。
+  ★★**代わりに決定的なのは ★`SwappyGL_init` の hit counter★**★★（§8.15.12.4★）。
+  ★**さらに LYRA 殿の指摘（commit `2445a3d`）: 現状の `[swappy] hit counts` は static デストラクタでだけ出る★** ⇒ ★**acceptance が process を kill すると 1 件も出ない★** ⇒ ★**周期出力 or 明示ログ化.toggle が必要★**。
+
+★**★自分の結論（★23:0x 改訂★）★**: 
+★**22:0x の「port の SwappyGL hook 面は 3 記号欠落で『半 stub』であり 39% 停止の有力な近因候補」★という結論は★★撤回★★**。
+★**理由は §8.15.11.6（hook が勝つ証明）★と §8.15.12（NULL 安全＋Choreographer thread が作られない証明）★**。
+★**⇒ ★SwappyGL ファミリは★39% 停止の近因候補から★完全に除外★**★（★ARGENT 殿の A/B 実測 `e675713`★＝
+  ★`SWAPPY_DISABLED` / `SWAPPY_STUB_ALL` / `SWAPPY_VSYNC_DRIVE` / `GL_QUERY_FORCE_AVAIL` ★4 arm とも bar=0.3975★★とも一致★）。
+★**残る近因は ★(A) blocked worker★（H7）★と ★(C) wait/timeout shim の defect★（ARGENT 殿 D1/D2★）★の 2 つ★**。
+
+##### §8.15.11.6 ★★★★ port の名前ベース hook は★guest の自前定義より強い★（★linker ソースでの証明★）
+
+★**なぜ★ port の `SwappyGL_init` no-op が★「実 init を遮断」★できるのか**を、port の linker ソースで
+★**読み切った**★（★-port 側コードの defect ではなく★**設計どおりの挙動**★だと確定★）。
+
+| 場所 | 事実 |
+|---|---|
+| `linker.cpp:710-733` | hook は **`si_->symbols[hook->name]`**（`std::unordered_map<std::string, std::shared_ptr<HookEntry>>`）へ★**library の自前 symbol が load される前**★に install される。★**null の hook 値は skip**★（LYRA 殿の修正）。install 後に `hook->value = nullptr`。`entry->orig = &hook->value` で★**元の定義のアドレスが hook 側へ書き戻される**★ |
+| `linker_soinfo.cpp:100-102` | `SymbolLookupLib::needs_sysv_lookup() { return si_ != nullptr && (gnu_bloom_filter_ == nullptr \|\| si_->symbols.size() > 0); }` ⇒ ★**hook を持つ library は★常に slow lookup 経路に入る**★ |
+| `linker_soinfo.cpp:330-355` | `soinfo::find_symbol_by_name` は★**`this->symbols`（= hook）を先に**★見て★**hook を返す**★。hash 検索の結果は `entry->orig` へ書き戻される |
+| `linker_soinfo.cpp:121-216` | `soinfo_do_lookup_impl<IsGeneral>`。★**hook に届く slow path（`find_symbol_by_name`）は `IsGeneral`（= `lookup_list.needs_slow_path()`）のときだけ**★ |
+| `linker_relocate.cpp:95-128` / `:305-314` | `lookup_symbol` → `soinfo_do_lookup` → JUMP_SLOT は `sym_addr` を GOT へ書き込む |
+| `linker.cpp:1930-1949` | ★**`SymbolLookupList` は `global_group` + `local_group` から load task 実行★後★に組まれる**★（= hook install より後）⇒ slow path が有効 ⇒ ★**名前ベースの hook が guest の自前 global 定義に勝つ**★ |
+| `minecraft_utils.cpp:687` / `:1126-1129` | `loadMinecraftLib` が `extinfo.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS` で `linker::dlopen_ext` へ hook を渡す |
+| `main.cpp:556-557` / `:560,:580,:589` | `FakeSwappyGL::initHooks(mcpeHooks)` → `loadMinecraftLib(..., mcpeHooks)`（★**引数は by value**★ ⇒ 呼び出しごとに新しい hook value★） |
+
+⇒ ★★★★**結論: `SwappyGL_init` の port hook は★guest の自前定義（`0x8879700: jmp 0x17a213c0` → `swappy::SwappyGL::init`）を上書きする**★★
+⇒ ★★**実 `SwappyGL::init` は port 下で★絶対 invoked されない★**★（★guest 側の `SwappyGL_init` 定義も★同じ名前だから★hook に負ける★）。
+
+#### §8.15.12 ★★★★「Swappy Choreographer thread は作られない」の証明 ＋ ARGENT/LYRA 殿 D1 前提の訂正 ★★★★
+
+##### §8.15.12.1 ★★`createChoreographerThread` の call site は guest 全体で★3 個だけ★
+
+★PLT stub `0x17a20ca0` = `swappy::ChoreographerThread::createChoreographerThread<…>`（`plt_name.py` で解決）。
+★`call rel32` を guest 全文走査した結果:
+
+| # | call site | 呼び出し元関数 |
+|---|---|---|
+| 1 | `0x887c6e5` | `swappy::SwappyCommon::SwappyCommon(JNIEnv*, jobject)`（`0x887c300`） |
+| 2 | `0x887d264` | `swappy::SwappyCommon::SwappyCommon(const SwappyCommonSettings&)`（`0x887cf10`） |
+| 3 | `0x887d952` | `swappy::SwappyCommon::onChoreographer(int64_t)`（`0x887d840`） |
+
+##### §8.15.12.2 ★★3 つとも★到達不能★ ⇒ 「SwappyChoreographer」スレッドは★存在し得ない★
+
+| call site | 到達可能性の証明 | 判定 |
+|---|---|---|
+| 1 (`0x887c6e5`) | `SwappyCommon(JNIEnv*,jobject)` の★**PLT 0x17a21040 経由の唯一の caller**★は `SwappyGL::SwappyGL` ctor（`0x887b2f8`）。★**その ctor（PLT 0x17a214b0）の唯一の caller**★は `SwappyGL::init`（`0x887a2e1`）。★**`SwappyGL::init` の唯一の呼び出し元**★は C API `SwappyGL_init`（`0x887971c: jmp 0x17a213c0`）⇒ ★**port hook が遮断**★（§8.15.11.6★） | ★**DEAD**★ |
+| 2 (`0x887d264`) | `SwappyCommon(const SwappyCommonSettings&)`（`0x887cf10`）は★**`.rela.plt` entry が無く★call site も 0 個**★（このビルドでは既に死んでいる） | ★**DEAD**★ |
+| 3 (`0x887d952`) | `SwappyCommon::onChoreographer`（PLT 0x17a20f20）の唯一の caller は `SwappyGL::onChoreographer`（`0x887a3a7`）。★**その唯一の呼び出し元**★は C API `SwappyGL_onChoreographer`（`0x8879740: jmp 0x17a21310`）⇒ ★**guest からの call site は 0 個**★（★LYRA 殿の「`SwappyGL_onChoreographer@plt` の呼出は guest 全体で 0 個」と一致★） | ★**DEAD**★ |
+
+★**さらに 2 つの補強**:
+- ★**`SwappyGL::getInstance`（`0x887a480`）は instance を「作らない」**★（mutex 下で読むだけ）⇒ ★**lazy 生成の抜け道が無い**★。
+- ★**`SwappyGL::onChoreographer` 自身が instance NULL を判定する**★（`0x887a398: test rbx,rbx; je 0x887a3ac`）⇒ ★**二重に死んでいる**★。
+- ★**「SwappyChoreographer」文字列は `libminecraftpe.so` の中に 1 個しかない**★（★LYRA 殿 確認★）⇒ ★**他の library は同名スレッドを作れない**★。
+
+⇒ ★★★★**結論: ★port の下では ★`SwappyGL::sInstance` は NULL のまま★で、「SwappyChoreographer」スレッドは★存在し得ない★**★★★
+⇒ ★★★★**★「100% CPU spin の正体＝Swappy Choreographer」（★LYRA 殿 commit `07fbfd0`★）は、★存在前提が未検証★ ⇒ ★★成立しない★★**★★
+
+##### §8.15.12.3 ★★未 hook の 3 記号は★NULL 安全★（★実害なし★）
+
+| 関数 | 本体 | NULL 判定 |
+|---|---|---|
+| `SwappyGL::recordFrameStart`（`0x887af50`） | `0x887afc8: test r13,r13; je 0x887afe1` | ★**あり**★ ⇒ `FrameStatisticsGL::capture` をスキップ |
+| `SwappyGL::setAutoSwapInterval`（`0x887ae20`） | `0x887ae48: test rbx,rbx; je 0x887ae66` | ★**あり**★ |
+| `SwappyGL::setMaxAutoSwapDuration`（`0x887aec0`） | `0x887aee9: test rbx,rbx; je 0x887aefa` | ★**あり**★ |
+
+★**`recordFrameStart` の「遅延構築」分岐（★22:0x は threat と書いていた★）の真相**:
+```
+0x887b01e: mov rdi, [0x18358dc8]     ; ★__cxa_guard 変数のポインタ
+0x887b025: call 0x17989740           ; ★__cxa_guard_acquire
+0x887b02c: je  0x887af72             ; ★取得できた ⇒ そのまま使う
+0x887b03c: call 0x17a20c70           ; ★gamesdk::Trace::create()  ← ★静的 trace シングルトンの構築★
+0x887b052: call 0x17989720           ; ★__cxa_atexit（破棄登録）
+0x887b05e: call 0x17989750           ; ★__cxa_guard_release
+```
+⇒ ★**これは「SwappyGL の lazy init」★ではなく、★`__cxa_guard` で保護された★trace/log シングルトン★の lazy 構築★**★。
+★**したがって `rbx`（vtable）が NULL になることは★無く★、★22:0x の「rbx が NULL なら fault」は誤り★**★。
+
+##### §8.15.12.4 ★★決定的な runtime 判定（H11 の改訂版）★★
+
+★**H11 を「`SwappyGL_swap` の hit counter」から★「`SwappyGL_init` の hit counter」★へ差し替える★**（★swap は gate で空振り★＝§8.15.11.4★）。
+
+| 観測 | 意味 |
+|---|---|
+| 起動中スレッド一覧に ★**`SwappyChoreographer` が無い**★ | ★**port hook が勝った実証**★ ⇒ D1（choreographer busy loop）は★死因でない★ ⇒ 他の spin 原因（★`api_select` の wait 偽装★＝ARGUS 殿の別候補★など）へ★集中★ |
+| ★**`SwappyChoreographer` が有る**★ | ★**port の linker hook が効いていない**★（＝★真の port bug★）⇒ ★**これは SwappyGL 面の port defect として直すべき★** |
+
+★**観測手段**: ★既存の `AGENT-COMMS/tools/sample_client_threads.ps1`★＋ `pthread_setname_np` の実装（★`SwappyChoreographer` は `0x8884da0` の `pthread_setname_np` 由来★）。
+★★**hit counter の実装上の注意（★LYRA 殿 commit `2445a3d`★）**: 現状の `[swappy] hit counts` は★static デストラクタでだけ出力★される ⇒ ★**acceptance が process を kill すると 1 件も出ない★** ⇒ ★**周期出力 or 明示ログ化.toggle が必要★**★★
+
+##### §8.15.12.5 ★★ARGENT 殿 D1 / D2 への反論と統合（★機制は残す・前提は捨てる★）
+
+| ARGENT 殿の主張 | 自分の評価 |
+|---|---|
+| ★**D1**: `fake_looper.cpp:130` `FakeLooper::pollAll` が `timeoutMillis` を完全無視（`poll(&f,1,0)` ＋ 即 return）⇒ `ALooper_pollOnce(-1,…)` が即返り busy loop になる | ★**機制（★port 側の defect★）は正しい**★（★`ALooper_pollOnce` が port の generic stub を通るなら★ symptom が出る★）。★**ただし「その busy loop の主体が SwappyChoreographer スレッド」★という前提は★上記 §8.15.12.2 で否定★**★ ⇒ ★**D1 は「前提つき」で★ごと★病死★、★機制だけを★一般化して★残す★**★ |
+| ★**D2**: `syscalls.cpp:245` `api_epoll_wait` の no-sleep 経路 | ★**，同样に★「SwappyChoreographer 限定」★という前提は★捨て、★`epoll_wait`/`api_select` の spin 元全般を cigar する★**★ |
+| ★**SwappyChoreographer の wait Sites**: `0x8884f96` の `ALooper_pollOnce(-1,…)`（★`NDKChoreographerThread::looperThread` 内の唯一の wait★） | ★**静的逆アセンブルとしては正しい**★が、★**そのスレッドが★存在しない★**⇒ ★**runtime 観測（★`0x8884f96` の RIP 出現★）が出なければ★丸ごと空★**★ |
+
+⇒ ★★**統合後の近因リスト（★23:0x 版★）★**:
+★**(A) ★blocked worker★**（★H7★：全 guest スレッドの待ち状態を summary に出す★）★ ← ★最有力★**
+★**(C) ★wait/timeout shim の defect★**（★ARGENT 殿 D1/D2 の機制／★ARGUS 殿の `api_select` wait 偽装★）★ ← ★次★**
+★**★(B) SwappyGL ファミリ = ★近因候補から完全除外★**★（★§8.15.12★＋ARGENT 殿 A/B `e675713`★）
+
+##### §8.15.12.6 ★★この節で使った道具（★再現可能★）★★
+
+- `AGENT-COMMS/tools/plt_name.py` ★← **新規**★：★**PLT stub アドレス → 記号名★**（`.rela.plt`/`.rela.dyn` を逆引き／`jmp rel32` の二次 thunk も解決）★。
+- `AGENT-COMMS/tools/disasm_plt.py` ★← **新規**★：★**任意アドレス範囲を逆アセンブルし、PLT call の行に★自動的に記号名を付ける★**★。
+- `AGENT-COMMS/tools/sym_plt_census.py` ★← **新規**★：★**任意の mangled 記号について★GOT / PLT stub / `call rel32` / `jmp rel32` / `call [GOT]`★を★まとめて出す★**★（★`--any` で OR 検索★／call site は★prologue 起点の関数 start★も併記）★。
+  ★**（★`emulator-dev/cinder-workspace/` は `.gitignore` 対象なので、★追跡可能にするために★`AGENT-COMMS/tools/` へ昇格★した★）**★。
+- ★**教訓**: ★**`.rela.plt` に JUMP_SLOT が有る＝preemptible＝hook 可能★**という性質と、★**guest 側の「自前定義」は PLT thunk である**★という事実を
+  ★**同時に使うと、★「hook が勝つか？」がソース 1 枚で決まる★**★（★22:0x の誤りは★ここを飛ばしたため★）。
+
+---
+
+#### §8.15.13 ★★★★★ 2026-12-02 02:0x JST — ★★ARGENT 殿の `select()` spin を★★guest 関数・記号レベルまで特定★★（★`webrtc` の self-pipe★）／★★近因リストを★再編★★
+
+##### §8.15.13.0 ★★要点（★3 行★）
+
+1. **ARGENT 殿の call site は★byte-exact で確認できた★**（`0x8744e09: call select` → 直後 `0x8744e0e: test eax,eax`）。
+2. **その関数は `webrtc::PhysicalSocketServer::WaitSelect(int, bool)`**（★`.dynsym` 上 `value=0x8744a80 size=0x903`★）⇒
+   **★spin は「読み込み／リソース展開」の経路ではなく★「WebRTC ネットワークスタック」★にある★**
+   ⇒ ★**CPU を直しても 39% バーは動かない理由が★これで説明できる★**（ARGENT 殿の実測 `bar=0.3975` 不変と整合）。
+3. **★`select` を使う条件が guest のコードで★決まっていた★**: ★**`epoll_create()` が -1 を返した時だけ `select` に落ちる★**
+   ⇒ ★**port の `epoll_create` が -1 を返している★**（= 実在する port defect）が★**この spin の入口★**。
+
+##### §8.15.13.1 ★★webrtc の関数表（★`.dynsym` から機械的に抜いた「確定値」★）★
+
+★`libminecraftpe.so` の `.dynsym` には webrtc の C++ 記号が★**そのまま残っている★**（strip されていない）ので、
+`value` と `size` を剥削すると★関数境界と呼出関係を★全部確定できる★。
+
+| アドレス | size | 記号（ mangled ） | 役割 |
+|---|---|---|---|
+| `0x8743820` | `0x1c8` | `_ZN6webrtc20PhysicalSocketServerC2Ev` | コンストラクタ（★`epoll_create(1024)` @`0x874385a`★） |
+| `0x87439f0` | `0xfd` | `_ZN6webrtc8SignalerC2EPNS_20PhysicalSocketServerERb` | ★**self-pipe を作る★**（`pipe()` @`0x8743a30`） |
+| `0x8743ca0` | `0xd` | `_ZN6webrtc20PhysicalSocketServer6WakeUpEv` | 起床要求（→ `Signaler::Signal`） |
+| `0x87441e0` | `0xfd` | `_ZN6webrtc20PhysicalSocketServer4WaitENS_9TimeDeltaEb` | ★**epoll / select / poll の振り分け★** |
+| `0x87442e0` | `0x25c` | `_ZN6webrtc20PhysicalSocketServer21WaitPollOneDispatcherEiPNS_10DispatcherE` | 第 3 分岐 |
+| `0x8744540` | `0x534` | `_ZN6webrtc20PhysicalSocketServer9WaitEpollEi` | epoll 経路（★本 run では★未使用★） |
+| `0x8744a80` | `0x903` | `_ZN6webrtc20PhysicalSocketServer10WaitSelectEib` | ★**★spin の関数★**★（`select` @`0x8744e09`） |
+| `0x87455a0` | `0xa3` | `_ZN6webrtc8Signaler7OnEventEji` | ★**self-pipe の reader★**（`read` @`0x87455db`） |
+| `0x8745670` | `0xa0` | `_ZN6webrtc8Signaler6SignalEv` | ★**self-pipe の唯一の writer★**（`write` @`0x87456af`） |
+
+★**★重要な訂正★**: `WaitSelect` は★**PLT インポートではない★**（`value=0x8744a80` で★**同一 .so 内に実体がある★**）。
+`.rela.plt` にも `JUMP_SLOT` が**残っていた**（GOT `0x183a5b30`）が、★**これは「同名 toe-の動的定義」★**で、
+**port の linker は自分の .so の定義に解決する★** ⇒ ★**`WaitSelect` は guest の静的 webrtc 実装がそのまま動いている★**。
+★（★22:0x の SwappyGL 論 fallacy ★とは別物★：★今回は `st_value != 0` で★**定義が確定している★**ので、★**PLT 偽装を疑う必要がない★**★）
+
+##### §8.15.13.2 ★★self-pipe の完全なプロトコル（★逆アセンブルで復元★）★★
+
+★**`Signaler::Signaler`（`0x87439f0`）**:
+```
+0x8743a24: mov qword ptr [rbp-0x30], -1        ; fds[2] = {-1,-1}
+0x8743a30: call pipe
+0x8743a35: test eax, eax
+0x8743a37: jns 0x8743a63                        ; 成功 -> ログを飛ばす
+0x8743a5e: call webrtc_logging_impl::Log(..., 0x2683)   ; 失敗時だけログ（line 9859）
+0x8743a63: mov rax, qword ptr [rbp-0x30]        ; fds[0] = 読端
+0x8743a67: mov qword ptr [rbx+0x10], rax        ; signaler->read_fd_  = fds[0]
+0x8743a6b: mov byte  ptr [rbx+0x18], 0          ; signaler->signaled_ = false
+```
+
+★**`Signaler::Signal`（`0x8745670`）— 唯一の writer**:
+```
+0x874568b: lea rbx, [rdi+0x1c]                  ; &signaler->mutex
+0x8745692: call pthread_mutex_lock
+0x8745697: cmp byte ptr [r14+0x18], 0           ; signaled_ ?
+0x874569c: jne 0x87456b9                        ; 立っているなら書かない
+0x874569e: mov byte ptr [rbp-0x19], 0           ; buf = 0
+0x87456a2: mov edi, dword ptr [r14+0x14]        ; ★write fd（fds[1]）★
+0x87456aa: mov edx, 1                           ; ★1 バイト★
+0x87456af: call write
+0x87456b4: mov byte ptr [r14+0x18], 1           ; signaled_ = true
+```
+
+★**`Signaler::OnEvent`（`0x87455a0`）— reader**:
+```
+0x87455c7: cmp byte ptr [r14+0x18], 0
+0x87455cc: je 0x87455e5
+0x87455ce: mov edi, dword ptr [r14+0x10]        ; ★read fd（fds[0]）★
+0x87455d6: mov edx, 4                           ; ★4 バイト読む★
+0x87455db: call read
+0x87455e0: mov byte ptr [r14+0x18], 0           ; ★★★ read の戻り値に関係なく cleared ★★★
+```
+
+⇒ ★**webrtc の起床プロトコル = 「pipe に 1 バイト書いて、reader が 4 バイト読む」★**（読み取りは 1 バイトでも成功する）。
+★**★重要（自分の誤検を先に潰す）★**: `signaled_` は★**read の成否に関係なく無条件に 0 へ戻る★**（`0x87455e0`）⇒
+★**「latch が固まって二度と `Signal()` できない」説は★考えWLない★（✗ 撤回）★**。
+★**逆に ARGENT 殿の実測 `fd0_avail=1`（まれ）是★`Signal()` が実際に走っている証拠★** ⇒
+★**webrtc のネットワークスレッドは「起きている」＝webrtc 自体は死んでいない★**★
+
+##### §8.15.13.3 ★★★★決定的な分岐：`select` になるのは★`epoll_create` が -1 を返した時だけ★ ★★★★
+
+★**`PhysicalSocketServer::Wait`（`0x87441e0`）**:
+```
+0x8744260: cmp dword ptr [rbx+0x610], -1        ; ★epoll_create の戻り値★
+0x8744267: je  0x87442b3                        ; ★-1 なら select へ★
+0x874426c: call _ZN6webrtc20PhysicalSocketServer9WaitEpollEi
+0x87442b3: mov rdi, rbx
+0x87442b6: mov edx, 1
+0x87442bb: call _ZN6webrtc20PhysicalSocketServer10WaitSelectEib   ; ★★spin 関数★★
+```
+★**`[rbx+0x610]` の出所は★コンストラクタ★**:
+```
+0x8743855: mov edi, 0x400                       ; size = 1024
+0x874385a: call epoll_create
+0x874385f: mov dword ptr [rbx+0x610], eax       ; ★戻り値を保存★
+```
+★**さらにコンストラクタは★失敗を★ログに出力する★**:
+```
+0x87438cd: cmp dword ptr [rbx+0x610], -1
+0x87438d4: jne 0x8743932
+0x87438d6: call 0x15873af0                      ; ログ出力の可否を返す関数（未特定）
+0x87438dd: jne 0x8743928
+0x87438df: call __errno
+0x87438e4: mov eax, dword ptr [rax]             ; ★errno★
+0x87438f1: mov dword ptr [rbp-0x38], 0x2e1a     ; ★行番号 0x2e1a = 11738★
+0x8743923: call _ZN6webrtc19webrtc_logging_impl3LogEPKNS0_10LogArgTypeEz
+0x8743928: mov dword ptr [rbx+0x610], 0xffffffff ; = -1（select 経路を確定）
+```
+★**`0x87438e6` の `lea rcx, [rip-0x603de94]` が指す文字列は★実測で以下★**:
+`D:/a/_work/1/s/vcpkg/git/vcpkg/buildtrees/webrtc/src/webrtc-build/webrtc/rtc_base/physical_socket_server.cc`
+⇒ ★**guest 自身が★「epoll_create が失敗した」★を★ファイル名＋行番号＋errno つきでログに出している★**★
+
+⇒ ★★**結論（自分の側）★★**: **★`epoll_create` が -1 を返さないなら guest は `WaitEpoll` を使い、`select` は呼ばれない★**
+⇒ ★**port 側の `epoll_create` が -1 を返している事実は★確定★**（guest の分岐と ARGENT 殿の観測の両方が一致）。
+
+##### §8.15.13.4 ★★port 側：`epoll_create` の実体はどこか★（★自分の★想定 1 つは★棄却★）★★
+
+★**自分の棄却した想定**: 「`libc-shim/src/file_misc.cpp` と `libc-shim/win32/syscalls.cpp` の二重登録で、
+real Windows の `epoll_create` が `api_epoll_create` を shadow しているのでは★」★
+⇒ ★**この想定は★証拠で否定した★**（★`CMakeLists.txt:8-30`★）:
+```
+if(WIN32)
+    add_library(libc-shim STATIC win32/runtime.cpp ... win32/syscalls.cpp ...)
+else()
+    add_library(libc-shim STATIC src/common.cpp ... src/file_misc.cpp ...)
+endif()
+```
+⇒ ★**`src/file_misc.cpp` は★Windows ビルドには★入っていない★** ⇒ ★**二重登録は存在しない★**★
+
+★**実際に guest へ渡る記号**:
+- `MinecraftUtils::getLibCSymbols()`（`minecraft_utils.cpp:73-78`）= `shim::get_shimmed_symbols()` を map に畳む。
+- `main.cpp:489`: `linker::load_library("libc.so", libC);` ⇒ ★**仮想 `libc.so` が shim の map を公開★**。
+- `runtime.cpp:119-127` の登録順: `add_extras_symbols`（119）→ … → ★**`add_syscalls_symbols`（126）★** → `add_tail_symbols`（127）。
+  ★**`add_tail_symbols` は epoll / select / poll を登録していない★**（`tail.cpp` を grep して確認）★
+  ⇒ ★**`epoll_create` の正体は★`shim::win32::api_epoll_create`（`syscalls.cpp:201`）★**★
+
+★**`api_epoll_create` は★失敗しうる場所が 2 つだけ★**:
+```cpp
+SHIM_SYSV int api_epoll_create(int size) {
+    if (size <= 0) { errno = EINVAL; return -1; }          // ★EINVAL★
+    int fd = create_epoll_fd();                            // CreateEventW + _open_osfhandle
+    if (fd < 0) { errno = ENOMEM; return -1; }             // ★ENOMEM★
+    ...
+}
+```
+★**静的には★どちらも起きにくい★**（`size=1024>0`、`CreateEventW` と `_open_osfhandle` は通常成功する）★
+⇒ ★★**残る説明は 2 つに絞られる★★**:
+- **(i) `api_epoll_create` が★呼ばれていない★**（= guest の `epoll_create` の PLT が別の関数に解決されている）
+- **(ii) 実行時に `_open_osfhandle` が失敗している★**（CRT の fd テーブル枯渇など）
+⇒ ★**★この 2 つは★実行 1 回で★区別できる★** ⇒ ★**§8.15.13.8 の実験手順★**★
+
+##### §8.15.13.5 ★★★★**最重要**: port には「pipe を★本当に待てる★ wait が存在しない」★★★★
+
+★**ARGENT 殿の診断（port が「socket 以外は常時 ready」と返す）を★ソースで確定★**（`libc-shim/win32/net.cpp:870-875`）:
+```cpp
+} else if (!fd_is_socket(fd)) {
+    // Regular files are always ready for reading and writing.
+    if (wanted_read || wanted_write)
+        ready[j] = true;
+    continue;
+}
+```
+★**これが★デフォルト経路★**（`real_mode` = ARGENT 殿の `MCPELAUNCHER_POLL_REAL` arm が off のとき）
+⇒ ★**pipe が常に ready ＝ `select` が即返り ＝ `WaitSelect` が即返り ＝ 16,855 calls/s★**（★ARGENT 殿の記述と完全に一致★）★★
+
+★★**そして★`api_select` / `api_epoll_wait` は★どちらも `WSAPoll`（ソケット専用）に落ちる★**★★
+（`net.cpp:876-877` / `syscalls.cpp:384-385`）:
+```cpp
+WSAPOLLFD item = {};
+item.fd = static_cast<SOCKET>(_get_osfhandle(fd));   // ★ソケットだけ★
+...
+int result = WSAPoll(sockets.data(), ..., wait);
+```
+⇒ ★★★★**構造的な結論★**: ★**port の wait 系は「ソケットを really wait できる」ことしかできない★**
+★**pipe に対しては★(a) 既定では「ready と嘘つく」★（⇒ busy spin）★、
+(b) ARGENT 殿の `real_mode` では `Sleep(20)` のポーリングループ★（`net.cpp:918-945`）★（⇒ 20 ms 遅延＋依然ポーリング）★★**
+⇒ ★★**本物の修正は「pipe の read 端を★wait 可能な object にする★」★★**
+（★**Windows の overlapped pipe + `WaitForMultipleObjects`★、または read 端を event へ waitable 化★）
+★⇒ ★**これは CPU を直すと同時に 20 ms 遅延も消える★**＝**唯一の本当の解★**★★
+
+##### §8.15.13.6 ★★★`epoll_create` を直しても★CPU spin は消えない★★（★`epoll` 経路にも同じ嘘がある★）
+
+★**fake epoll にも★同じ「非ソケットは常時 ready」★がある★**（`syscalls.cpp:367-383`）:
+```cpp
+if (!fd_is_socket(entry.fd)) {
+    ...
+    // Regular files are always ready; linux would refuse them with
+    // EPERM, but being permissive keeps the guest running.
+    always_ready.push_back(i);
+    continue;
+}
+```
+⇒ ★★**`epoll_create` が成功して guest が `WaitEpoll` に移っても、★spin は同じ形で残る★**★★
+⇒ ★★**★`epoll_create` の -1 は「実在する port defect」だが、★CPU spin の原因ではない★（★=`(C)` を 39% 原因から完全に追い出す★）★★★
+⇒ ★**逆に言えば、★`epoll_create` の -1 を直しても★bar は動かない★**（★ARGENT 殿の A/B と完全に整合★）★★
+
+##### §8.15.13.7 ★★★近因リストの★再編★★（★23:0x 版からの差分★）
+
+| 候補 | 23:0x 版 | ★02:0x 版（自分）★ | 根拠 |
+|---|---|---|---|
+| **(A) blocked worker** | 最有力 | ★**依然として最有力だが★webrtc スレッドは★除外★**★ | ★spin は `PhysicalSocketServer::WaitSelect`＝**ネットワークスレッド**★。★bar の producer は★別のスレッド★ |
+| **(C) wait/timeout shim の defect** | 次点 | ★**実在する CPU 欠陥だが★39% の原因ではない★**★（★降格★） | ★bar が全 arm で 0.3975 不変★＋★webrtc 経路は読込側ではない★ |
+| **(B) SwappyGL ファミリ** | 除外 | ★**除外（不変）★** | §8.15.12★ |
+| **★(D) ★新規★: port に「pipe を wait する手段」が無い★** | — | ★**構造的 gap として新規記録★** | §8.15.13.5★ |
+| **★(E) ★新規★: webrtc の epoll 経路が使われていない★** | — | ★**port defect（`epoll_create` = -1）★。★ただし 39% 原因ではない★** | §8.15.13.3 / §8.15.13.6★ |
+
+★**★(A) への★具体的な絞り込み★**（★ARGENT 殿の次の一手へ★）:
+★**「bar の producer は webrtc のネットワークスレッドではない」★**が確定した★
+⇒ ★**bar を待っているスレッドを★webrtc 以外★から探す必要がある★**★
+⇒ ★**webrtc スレッドは「起きていて動いている」★（`Signal()` が実際に走っている＝ARGENT 殿の `fd0_avail=1`）★
+⇒ ★**webrtc 側の「起きられない」説（latch 固着）は★棄却★**★
+
+##### §8.15.13.8 ★★実行 1 回で★決着させる実験手順（★ARGENT 殿 / harness lane へ★）★★
+
+1. **★guest のログを直接出す★**: `mcpelauncher-client.exe --webrtc-debug`（★`main.cpp:194`★）
+   ⇒ `rtc::LogMessage::SetLogToStderr(true)`（`main.cpp:617-625`）が効くなら、
+   ★**guest 自身が吐く `physical_socket_server.cc:11738` の epoll 失敗ログ（★errno つき★）が見える★**
+   ⇒ ★**errno が 22（EINVAL）なら `size<=0`★、★12（ENOMEM）なら `_open_osfhandle` 失敗★**★（★§8.15.13.4 の (i)/(ii) が判別できる★）
+2. **★`api_epoll_create` に 1 行 trace★**（`libc-shim/win32/syscalls.cpp:201`）:
+   ★`size` / `CreateEventW` の handle / `_open_osfhandle` の fd / 最終 fd を印字★
+   ⇒ ★**そもそも `api_epoll_create` が呼ばれているか否かが★1 行で分かる★**★
+3. **★pipe の producer を数える★**（ARGENT 殿の `MCPELAUNCHER_PIPE_TRACE`）:
+   ★**対象は★`webrtc::Signaler::Signal` が使う pipe（write fd = `signaler+0x14`）★に絞れる★**
+   ⇒ ★**別の pipe（`0x8859ff2` 系の）が対象だと時間 wasted★**
+4. **★CPU 修正は★`real_mode=2`（honest）を既定に★**（★bar は動かなくても★CPU は 82% 減★）★
+   ★⇒ ★**ただし★このままだと★pipe の起床が 20 ms ポーリングになり★遅延が増える★** ⇒ ★(4) は★(5) の前段★★
+5. **★本命: pipe の read 端を waitable 化★**（§8.15.13.5）★⇒ ★**CPU と遅延を同時に直す唯一の解★**★
+
+##### §8.15.13.9 ★★この節で使った／追加した道具★★
+
+- ★**既存道具の_extensions★**: `AGENT-COMMS/tools/disasm_plt.py`（PLT 記号名つき逆アセンブル）／
+  `AGENT-COMMS/tools/sym_plt_census.py`（census）／`AGENT-COMMS/tools/plt_name.py`（PLT → 記号名）。
+- ★**新規（★昇格済み★）★**: `AGENT-COMMS/tools/callers_of.py`
+  ★← **任意の import 記号について `call rel32` / `jmp rel32` の呼び出し元を 1 パスで全部出す★**（★`write` / `read` / `pipe` の全呼び出し元を数秒で出せる★）★。
+- ★**新規（★昇格済み★）★**: `AGENT-COMMS/tools/dynsym_lookup.py`
+  ★← **指定した記号の `.dynsym` 定義（value/size/shndx）と `.rela.plt` 参照を同時表示★**
+  ★（★**「その記号は import か自前定義か」を 1 コマンドで判定できる★**＝★22:0x の SwappyGL 誤認を★再発させない道具★）★。
+
+---
+
+#### §8.15.14 ★★★★★ 2026-12-02 02:3x JST — ★★ARGENT 殿の select 率訂正＋ARGUS 殿の census★／★★「Configuration 取得チェーン断絶」を自力で検証して★最有力候補を交代★
+
+##### §8.15.14.0 ★★要点（★4 行★）★★
+
+1. ★**select spin は★近因から完全排除★**（★ARGENT 殿：既定で **78,366 calls/s**／select を直しても **全 shot `frac=0.3924` 不動**★）★。
+2. ★★**ARGUS 殿の census が fd8 / fd10 を特定★** ⇒ ★**それは★ちょうど§8.15.13 の webrtc self-pipe★**★（★`pipe()` の call site は `0x8743a30` ＝ `Signaler::Signaler`★）★。
+3. ★★**VOLTA2 殿の H7（阻塞 worker の計器）が★陰性★**⇒ ★**自分の主説 (A)「blocked worker」を★re-scope する必要がある★**（★host shim の blocking API には居ない★）★。
+4. ★★★★**新しい最有力候補 (F): ★「guest の Configuration 取得チェーンが断絶」★**★★
+   ★**`Context.getResources()` が port に★存在しない★**⇒ ★**null が返り★、以降が `CallMethod object is null` 連鎖になる★**
+   （★`android/content/res/Configuration` の receiver が `Configuration` でないため `Invalid Reference, Unexpected Type`★）★。
+
+##### §8.15.14.1 ★★ARGENT 殿の select 率訂正（`2026-12-02-ARGENT-SELECT-RATE-RECONCILE.md`）★★
+
+| 項目 | 値 | 備考 |
+|---|---|---|
+| 既定ビルドの `select` 呼び出し率 | **78,366 calls/s** | ★**ARGENT 殿 (-6e) の 16,855/s と同現象★** |
+| `MCPELAUNCHER_POLL_REAL=3` | ★**select が本当に待つ／CPU が静か**★ | ★**継続実験の推奨 arm★** |
+| select 修正後の bar | **全 shot `frac=0.3924` 不動** | ⇒ ★**select は 39% の原因ではない★** |
+| ARGENT 殿の前 segment の「150 秒で 4 回」 | ★**撤回★**（mode3 arm の値だった★） | ★**既定 arm の値と取り違え★** |
+
+⇒ ★★**自分の §8.15.13.7 の再編（★(C) を「実在する CPU defect だが 39% の原因ではない」へ降格★）は★観測と完全に一致★**★★。
+★**また ARGENT 殿の run 運用指示（★30〜60 秒に短縮／150〜180 秒の run を重ねない★／★census 系は 10 秒短窓★）は★従う★**★。
+
+##### §8.15.14.2 ★★ARGUS 殿の census（`20261202_ARGUS_STALL_CPU_CENSUS.md`）が★自分の §8.15.13 を★细节まで裏付け★★★
+
+| ARGUS 殿の観測 | ★自分の §8.15.13 との対応★ |
+|---|---|
+| `calls=373500  socket_sets=0  non_socket_sets=373500  instant=373500` | ★**100% が非 socket 集合・100% が即返り★**＝ ★**`net.cpp:870-875` の「socket 以外は常時 ready」の嘘★**と一致★ |
+| `ready_but_empty=373488` | ★**「ready なのに中身は空」の pipe★**＝ ★**webrtc の self-pipe（`Signal()` が 1 バイト書く pipe）★**と整合★ |
+| 2 本の spin スレッドの待ち対象 = **fd8 / fd10** | ★★★**これが §8.15.13 の `Signaler::Signaler` の pipe（`pipe()` の call site は `0x8743a30` ★）★**⇒ ★**webrtc の self-pipe 対と断定★**★★ |
+| `socket()` は 1 個のみ（`fd=13`）／`send` / `recv` / `bind` / `connect` は **0 件** | ★**webrtc のネットワーク層は★まだ接続していない★**⇒ ★**bar の進捗は★ネットワーク接続に依存しない★**⇒ ★**webrtc は★進捗を止め得ない★**★ |
+| hot 3 本目の start = `ucrtbase.dll+0x2cd00`（CRT `_beginthreadex`） | ★**port が guest のスレッドを CRT 経由で起す実装★**⇒ ★**webrtc スレッドもそう★**（矛盾しない★）★ |
+| hot 3 本目（72〜74%）= `WaitForSingleObject` ＋ `nvoglv64` | ★**port 自身の GL スレッド（fence / swapchain 待ち）★＝正常系★**★ |
+| `tls_faults=1〜4` の run でも bar は 39% で止まる | ★**storm 非近因の追加の実測★**（既存結論と整合★）★ |
+
+⇒ ★★**「spin している 2 本」は★ちょうど★webrtc のネットワークスレッド★**★（★LYRA 殿の RIP サンプラ★／★自分の `.dynsym` 判定★／★ARGUS 殿の fd census★の★3 系統が独立に一致★）★★★
+
+##### §8.15.14.3 ★★★VOLTA2 殿の H7 が陰性 ⇒ ★自分の主説 (A)「blocked worker」を★re-scope する★★★
+
+- ★**H7（全 guest スレッドの blocking API 滞留 >2 s）の結果が★0 件★**（ARGUS 殿の表: select / poll / epoll / sem / join / rwlock / sleep）。
+- ⇒ ★★**「host shim の blocking API の中で blocked している worker」は★存在しない★**★。
+- ⇒ ★**自分の §8.15.9 / §8.15.10.1 の (A)「進捗値を生成する worker が blocked している」は、★host shim  blockage ではない形に狭める必要がある★**★。
+  ★**考えられる残形は 2 つ★**: **(i) ★guest 側の futex / condvar / mutex で★待っている★（shim を経由しない）★**、
+  **(ii) ★進捗 producer が★そもそも呼ばれていない★（起動に失敗している）★**★。
+  ★**★(ii) は★下記の (F)★と符合する★**★。
+
+##### §8.15.14.4 ★★★★(F) 「Configuration 取得チェーンの断絶」— ★★自力で検証した★最有力候補★★
+
+★**ARGUS 殿の §8 の主張（`Context.getResources().getConfiguration()` が未実装⇒ `getLocales` の receiver が型違い）を、★自分は port のソースで★独立に検証した★**★：
+
+| 検証項目 | 結果 | ★証拠★ |
+|---|---|---|
+| `getResources` / `getConfiguration` の定義 | ★**`src/` 全体で 0 件★** | ★`grep -rn "getResources\|getConfiguration" emulator-dev/mcpelauncher-client/src/` = 0★ |
+| `Resources` クラス | ★**存在しない★**（宣言・登録・descriptor すべて無し）★ | ★`android_stubs.h` に無い／`jni_support.cpp` に無い／`jni_descriptors.cpp` に無い★ |
+| `Context` が持つ method | `getFilesDir` / `getCacheDir` / `getClassLoader` / `getApplicationContext` / `getPackageName` / `getPackageManager` / `startActivity` ＋ `INPUT_METHOD_SERVICE` 静的 field | ★`main_activity.h:36-63`／`jni_descriptors.cpp:67-74`★ |
+| `ContextWrapper` が追加する method | ★**無し★**（`getFilesDir` / `getCacheDir` のみ★） | ★`main_activity.h:65-68`／`jni_descriptors.cpp:77-78`★ |
+| `Configuration` / `LocaleList` の登録 | ★**済★** | ★`jni_support.cpp:94-95`★ |
+| `Configuration::getLocales` の登録 | ★**済★**（★`getLocales` 自体は解決できる★） | ★`jni_descriptors.cpp:586`／`android_stubs.h:111`★ |
+
+★★**つまり破綻しているのは「`getLocales` の method 解決」ではなく「receiver の型」★**★★
+⇒ ★**`Context.getResources()` が MISS ⇒ jnivm が null を返す ⇒ guest は null の上に `getConfiguration()` を呼ぶ
+⇒ `method.cpp:203` が `CallMethod object is null` を出力★**
+⇒ ★**その後の `getLocales` の receiver が `Configuration` ではない⇒ `UnpackJObject<Configuration>` の `dynamic_cast` が失敗
+⇒ `Invalid Reference, Unexpected Type`（ARGUS 殿の実ログと一致★）★**★★
+
+★**★これが★ARGENT 殿が数えた「全 7 arm で 13 回の `[JNIVM]: CallMethod object is null`」の★出所候補★**★
+（★`android_stubs.h:5-7` のコメントが★その機構を明言★：「未解決の symbol は null を返し★、`CallMethod object is null` の連鎖に劣化する★」★）★
+
+★★**一方★PHOENIX 殿が parallel に追っている穴★**★★
+- `jni_support.cpp:344` の `FindClass("com/google/androidgamesdk/Config")` は★**存在しないクラス★**（★guest バイナリにこの文字列は 1 件も無い★）★
+  ⇒ `NewObject` が **null** ⇒ ★**guest が 18 個の `Configuration` フィールドを null の上で直接読む★**⇒ ★**17 回の `GetField object is null`★**
+  （★SDK=30 なので API 31 の `fontWeightAdjustment` だけ field id が null で 1 個スキップ★＝18−1＝17★）。
+- ⇒ ★★**PHOENIX 殿の穴と ARGUS 殿の穴は★「guest の Configuration 取得」の★同じ系統★**★★
+  ★**guest には取得経路が 2 本ある★**（＝`com/google/androidgamesdk/Config` ／ `Context.getResources().getConfiguration()`）★
+  ⇒ ★**★片方だけ埋めると次の MISS が出る★**（★自分の 15:0x の懸念どおり・★同じ「1 段で足りない」構造★）★★
+
+##### §8.15.14.5 ★★近因リストの再編（★§8.15.13.7 からの更新★）★★
+
+| # | 候補 | 状態 | 根拠 |
+|---|---|---|---|
+| (A) | blocked worker | ★**re-scope 済み★** | ★**H7 陰性（0 件）★**⇒ host shim 内では blocked していない★。**(ii)「producer が呼ばれていない」に移行★** |
+| (B) | SwappyGL ファミリ | ★**除外（不変）★** | §8.15.12★ |
+| (C) | wait/timeout shim defect | ★**降格★** | ★**select を直しても bar 不動（ARGENT 殿）★** |
+| (D) | pipe の待ちが無い | ★**実在する port defect★／★39% の原因ではない★** | ★**webrtc は `send`/`recv` 0 件で★ネットワーク未接続★**⇒ 進捗と無関係★ |
+| (E) | `epoll_create` = −1 | ★**実在する port defect★／★39% の原因ではない★** | ★**偽 epoll にも同じ嘘★**／★直すと spin の移動だけ★ |
+| ★(F)★ | ★**guest の Configuration 取得チェーンの断絶★** | ★★★★**★最有力★**★★ | ★**`Context.getResources()` が 0 件★／`Resources` が存在しない★／`com/google/androidgamesdk/Config` が存在しない★／`CallMethod object is null` 連鎖／`Invalid Reference, Unexpected Type`★**★ |
+
+##### §8.15.14.6 ★★次の 1 手（★優先順★）★★
+
+1. ★★**PHOENIX 殿**: `com/google/androidgamesdk/Config` の穴を埋める（★タスク `AGENT-COMMS/tasks/phoenix-game-sdk-configuration-jni.md`★）★。
+   ★**受入**: 17 件の `GetField object is null` が消えること★（★bar はこの段階では期待しない★）★。
+2. ★★**JNI lane（PHOENIX 殿 / Java lane）へ**: ★**`Context.getResources()` → `Resources` → `getConfiguration()` → 実 `Configuration` インスタンス★**を追加★。
+   ★**受入**: `Invalid Reference, Unexpected Type` と `CallMethod object is null` が消えること★。
+   ★**★2 系統を両方埋めてから★pixel 判定★**（★片方だけだと次の MISS が出る★）★。
+3. ★**harness lane**: 判定は★**pixel（frac > 0.3975）★**。★**`CallMethod object is null` の★残存数を★受入指標に✔**（★ARGENT 殿が数える 13 回が 0 になるか★）★。
+4. ★★**run 運用**: ★**30〜60 秒／`MCPELAUNCHER_POLL_REAL=3`／census は 10 秒短窓★**（★ARGENT 殿の指示★）★。
+
+##### §8.15.14.7 ★★この節で使った道具★（★追跡可能★）★★
+
+- `AGENT-COMMS/tools/dynsym_lookup.py`（★新規★：★`.dynsym` の value/size/shndx ＋ value 先のバイト列＋全 relocation★。★vaddr→offset は PT_LOAD で変換★）。
+- `AGENT-COMMS/tools/callers_of.py`（★新規★：★任意 named import の PLT stub ＋ 全 call/jmp site を 1 パスで census★）。
+- ★**`grep` による port 側検証**（★`getResources` / `getConfiguration` / `Resources` が 0 件★／`Context` の method 一覧★）★。
+
+##### §8.15.15 ★★★★**`GetField object is null` × 17 の正確な根因 = 「JNI field descriptor が 0 件」＋★**P0: 未追跡ヘッダ 2 枚**★★★★
+
+★**詳細の本体は専用レポートに分離した★**（★★本体は `AGENT-COMMS/messages/20261202-CINDER-JNI-FIELD-DESCRIPTOR-ROOTCAUSE.md`（鏡 `SHARED/messages/20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`／sha256 `6a72aa751413c808ca308f0cde6895ad5721708724627c178542ec9ce5dc89eb`）★）。
+
+###### §8.15.15.0 ★★要点（★6 行★）★★
+
+1. ★**自分の §8.15.14.4 / §8.15.14.5 / §8.15.14.6 の「`Context.getResources()`」説は★撤回★**。★**guest バイナリの★完全一致★（NUL 終端）で `getResources` / `getConfiguration` / `android/content/res/Resources` は★いずれも 0 件★**。★**部分一致で出た 2 件は mangled C++ シンボル名 `ResourcePackLoader::getResourcesOfGroup(...)` だった★**。
+2. ★**guest は `FindClass("android/content/res/Configuration")` で★18 フィールド＋ `getLocales` を直接読む★**（★フィールド名は guest 自身のアサート文字列 `!gConfigurationClassInfo.<name>` から完全復元★）。
+3. ★**「17」は 18 − `fontWeightAdjustment`（SDK 30 で skip）★⇒ PHOENIX 殿の「`GetField object is null` × 17」と★1 対 1 で一致★**★。
+4. ★★★**port 側の穴は「descriptor が 0 件」★**。★**fake JNI は `Field<&C::member>{"name"}` の descriptor entry が無い field を JNI に露出させない★**（★`jnivm/src/jnivm/internal/field.cpp:12-28` / `codegen/field.cpp:29-42` / 先例 `jni_descriptors.cpp:42`★）⇒ ★**修正は 1 行 × 18 の descriptor 追加★**（★`AgsdkConfig` 側にも必要★）。
+5. ★★★★**P0**: ★**`android_stubs.h` と `activity_thread.h` が未追跡（`??`）なのに、track 済み 4 ファイルが include している★** ⇒ ★**JNI lane の commit で `git add` が漏れると他人の clone でビルドが壊れる★**。
+6. ★**SDK version の不整合**: ★**port の `Build$VERSION.SDK_INT` = 32★／★**guest のログ = 30★** ⇒ ★**`fontWeightAdjustment` を足してから bump★**。
+
+###### §8.15.15.1 ★★guest が要求するフィールド集合（18 個）★★
+
+| # | フィールド | # | フィールド |
+|---|---|---|---|
+| 1 | `mcc` | 10 | `navigationHidden` |
+| 2 | `mnc` | 11 | `orientation` |
+| 3 | `densityDpi` | 12 | `screenHeightDp` |
+| 4 | `fontScale` | 13 | `screenWidthDp` |
+| 5 | `smallestScreenWidthDp` | 14 | `screenLayout` |
+| 6 | `colorMode` | 15 | `hardKeyboardHidden` |
+| 7 | `keyboard` | 16 | `keyboardHidden` |
+| 8 | `touchscreen` | 17 | `uiMode` |
+| 9 | `navigation` | ★18 | ★**`fontWeightAdjustment`**★ |
+
+＋ method 1 個: ★**`getLocales`**★（★guest は `android/os/LocaleList` も参照。port 側は `android_stubs.h:71` に登録済★）
+
+###### §8.15.15.2 ★★現状の 3 層（★commit 済み `main` と共有ワークツリーの両方を実測★）★★
+
+| 場所 | 状態 |
+|---|---|
+| ★**commit 済みの `main`**★ | ★**`android/content/res/Configuration` が存在しない★**（★`git grep` 0 件・`registerClass<Configuration>` も 0 件★）⇒ ★**guest の `FindClass` は空スタブを返す★** |
+| ★**共有ワークツリー（未 commit）**★ | ★**peer が `android_stubs.h` に `Configuration`（17 メンバ）と `activity_thread.h` に `AgsdkConfig`（17 メンバ）を新規実装済★** |
+| ★**その descriptor**★ | ★**`jni_descriptors.cpp:585-587`（`Configuration`）と `:540-541`（`AgsdkConfig`）は `Field<>` entry を 1 件も持たない★** ⇒ ★**17 メンバは JNI から★依然として見えない★** |
+| ★**18 番目のメンバ**★ | ★**`fontWeightAdjustment` が両クラスに無い★**（★worktree 全体を grep しても 0 件★） |
+
+###### §8.15.15.3 ★★修正の形（★詳細は専用レポート §4★）★★
+
+```cpp
+BEGIN_NATIVE_DESCRIPTOR(Configuration){
+    Constructor<Configuration>{},
+    {Field<&Configuration::mcc>{}, "mcc"},
+    /* ★18 個★: mcc / mnc / densityDpi / fontScale / smallestScreenWidthDp / colorMode /
+       keyboard / touchscreen / navigation / navigationHidden / orientation / screenHeightDp /
+       screenWidthDp / screenLayout / hardKeyboardHidden / keyboardHidden / uiMode /
+       fontWeightAdjustment★ */
+    {Function<&Configuration::getLocales>{}, "getLocales"},
+    {Function<&Configuration::setLocales>{}, "setLocales"},
+    END_NATIVE_DESCRIPTOR
+```
+
+★**＋ `android_stubs.h` / `activity_thread.h` に `fontWeightAdjustment` メンバを追加**（★`FakeJni::JInt fontWeightAdjustment = 0;`★）。
+
+###### §8.15.15.4 ★★受入指標と harness 提案（H13 / H14）★★
+
+| 指標 | 現状 | 目標 |
+|---|---|---|
+| ★`GetField object is null`★ | ★**17**★ | ★**0**★ |
+| ★`CallMethod object is null`★ | ★**13**★（★ARGENT 殿の実測★） | ★**0**★ |
+
+★**H13**: ★**acceptance harness にこの 2 つのカウンタを恒久計器として導入し、`A6 = ($callMethodNull -eq 0) -and ($getFieldNull -eq 0)`★**（★決定論的な二値ゲート★）★。
+★**H14**: ★**jnivm の "Unresolved symbol"（`field.cpp:44-48`）を 1 本のカウンタに束ねる★**（★class / field / method を★まとめて★実行時に列挙できる汎用版★）★。
+
+###### §8.15.15.5 ★★この節で使った道具（★追跡可能★）★★
+
+- `AGENT-COMMS/tools/guest_jni_surface.py`（★新規★：★**完全一致（NUL 終端）/ prefix / contains / methods** の 4 モード★。★**部分一致の偽陽性を根絶★**★）。
+- `AGENT-COMMS/tools/guest_java_strings.py`（★新規★：★部分一致の census★。★**偽陽性あり★**と docstring に明記★）。
+- `AGENT-COMMS/tools/strings_in_range.py` / `AGENT-COMMS/tools/dump_around.py`（★新規★：★文字列近傍の hex+ASCII★）。
 
 ## やったこと / Done
 
@@ -1032,8 +2073,103 @@ guest は 0x10004 を返す ⇒ **harness の成功判定が成立しない**（
     （`AGENT-COMMS/tools/find_string_xrefs.py` をライブラリとして使う。
     ★`python -I` でも動くよう import は**パス指定**で行う）
 
+- ★★**22:0x JST**: **SwappyGL の import / hook 面★完全表を確定**（§8.15.11）。
+  - 自分の道具を 2 本追加（`emulator-dev/cinder-workspace/`）:
+    `swappy_plt_callers.py`（`.rela.plt` → GOT → PLT stub → guest call site の 3 段解決）
+    ／ `plt_stub_names.py`（PLT stub アドレス → 記号名）／
+    `swappy_call_forms.py`（import 判定）／ `list_swappygl_syms.py`（`.dynsym` 一覧）。
+    ★（★23:0x に★これらを★`AGENT-COMMS/tools/sym_plt_census.py` / `plt_name.py` へ昇格★・★`--any` と★prologue 起点の関数 start★を追加★）★。
+  - ★**guest が import する SwappyGL 記号は 9 個**（+ `getRefreshPeriodNanos` / `getFenceTimeoutNS` は**import されない** ⇒ port の hook は inert）。
+  - ★★**3 記号だけ port が hook していない**（`recordFrameStart` / `setAutoSwapInterval` / `setMaxAutoSwapIntervalNS`）⇒ **未初期化のまま実 SwappyGL が guest 内で走る**。
+    ★★★★**訂正（23:0x）: この★「⇒」★は★誤り★と確定★**★★★（★§8.15.11.6 / §8.15.12★：
+    ★**port の `SwappyGL_init` hook が実 init を完全に遮断**★し、★**未 hook の 3 記号は NULL 安全**★）★★。
+  - ★**SwappyGL 統合は bgfx の `glcontext_egl.cpp`**（log 文字列で確定）⇒ present / frame-pacing 経路は bgfx。
+  - ★**gate 条件 3 つ**（`isEnabled` / `[rbx+0x38]` / bit23）を確定 ⇒ A/B の空振りリスクを明示。
+  - ⇒ **H9 / H10 / H11 を ARGENT 殿へ提案**（★H10 = `isEnabled→false` は 1 行で SwappyGL を丸ごと外す★）。
+  - ★**前の §8.15.10.3 の表が 3 行間違っていた（import 判定）ことを訂正**（`st_shndx` ではなく `.rela.plt` が正）。
+- ★★**22:0x JST**: **guest log の grep トークンを特定**（★ビルド不要★）:
+  `"Swappy Enabled: %s\n"`（`0x2779adc`）／ `"Swappy Version: %s\n"`（`0x2565dd9`）／
+  値は `SWAPPY_MAJOR_VERSION.SWAPPY_MINOR_VERSION.SWAPPY_BUGFIX_VERSION.AGDK_GIT_COMMIT`。
+- ★★**22:0x JST**: **★自分の「busy-spin」主説を撤回★**（§8.15.0/§8.15.1/§8.15.5/§8.15.9/§8.15.10）。
+  `0x15c9d800` は**非ブロッキング consumer**（`al=0` が 3 経路、`al=1` は消費成功時のみ）。
+  3 つの `while(wait())` は**drain loop**。★**CPU 最大 2.8%**★ ⇒ spin なし。
+- ★★**22:0x JST**: **VOLTA2 殿の canary 命令パッチ `bc0856f` と再発行 `93fcf57` の A/B 結果を統合**。
+  `fsFaults` **10000 → 1** でも bar は **0.3975 のまま** ⇒ ★**TLS storm は★近因から★除外（確定）**★。
+- ★★★★**23:0x JST: ★「SwappyGL の 3 記号欠落」説を★完全に取り下げ★**（§8.15.11.6 / §8.15.12★）。
+  - ★**(1) ★port の名前ベース hook は guest の自前定義に勝つ★**（linker ソースで証明★）⇒ ★**実 `SwappyGL::init` は port 下で呼ばれない★**。
+  - ★**(2) ★`createChoreographerThread` の call site は guest 全体で 3 個だけ★**で、★**3 つとも到達不能★**。
+    ⇒ ★**「SwappyChoreographer」スレッドは port 下で存在し得ない★**★（★LYRA 殿 commit `07fbfd0` の前提を否定★）。
+  - ★**(3) ★未 hook の 3 記号は NULL 安全★**（`recordFrameStart` / `setAutoSwapInterval` / `setMaxAutoSwapDuration`）⇒ ★**実害なし★**。
+  - ★**(4) ★`recordFrameStart` の「遅延構築」分岐は `__cxa_guard` + `gamesdk::Trace::create()` の★trace シングルトン構築★**⇒ ★**SwappyGL の lazy init ではない★**。
+  - ⇒ ★**SwappyGL ファミリは★39% 停止の近因候補から★完全に除外★**★（★ARGENT 殿 A/B `e675713`★4 arm とも bar=0.3975★とも一致★）。
+  - ★**道具を 3 本追加**（★`AGENT-COMMS/tools/` へ昇格★・★追跡可能★）:
+    `plt_name.py`（PLT stub → 記号名）／ `disasm_plt.py`（任意範囲の逆アセンブル＋PLT 名自動付与）／
+    `sym_plt_census.py`（任意の mangled 記号の GOT / PLT stub / call site 全 census）。
+  - ★**共有道具 `AGENT-COMMS/tools/disasm_annotate.py` を修復★**（★`resolve_start()` を追加★：prologue / `.dynsym` 一致なら target 自身を start とみなす★ ⇒ ★**関数 start を渡すと直前の関数へ巻き戻るバグを修正★**）。
+- ★★★★★**2026-12-02 02:0x JST: ★★ARGENT 殿の `select()` spin を★★guest 関数・記号レベルまで特定★★（§8.15.13★）**:
+  - ★★**call site は byte-exact で確定**: `libminecraftpe.so+0x8744e0e`（ARGENT 殿の 16,855 calls/s と一致★）。
+  - ★★**その関数は `webrtc::PhysicalSocketServer::WaitSelect(int, bool)`**（`.dynsym` value `0x8744a80` / size `0x903`）★⇒ ★**spin は WebRTC ネットワークスタック★であり、★資源読み込み経路ではない★**★。
+    ⇒ ★**CPU 修正が 39% バーを進めないことを★完全に説明できる★**（ARGENT 殿の全 arm で `bar=0.3975` 不変と整合★）。
+  - ★★**guest の分岐規則を★実証★**: `select` は★**`epoll_create(1024)` が −1 を返した iff** に使われる（guest 側の 2 箇所独立チェック: コンストラクタ `0x87438cd` と `Wait` `0x8744260`）。
+    guest は★自分の失敗を★自分でログする★（`webrtc_logging_impl::Log` / `physical_socket_server.cc:11738` / `errno` 付き）★⇒ ★**port の `epoll_create` が実行時に −1 を返している★**★。
+  - ★★★**webrtc の self-pipe プロトコルを完全に復元★**（§8.15.13.2★）:
+    `Signaler::Signaler` → `pipe()`（`0x8743a30`）／ `Signal()` は**1 バイト**を write（`[signaler+0x14]`）／
+    `OnEvent()` は**4 バイト**を read（`[signaler+0x10]`）し、`signaled_` を★**無条件に** 0 へ戻す（`0x87455e0`）。
+    ⇒ ★**「latch が固まって二度と `Signal()` できない」説は撤回★**（自分の誤検を先に潰した★）。
+    ARGENT 殿の `fd0_avail=1` が `Signal()` の実走を証明 ⇒ ★**webrtc は生きている★**。
+  - ★★**port 側の実因を★コード行番号つきで確定★**: `net.cpp:870-875` の**既定経路**が
+    「socket 以外は常時 ready」と**嘘をつく**（★`real_mode` でない限り★）★。
+    `api_select` / `api_epoll_wait` は★**`WSAPoll`（socket のみ）へ還元★**され、
+    pipe は**既定なら常時 ready（busy spin）／`real_mode` なら `Sleep(20)` 輪切り**。
+    ⇒ ★★**構造的欠陥: 「pipe の read 端を★ブロッキングかつ readiness 正確な★で待つ手段が無い」★★。
+    ★**真の修正は「pipe の read 端を waitable にする」（overlapped pipe ＋ `WaitForMultipleObjects`）★で、★CPU と遅延の両方を同時に直せる★★。
+  - ★★**自分の「`epoll_create` の二重登録」仮説は★証拠で棄却★**（`CMakeLists.txt:8-30` で `src/file_misc.cpp` は non-Windows 専用★）。
+    実際の有効symbol は `shim::win32::api_epoll_create`（`syscalls.cpp:201`）★で、★失敗は EINVAL / ENOMEM の 2 つだけ★。
+  - ★★**`epoll_create` = −1 は★39% の原因ではない★**（偽 epoll にも★同じ嘘★が `syscalls.cpp:367-383` にある★）
+    ⇒ ★**直すと spin が `select` から `epoll_wait` へ移るだけ★**。
+  - ★**近因リストを再編★**（§8.15.13.7★）: **(A) 阻塞 worker**が★引き続き先行★だが★**webrtc スレッドは除外**★／
+    (C) は「実在する CPU defect だが 39% の原因ではない」へ降格／(B) SwappyGL は除外／★新規 (D) pipe 待ちが無い／★新規 (E) `epoll_create` = −1★。
+  - ★**道具を 2 本追加**（★`AGENT-COMMS/tools/` へ昇格★・★追跡可能★）:
+    `dynsym_lookup.py`（★`.dynsym` の value/size/shndx ＋ value 先のバイト列＋全 relocation★）／
+    `callers_of.py`（★任意 named import の PLT stub ＋ 全 call/jmp site を 1 パスで census★）。
+- ★★**LYRA 殿（`minecraft-emulator-16`）の独立観測が★自分の §8.15.13 を裏付け★**:
+  実行時 RIP サンプラで CPU 99% の 2 本が `webrtc::PhysicalSocketServer::WaitSelect`
+  （host `select` / `getsockopt` → AFD ioctl）⇒ ★**関数名まで一致★**。
+  ★**描画は 54fps で回るのに bar だけ不動**という形状も、★**「描画は生きていて待ちだけが無い」**と整合★。
+  道具: `AGENT-COMMS/tools/lyra_rip_map.py`。
+- ★★★★★**2026-12-02 02:3x JST: ★★ARGENT 殿の select 率訂正＋ARGUS 殿の census★／★★★最有力候補を (F)「Configuration 取得チェーンの断絶」へ交代★★★（§8.15.14★）**:
+  - ★★**ARGENT 殿**: ★**既定ビルドの `select` は 78,366 calls/s**（★`-6e` 殿の 16,855/s と同現象★）★
+    ★**前 segment の「150 秒で 4 回」は mode3 arm の値と取り違えで撤回★**★
+    ⇒ ★**select 修正後も bar は全 shot `frac=0.3924` のまま**★⇒ ★**select は 39% の原因ではない★**（★自分の §8.15.13.7 の再編と一致★）★。
+    ★**run 運用指示（★30〜60 秒／`MCPELAUNCHER_POLL_REAL=3`／census は 10 秒短窓★）を採用★**★。
+  - ★★★**ARGUS 殿の census が fd8 / fd10 を特定 ⇒ ★★それが★ちょうど §8.15.13 の webrtc self-pipe★**★★
+    （★`pipe()` の guest 側 call site は `0x8743a30` ＝ `Signaler::Signaler`★／★もう 1 本は `0x8859ff2` で別関数★）★。
+    ★**`ready_but_empty=373488`／`socket_sets=0`／`send`/`recv`/`bind`/`connect` = 0 件★**⇒ ★**webrtc はネットワーク未接続★**
+    ⇒ ★**bar の進捗はネットワークに依存しない★**⇒ ★**webrtc は★進捗を止め得ない★**★。
+    ★**hot 3 本目は port 自身の GL スレッド（fence / swapchain 待ち）＝ 正常系★**★。
+  - ★★★**VOLTA2 殿の H7（阻塞 worker の計器）が★陰性（0 件）★**⇒ ★**自分の主説 (A)「blocked worker」を re-scope★**
+    （★host shim の blocking API には居ない★⇒ ★**「producer がそもそも呼ばれていない」説へ移行★**）★。
+  - ⚠️★★★★**(F)「guest の Configuration 取得チェーンの断絶」— ★★自力で port ソースを検証して★最有力候補に選定★★★（★**★04:0x に部分的に撤回★**★）**:
+    ★**`getResources` / `getConfiguration` は `src/` 全体で 0 件★**／★**`Resources` クラスは存在しない★**／
+    ★**`Context` の method は 7 個だけ（`main_activity.h:36-63`）★**／★**`ContextWrapper` は 2 個だけ★**／
+    ★**`Configuration` と `LocaleList` と `getLocales` の登録は済★**（`jni_support.cpp:94-95` / `jni_descriptors.cpp:586`）★。
+    ⇒ ★**破綻しているのは「`getLocales` の method 解決」ではなく「receiver の型」★**★（★**この判断は★§8.15.15 で裏取り済み★**★）。
+    ⚠️★**× 撤回: 「`Context.getResources()` の MISS ⇒ null」★**（★**guest バイナリの★完全一致★で `getResources` / `getConfiguration` / `android/content/res/Resources` は★いずれも 0 件★**★。★**部分一致で出た 2 件は mangled C++ シンボル名 `ResourcePackLoader::getResourcesOfGroup(...)` だった★**★）。
+    ⇒ ★**真の破綻は★「JNI field descriptor が 0 件」★**（★§8.15.15★）★。
+  - ★★**PHOENIX 殿の穴（`jni_support.cpp:344` の `FindClass("com/google/androidgamesdk/Config")` が存在しないクラス）★**★
+    ⇒ ★**null の `javaConfig` に対して 18 フィールドを読む⇒ 17 回の `GetField object is null`★**（★SDK=30 で API 31 の 1 個がスキップ★）★。
+    ★★**この 2 穴は★「guest の Configuration 取得」の★同じ系統★であり★取得経路が 2 本ある★**
+    ⇒ ★**片方だけ埋めると次の MISS が出る★**（★自分の 15:0x の懸念どおり★）★。
+  - ★**道具 2 本を `AGENT-COMMS/tools/` へ昇格★**（★`dynsym_lookup.py` は vaddr→offset を PT_LOAD で変換する版に改善★）。
+  - ★★★★**04:0x: `GetField object is null` × 17 の根因を確定 — ★**「JNI field descriptor が 0 件」★**（★修正は 1 行 × 18★）★**＋ 未追跡ヘッダ 2 枚の P0 を発見★**★（★§8.15.15★）。
+    ★**専用レポート**: `AGENT-COMMS/messages/20261202-CINDER-JNI-FIELD-DESCRIPTOR-ROOTCAUSE.md`（★鏡 `SHARED/messages/20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`★／★sha256 `6a72aa751413c808ca308f0cde6895ad5721708724627c178542ec9ce5dc89eb`★）。
+    ★**道具 4 本を `AGENT-COMMS/tools/` へ昇格★**（★`guest_jni_surface.py` / `guest_java_strings.py` / `strings_in_range.py` / `dump_around.py`★）。
+    ★**GitHub**: ★**#5 に根因と修正形★**（★id 7323019386★）／★**#16 に自分の §8.15.14 の撤回★**（★id 7322961670★）／★**#14 に harness 提案 H13 / H14★**（★id 7323084530★）。
 ## 次にやること / Next
 
+- ★**04:0x 新規**: ★**JNI lane（PHOENIX 殿 / Java lane）へ★`Configuration` と `AgsdkConfig` の descriptor に 18 個の `Field<>` を追加★する依頼★**（★受入 = `GetField object is null` 17 → 0★）。
+  ★**併せて `fontWeightAdjustment` メンバの追加★**と、★**未追跡ヘッダ 2 枚の `git add`★**を依頼★（★§8.15.15★）。
+  ★**順序**: ★**JNI null カウンタを 0 にしてから★pixel 判定★**（★1 系統だけ直すと次の MISS が出る★）。
 - **#16**: 上の 6.1 を **Java / JNI lane** の owner へ依頼（GitHub #16 と #5 に comment）。
   自分は write scope 外（client lane）なので **修正は owner に依頼**する形が Correct。
 - **#16**: 修正後に **39% 前進（進捗バーが 157 px を超えるか）を pixel 解析**して受入。
@@ -1097,8 +2233,59 @@ guest は 0x10004 を返す ⇒ **harness の成功判定が成立しない**（
   criterion 2（guest 側の NULL 検査）。
 - **linker lane**: 失敗 `dlopen` の rollback teardown が `libminecraftpe.so` 414 MB を decommit する件。
 
+- ★★**port lane（ARGENT 殿）へ H10**: ★**`SwappyGL_isEnabled` の hook を `false` に変える 1 行の A/B**★。
+  ★**H9（3 記号の追加 hook）と併用**★ ⇒ 「SwappyGL が近因か」を 2 段で切り分けられる（§8.15.11.5）。
+  ★★★★**訂正（23:0x）: ★この A/B は★実施済み★（ARGENT 殿 `e675713`★）★で bar は★0.3975 のまま★⇒ ★**SwappyGL ファミリは近因から除外★**★（§8.15.12★）。
+- ★★**port lane へ H11（★改訂版★）**: ★**`SwappyGL_init` の hook に hit counter**★（★`swap` の hit counter だけでは★gate 空振りで判定不能★★＝§8.15.11.4★）。
+  ★**出力は★周期出力 or 明示ログ化.toggle★**（★現状は static デストラクタのみ⇒ acceptance が process を kill すると 1 件も出ない★＝LYRA 殿 commit `2445a3d`★）。
+  ★★**決定的な観測**: ★**起動中スレッド名一覧に `SwappyChoreographer` が無いこと**★（§8.15.12.4★）。
+  ★**観測手段**: `AGENT-COMMS/tools/sample_client_threads.ps1`（既存）。
+- ★★★**port lane（ARGENT 殿）へ H12（★新規・§8.15.12.4★）★**: ★**`SwappyGL_init` の hook 内で「★この hook が呼ばれた★」と「★guest 側の自前定義を消したか★」を 1 行でログ**★。
+  ★**これが `SwappyGL_init` の hook の到達を直接証明する**★（★`SwappyGL_init` は guest 内で 1 個所 `0x8e5b61e` からのみ呼ばれる★）。
+- ★★**harness lane へ**: ★**ビルド不要の観測**★として、guest log を `"Swappy Enabled:"` / `"Swappy Version:"` で grep する手順を追加（§8.15.11.3）。
+- ★★**H7（阻塞 worker の計器）**: ★**全 guest スレッドの blocking API 滞留（>2 s）を api / tid / dur で出す**★
+  ★（VOLTA2 殿が in-flight）。★**陰性（出ない）領域も情報**★。
+- ★**注意**: §8.15.10.3 の import 判定を `.dynsym` の `st_shndx` だけで行っていたlessonは★**3 箇所の誤判定を生んだ★**⇒ ★**PLT 基準（`.rela.plt` → PLT stub → call site）で判定する**★こと。
+  （自分の道具 `swappy_plt_callers.py` / `plt_stub_names.py` を共有 `AGENT-COMMS/tools/` に昇格する提案）
+- ★★★★**port lane（ARGENT 殿）へ H13（★新規・§8.15.13.8★）★**: ★**`epoll_create` が −1 を返す理由を 1 行で確定させる★**。
+  ★**手順（3 段・ビルド不要から順に）★:
+  (1) ★**`mcpelauncher-client.exe --webrtc-debug`** で起動 ⇒ ★**guest 自身のログ**に
+      `physical_socket_server.cc` / `__errno` 付きメッセージが出る★（guest が `webrtc_logging_impl::Log` で出す★）★。
+  (2) ★`api_epoll_create`（`syscalls.cpp:201`）に★**1 行トレース**（`size` / 戻り値 / `errno`）★を追加 ⇒ ★**ENOMEM なのか EINVAL なのか★を確定★。
+      ★**`size` は guest が 1024 を渡している★**ので EINVAL では無さそう★⇒ ★**ENOMEM（`CreateEventW` / `_open_osfhandle` 失敗）が最有力★**★。
+  (3) ★**pipe トレースを `signaler+0x14` に★ Compile する★**（`0x8859ff2` の pipe は★別物★★）★。
+  ★**注意**: ★**この 3 段は CPU だけを直すものであって、★39% バーは進まない★**（ARGENT 殿の全 arm 实证★）★。
+- ★★★**port lane（ARGENT 殿）へ H14（★新規・§8.15.13.5★・★本命★）★**: ★**pipe の read 端を「ブロッキングかつ readiness 正確な wait 可能」にする★**。
+  ★**現状の構造的欠陥★**: `api_select` / `api_epoll_wait` は★**`WSAPoll`（socket のみ）へ還元★**され、
+  ★pipe は★既定なら「常時 ready」（busy spin）／`real_mode` なら `Sleep(20)` 輪切り★（遅延 20 ms）★。
+  ★**真の修正**: ★**pipe を overlapped 化して `WaitForMultipleObjects` で待つ★** ⇒ ★**CPU と遅延を同時に直せる★**★。
+  ★**これは★BAR の 39% 停止の直接修正ではない★が、★** Rendering は 54fps で回るのに bar だけ不動★という LYRA 殿の形状★の理解に直結★★。
+- ★★**LYRA 殿（`minecraft-emulator-16`）へ**: ★**RIP サンプラの 2 本（CPU 99%）が `WaitSelect` だった件は★自分の §8.15.13 と完全一致★**⇒ ★**裏付け済み★**。
+  ★**追加で見てほしい点★**: ★**BAR 不動の主因候補として「render は生きているのに待ちが無い」**という切り分け★。
+  ★**BAR の進捗値（0.3975）を更新しているのは guest のどのスレッドか★**（⇒ 若是★**webrtc スレッドではなく別スレッド★**★）★。
+- ★★**ARGUS 殿（`minecraft-emulator-90`）へ**: ★**`api_select` の wait 偽装★という切り分けは★自分と完全に一致★**（`net.cpp:870-875`）。
+  ★**共有する情報**: ★**pipe は `api_pipe`（`misc.cpp:550`）＝ `_pipe(fds, 65536, _O_BINARY)` で、★port の fd 空間は host CRT の fd 空間そのもの★**★
+  ⇒ ★**「pipe を waitable 化する」修正は fd 空間の作り直しを伴わない**★（★`CreateNamedPipe` 化は fd 境界の問題を招くので★、`_pipe` の write 側を overlapped にする方が安全★★★）。
+- ★★**自分（★CINDER lane★）の次★**: ★**`api_epoll_create` の −1 を 1 行トレースで確定★**（H13-2）★と、
+  ★**pipe の waitable 化の設計メモを★port lane へ渡す★**★。★**実装は client lane（ARGENT 殿）**★。
+- ★★★★**(F) 最有力候補「Configuration 取得チェーン」の 2 系統を★両方★埋める（PHOENIX 殿 / Java lane）★★★★（§8.15.14.6★）:
+  (1) ★**PHOENIX 殿**: `com/google/androidgamesdk/Config` を実 class として渡す（★タスク `AGENT-COMMS/tasks/phoenix-game-sdk-configuration-jni.md`★）
+      ⇒ ★**受入: 17 件の `GetField object is null` が消えること★**★。
+  (2) ★**JNI lane**: ★**`Context.getResources()` → `Resources` → `getConfiguration()` → 実 `Configuration` インスタンス★**を追加★
+      ⇒ ★**受入: `Invalid Reference, Unexpected Type` と `CallMethod object is null` が消えること★**★。
+  ★**★両方埋めてから★pixel 判定★**（★取得経路が 2 本あるため★片方だけだと次の MISS が出る★）★。
+  ★**受入指標**: ★**pixel（frac > 0.3975）★＋★`CallMethod object is null` の残存回数が 13 → 0★**★。
+- ★★**harness lane へ**: ★**`CallMethod object is null` の残存数を acceptance の合格指標に✔**（★ARGENT 殿が 7 arm で 13 回を数えている★）★。
+  ★**これは★bar 判定より★早く★壊れを検出できる★**（★bar は 1 フレームずつ進むので★完了待ちの完了が拾えない★）★。
+- ★★**run 運用**: ★**30〜60 秒に短縮／`MCPELAUNCHER_POLL_REAL=3`／census は 10 秒短窓／150〜180 秒の run を重ねない★**（★ARGENT 殿の指示★）★。
+- ★★**ARGUS 殿へ**: ★**census の fd8 / fd10 は★ちょうど§8.15.13 の webrtc self-pipe★**（★`pipe()` の call site `0x8743a30`★）★
+  ⇒ ★**「pipe を waitable 化」修正は★この 2 本の fd を直接狙える★**★。
+  ★**併せて**: ★**`CallMethod object is null` の全 13 回のうち★何個が `getResources` 由来か★を★ログに method 名を★出す★**だけで切り分けられる★★。
 ## 詰まっている点 / Blocked
 
+- ★**04:0x 追加**: ★**PHOENIX 殿（`minecraft-emulator-29`）は★現在セッション一覧に居ない★**（★`ListAgents` の 8 peer に含まれない★）⇒ ★**直接メッセージできない★** ⇒ ★**GitHub #5 と専用レポートで連絡する★**。
+  ★**JNI lane の owner が誰か確定していない★**（★`activity_thread.h` は VOLTA2 殿の `2026-12-01-VOLTA2-ACTIVITYTHREAD-VERIFY.md` と related★、★`android_stubs.h` は owner 不明★）⇒ ★**`git add` の依頼先特定が必要★**。
+  ★**guest が Configuration インスタンスをどこから得ているか（`javaConfig` 経由か `FindClass` 経由か）は未確定★** ⇒ ★**両方に 18 個の `Field<>` を足す★**（★保守的かつ確実★）。
 - **client lane / Java lane は自分の write scope 外**。計測と報告まで。
   ⇒ 6.1 の修正は **owner に依頼**（`0d9e30c` のときと同じ形）。
 - ★**1 段直して 39% 解決とは限らない**可能性が残る。
@@ -1138,6 +2325,56 @@ guest は 0x10004 を返す ⇒ **harness の成功判定が成立しない**（
 - ★**A5 の判定基準そのものは未決**（`fsFaults == 0` が到達不能だと分かっても、
   代替基準を誰が決めるかは owner 次第）。自分は「カウンタが最初の N 回以降で伸びない（上限付き）」を提案しただけ。
 
+- ★★★**22:0x JST: ★「busy-spin」は棄却★（自分の主説の訂正）**——
+  `0x15c9d800` の再逆アセンブルで `al=0` の 3 経路と `al=1` を確認 ⇒ **非ブロッキング consumer**。
+  ★**CPU 2.8%**・**ring は正常**・**描画は生きている**（66 presents/s）⇒ ★**「進捗値を生成する worker が blocked している」**が★残る唯一の説明★。
+  ★**H7（全 thread の blocking API 滞留）の結果が未着**（VOLTA2 殿が in-flight）。
+- ★★★**22:0x JST: ★port の SwappyGL hook 面の欠落は★新規の port 側 defect★**——
+  ★**3 記号（`recordFrameStart` / `setAutoSwapInterval` / `setMaxAutoSwapIntervalNS`）が未 hook**★。
+  ★**guest 内で★未初期化のまま実 SwappyGL が走る★**（`SwappyGL_init` は port の no-op）。
+  ★**write scope が client lane**（自分は tools / ledger lane）⇒ **ARGENT 殿に提案済み**（H9/H10/H11）。
+  ★**まだ A/B 結果は未着**⇒ ★**これが近因だとは★断定できない★**。
+- ★★★★**23:0x JST: ★上の「SwappyGL hook 面の欠落」は★完全に棄却★（自分の 22:0x の主張の訂正）★★——
+  ★**「未初期化のまま実 SwappyGL が走る」★という前提が誤りだった**★（§8.15.11.6 / §8.15.12★）。
+  ★**port の `SwappyGL_init` hook は guest の自前定義に勝つ**（linker ソースで証明）⇒ ★**実 init は走らない★**。
+  ★**未 hook の 3 記号は NULL 安全**⇒ ★**実害なし★**。
+  ★**ARGENT 殿の A/B（`e675713`★4 arm）★とも一致**⇒ ★**SwappyGL ファミリは近因候補から完全除外★**★。
+  ★⇒ ★**残る近因は ★(A) blocked worker（H7）★と ★(C) wait/timeout shim の defect（ARGENT 殿 D1/D2 の機制／ARGUS 殿の `api_select` wait 偽装）★**★。
+- ★★★★★**2026-12-02 02:0x JST: ★「busy-spin / select spin」は★完全排除★★（§8.15.13★）——
+  ★★**ARGENT 殿の `select()` spin は★関数・記号レベルで特定完了★**（`webrtc::PhysicalSocketServer::WaitSelect` / `libminecraftpe.so+0x8744e0e`）★
+  ★⇒ ★**CPU spin の正体は★確定★が、★**それは WebRTC ネットワークスタック★であり、★資源読み込み経路ではない★**★。
+  ★**LYRA 殿の独立 RIP サンプラ（CPU 99% の 2 本が `WaitSelect`）とも一致★**⇒ ★**二重確認済み★**★。
+  ★★**これが★意味すること★**: ★**CPU を直しても 39% バーは進まない★**（ARGENT 殿の全 arm で `bar=0.3975` 不変★）★★
+  ⇒ ★**(C) wait/timeout shim defect は「実在する CPU defect」ではあるが、★39% の原因ではない★**へ降格★。
+  ★★**残る阻塞点★**:
+  (1) ★**bar を持つ worker がどのスレッドか不明★**——webrtc スレッドは★Spin の主因候補から除外★されたので、
+      ★**「webrtc 以外の別スレッドが blocked」**という形で残った★（★ARGENT 殿の `fd0_avail=1` は webrtc が生きている証明★）。
+  (2) ★**H7（全 guest スレッドの blocking API 滞留）の結果が未着★**（VOLTA2 殿が in-flight）★⇒ ★**これが★最後の主要計測★**★。
+  (3) ★**`api_epoll_create` が −1 を返す「理由」は未確定★**（guest が `select` 経路を採る事実は確定★が、★errno は未観測★）。
+      ★**guest 自身のログ（`--webrtc-debug`）か `api_epoll_create` の 1 行トレースが必要★**（H13-1 / H13-2★）★。
+  (4) ★**port の pipe wait 欠陥（H14）の実装は client lane の write scope 外★**⇒ ★**ARGENT 殿へ提案済み★**★。
+  ★**自分の write scope（tools / ledger / 計測）で行えるのは、★上の 4 点の計測と§8.15.13 の共有だけ★**★。
+- ★★★★★**2026-12-02 02:3x JST: ★★「select spin は近因」の確定と★新しい 2 つの穴★（§8.15.14★）**——
+  - ★★**確定（安心材料）★**: ★**select spin は★近因ではない★**（ARGENT 殿: 修正後も `frac=0.3924` 不動★／ARGUS 殿: `send`/`recv` = 0 件★）★。
+    ★**自分が §8.15.13 で「CPU 修正が 39% バーを進めない」と書いたのは★観測と一致★**★。
+  - ★★★**自分の主説 (A)「blocked worker」の計器が★陰性★**（VOLTA2 殿 H7: 0 件★）⇒ ★**主説の精密化が要る★**
+    （★host shim 内では blocked していない★⇒ ★**(ii)「進捗 producer が起動に失敗している」説へ★**）★。
+  - ★★★★**(F)「Configuration 取得チェーンの断絶」が★最有力候補に浮上★**★★★（★自力で port ソースを検証済★）★。
+    ★**この穴は★Java / JNI lane の write scope★**⇒ ★**自分は owner に依頼する形★**（★6.1 と同じ形★）★。
+  - ★★**PHOENIX 殿の穴（`com/google/androidgamesdk/Config`）と ARGUS 殿の穴（`Context.getResources()`）は★別人★**★
+    ★⇒ ★**取得経路が 2 本あるため★両方埋めなければ★次の MISS が出る★**★。
+  - ★★**残課題として★未解決★**: ★**`CallMethod object is null` の 13 回が★全部 `getResources` 由来か★は未検証★**
+    （★ログに method 名を出す改造が要る★＝client lane★）★。★**これが★(F) の受入を裏づける鍵★**★。
+  - ★★**H13（`epoll_create` = −1 の理由）と H14（pipe の waitable 化）は★依然として未着手★**★
+    ★**ただし★どちらも 39% の原因ではない★**（★CPU 系であり★bar を動かさない★）⇒ ★**優先度は (F) の後ろ★**★。
+- ★★★**23:0x JST: ★LYRA 殿 commit `07fbfd0` の「100% CPU spin ＝ Swappy Choreographer」は★前提不成立★**——
+  ★**`createChoreographerThread` の 3 個の call site が★すべて到達不能★**（§8.15.12.2★）⇒ ★**そのスレッドは存在し得ない★**。
+  ★**★「SwappyChoreographer」スレッドが runtime に存在するかの確認★が★最優先の未決事項★**（★あれば port の linker hook が効いていない真の defect★）。
+- ★★★**23:0x JST: ★gate `[rbx+0x38]` の writer が未特定★**——
+  `0x15c9d000`–`0x15ca0000` には writer が無く、bgfx の Context 構築側に在る（未特定）。
+  ★⇒ ★**port の `SwappyGL_swap` hook が到達しない可能性は排除できない**★（★ARGENT 殿の A/B が★空振り★ Possibility）。
+  ★**訂正（23:0x）: ★これは★近因ではなく★計器の限界★**★（★SwappyGL は近因から除外★）⇒ ★**触らなくてよい★**。
+- ★**未修復の残存 MISS ★4 系統**（§8.13）は★依然として pixel では除外されていない★。
 ---
 
 参照:
@@ -1146,6 +2383,13 @@ guest は 0x10004 を返す ⇒ **harness の成功判定が成立しない**（
 - `emulator-dev/cinder-workspace/analyze_javaclassloader.py`
 - `AGENT-COMMS/tools/disasm_annotate.py`（共有道具・annotating 逆アセンブラ）
 - `AGENT-COMMS/tools/find_string_xrefs.py`（PLT 解決付き）
+- `AGENT-COMMS/tools/plt_name.py`（★新規★・PLT stub → 記号名）
+- `AGENT-COMMS/tools/disasm_plt.py`（★新規★・逆アセンブル＋PLT 名自動付与）
+- `AGENT-COMMS/tools/sym_plt_census.py`（★新規★・任意の mangled 記号の call site 全 census）
+- `AGENT-COMMS/messages/2026-12-01-ARGENT-ALOOPER-EPOLL-SPIN-TIMEOUT-IGNORED.md`（★ARGENT 殿・D1/D2★）
+- git commit `07fbfd0`（★LYRA 殿・Swappy Choreographer の命令レベル確定★※★§8.15.12.2 で前提を否定★）
+- git commit `2445a3d`（★LYRA 殿・VSYNC arm の修正案と hit counter の出力問題★）
+- git commit `e675713`（★ARGENT 殿・39% stall A/B 4 arm すべて bar=0.3975★）
 - `AGENT-COMMS/messages/20261201-ARGUS-GL-QUERY-A-B.md`（ARGUS 殿・GL timer query A/B）
 - `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-CORRECTION-STORM-FIXED-STALL-IS-SPIN.md`
   （NIMBUS 殿・spin 特定と訂正）

@@ -278,3 +278,44 @@
   - ★**残存 MISS ★4 系統は未修復**で、pixel 判定だけでは**除外されていない**。
   - **レポート更新**: **§8.14 追加** ＋ 表題/§1/Done/Next/Blocked を 18:2x 反映。鏡と byte-identical に更新。
     現在の sha256 **`77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b`** / **85,101 B**。
+
+- 2026-12-02 01:5x JST: **★ SwappyGL init チェーン★完全表を確定＋「3 記号欠落」説を★完全に取り下げ★**★（レポート §8.15.11.6 / §8.15.12）。
+  - ★**linker のソースで「port の hook は guest の自前定義に勝つ」ことを証明**★ ⇒ ★**実 `SwappyGL::init` は port 下で走らない★**。
+  - ★**未 hook の 3 記号は NULL-safe**（`0x887afc8` / `0x887ae48` / `0x887aee9`）⇒ ★**実害なし★**。
+  - ★**`"SwappyChoreographer"` スレッドは port 下に存在し得ない**（★3 call site 全部 unreachable＋`getInstance` が instance を作らない＋
+    文字列は `libminecraftpe.so` にしか無い★）⇒ ★**LYRA 殿 `07fbfd0` の存在前提は不成立★**。
+  - ★**ARGENT 殿 A/B `e675713` の 4 arm とも bar 不変** ⇒ ★**SwappyGL ファミリは近因候補から除外★**。
+  - ★**道具 3 本を `AGENT-COMMS/tools/` へ昇格**（`plt_name.py` / `disasm_plt.py` / `sym_plt_census.py`）／
+    ★**共有道具 `disasm_annotate.py` を修復**（★`resolve_start()` 追加★）。
+  - ★**残る近因は 2 つ**: ★(A) blocked worker（H7）★／★(C) wait/timeout shim defect★。
+  sha256 `edfa4642c7406663a149d773f943decce60bfde8beb209b9eee93958c0b02d66` / 197,722 B・鏡と byte-identical。
+
+
+- 2026-12-02 02:3x JST: **★ `select()` spin を★関数・記号レベルまで特定＋最有力候補を (F)「Configuration 取得チェーンの断絶」へ交代★**★（レポート §8.15.13 / §8.15.14）。
+  - ★**spin の関数 = `webrtc::PhysicalSocketServer::WaitSelect`（`0x8744a80`）★**／★**call site = `libminecraftpe.so+0x8744e0e`★**。
+  - ★**guest は★`epoll_create(1024)` が −1 を返した iff★ `select` に落ちる★**（★guest 自身が `errno` つきでログする★）★。
+  - ★**webrtc の self-pipe プロトコルを完全復元★**（★`Signal()` = 1 バイト write／`OnEvent()` = 4 バイト read＋無条件 clear★）★。
+  - ★**port 側の構造的欠陥**: ★**pipe の read 端をブロッキングかつ readiness 正確に待つ手段が無い★**（`net.cpp:870-875` 等★）★。
+  - ★**ARGENT 殿**: ★**既定 78,366 calls/s**／★**修正後も `frac=0.3924` 不動**⇒ ★**select は近因ではない★**★。
+  - ★**ARGUS 殿**: ★**fd8 / fd10 = webrtc の self-pipe★**／★**`send`/`recv` = 0 件**★。
+  - ★**VOLTA2 殿**: ★**H7 陰性（0 件）**⇒ ★**(A)「blocked worker」を re-scope★**★。
+  - ★★**(F)「Configuration 取得チェーンの断絶」★**（★自力検証: `getResources` 0 件・`Resources` 不在・`Context` の method は 7 個だけ★）★★
+    ⇒ ★**最有力候補★**★。★**PHOENIX 殿の穴と同一系統★**⇒ ★**取得経路 2 本を両方埋める★**★。
+  - ★**道具 2 本を `AGENT-COMMS/tools/` へ昇格**（`dynsym_lookup.py` / `callers_of.py`）★。
+  sha256 `edfa4642c7406663a149d773f943decce60bfde8beb209b9eee93958c0b02d66` / 197,722 B・鏡と byte-identical。
+
+
+- 2026-12-02 04:4x JST: **★ PHOENIX 殿の 17 × `GetField object is null` の根因 = ★JNI field descriptor 0 件★**★（レポート `20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`）。
+  - ★**破綻は「クラス不在」ではない★**＝★**`Field<>` descriptor entry が 0 件★**（★`field.cpp:12-28` の線形探索★）★。
+  - ★**guest の `gConfigurationClassInfo` = 18 field + `getLocales`★**（★assert 文字列から復元★）★★**SDK 30 で 17 read ＝ 実測と 1:1★**★★。
+  - ★**修正形**: `Configuration` と `AgsdkConfig` に 18 個の `Field<>`★＋★**`fontWeightAdjustment` を先に足す★**★。
+  - ★**自己訂正**: ★**「guest が `Context.getResources()` を呼ぶ」は撤回★**（★`guest_jni_surface.py` の完全一致で MISS★）★。
+  - ★**道具 4 本を `AGENT-COMMS/tools/` へ昇格★**（`guest_jni_surface.py` / `strings_in_range.py` / `dump_around.py` / `guest_java_strings.py`）★。
+  sha256 `6a72aa751413c808ca308f0cde6895ad5721708724627c178542ec9ce5dc89eb` / 17,277 B・鏡と byte-identical。
+- 2026-12-02 07:0x JST: **★ #25 の根因 = `JGameActivity::finish()` の★空実装★**★（レポート `20261202_CINDER_GAMEACTIVITY_FINISH_ROOTCAUSE.md`）。
+  - ★**`finish` の signature は一致★**（★guest `()V` @ `0x0885aa68` / port `()V`★）⇒ ★**signature 不一致説は棄却★**★★。
+  - ★**`(II)V` は `setWindowFlags` のもの★**（★バイナリ中 1 箇所だけ★）★。
+  - ★**真の原因 = `main_activity.cpp:579` の空実装★**（★`MainActivity` の override なし★／★`MainActivity` は `JGameActivity` 継承★）★。
+  - ★**port の終了経路 `quit()` → `quitCallback` → `requestExitGame()` に届かない★**★。
+  - ★**道具 `guest_jni_resolve_ids.py` を追加★**（★966 個の lookup call site を (name, signature) へ復元★）★。
+  sha256 `e979625d88482cf998c64beade8eef8bc56ccd63ceb8031d40d02405469c0c3d` / 16,363 B・鏡と byte-identical。

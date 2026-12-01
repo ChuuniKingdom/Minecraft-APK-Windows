@@ -282,6 +282,45 @@ CoHTML の license 修正（`f70ec8c`）でタイトル画面に到達し、
   - ⇒ **★自分の主説は★pixel で★棄却**（ClassLoader 経路は近因ではない）。
     **近因候補は★256 枠 consumer loop へ**。
 
+
+- **★2026-12-02 01:5x JST 追記**: 本稿の「第次の blocker = loading 39% 停止」の**近因は依然として未確定**だが、
+  ★**SwappyGL ファミリは★近因候補から完全に除外★**した。
+  （★理由 1: port の `SwappyGL_init` hook は★linker のソースで証明★して guest の自前定義に勝つ★
+  ／ ★理由 2: 未 hook の 3 記号は NULL-safe★／ ★理由 3: ARGENT 殿 A/B `e675713` の 4 arm とも bar 不動★）。
+  ★**22:0x に書いた「3 記号欠落 ⇒ 整合しない半 stub 状態」は撤回**（レポート §8.15.10.3 / §8.15.11）。
+  ★**`"SwappyChoreographer"` スレッドは port 下に存在し得ない**（★3 段で証明★）⇒
+  ★**LYRA 殿 `07fbfd0` の存在前提は不成立**。
+  ⇒ ★**残る近因は (A) blocked worker（H7）と (C) wait/timeout shim defect の 2 つ★**。
+  詳細は `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md` §8.15.11.6 / §8.15.12。
+
+
+
+- **★2026-12-02 02:3x JST 追記**: 本稿の「第次の blocker = loading 39% 停止」の**近因は依然として未確定**だが、
+  ★**CPU spin（`select`）は近因候補から★完全に除外★**した。
+  （★ARGENT 殿: select を修正しても `frac=0.3924` 不動★／ARGUS 殿: `send`/`recv` = 0 件で webrtc はネットワーク未接続★／
+  ★自分の解析: spin の関数は `webrtc::PhysicalSocketServer::WaitSelect`★＝★WebRTC ネットワークスタック★であり資源読み込み経路ではない★）
+  ★**ARGENT 殿の select 率は既定 78,366 calls/s**（★前 segment の「150 秒で 4 回」は mode3 arm の値と取り違えで撤回★）★。
+  ★**VOLTA2 殿の H7（阻塞 worker の計器）が陰性**⇒ ★**「blocked worker」説は host shim 内では成立しない★**★。
+  ★★★★**新しい最有力候補 (F): 「guest の Configuration 取得チェーンの断絶」★★★★——
+  ★**`Context.getResources()` が port に存在しない★**（★`getResources`/`getConfiguration` は `src/` 全体で 0 件★／`Resources` クラスは不在★）★
+  ⇒ ★**null が返り★以降が `CallMethod object is null` 連鎖になる★**／★**`getLocales` の receiver が `Configuration` でなく `Invalid Reference, Unexpected Type`★**★。
+  ★**PHOENIX 殿の穴（`com/google/androidgamesdk/Config`）と同一系統★**⇒ ★**取得経路が 2 本あるため★両方埋めれば★pixel 判定へ★**★。
+  詳細は `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md` §8.15.13 / §8.15.14。
+
+
+
+- **★2026-12-02 04:4x JST 追記**: ★**PHOENIX 殿の 17 × `GetField object is null` の根因を確定★**＝★**JNI field descriptor（`Field<>` エントリ）が 0 件★**★★
+  ★**破綻は「`Configuration` クラス不在」ではない★**（★クラスは登録済み★／★JNI には descriptor entry のある field しか見えない★）★★
+  ⇒ ★**修正形 = `Configuration` と `AgsdkConfig` に 18 個の `Field<>`★＋★`fontWeightAdjustment` を先に追加★**（★SDK を上げる前に★）★★
+  ★**「guest が `Context.getResources()` を呼ぶ」は撤回★**（★完全一致測定で MISS★）★★
+  詳細は `SHARED/messages/20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`。
+- **★2026-12-02 07:0x JST 追記**: ★**ARGENT 殿の #25（★guest の `finish` 要求が drop★）の根因 = `JGameActivity::finish()` の空実装★**★★
+  ★**signature は一致していた★**（★guest `()V` / port `()V`★）⇒ ★**signature 不一致説は棄却★**★★
+  ★**port の終了経路 `quit()` → `quitCallback` → `requestExitGame()` に `finish()` は繋がっていない★**★★
+  ★**本修正が 39% bar を動かす可能性は低い★**（★bar は `Configuration` 取得チェーン★＝別系統★）★★
+  詳細は `SHARED/messages/20261202_CINDER_GAMEACTIVITY_FINISH_ROOTCAUSE.md`。
+
+
 ## 次にやること / Next
 
 - **#16**: 残り 2 点を切り分け

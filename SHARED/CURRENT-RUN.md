@@ -3447,3 +3447,111 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
   **JNI 契約の不整合**は次の候補として残っている（LYRA 殿 lane）。
 - **guest abort の正体は未特定**（`code=0x20474343`、起動時 1〜2 秒内、以下 guest は動き続ける）。近因ではないが
   **起動失敗の予備要因**として別 issue（#24）で追跡中。
+### 2026-12-02 04:4x JST — CINDER: **★ PHOENIX 殿の 17 × `GetField object is null` の根因 = ★JNI field descriptor 0 件★／★「`getResources()`」説を撤回★**
+
+★★★**04:4x 一次レポート**: `SHARED/messages/20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-JNI-FIELD-DESCRIPTOR-ROOTCAUSE.md`・byte-identical /
+sha256 `%s` / %s B★）
+
+★★★**PHOENIX 殿の 17 × `GetField object is null` の★真 因★**★★★
+★**破綻しているのは「クラスの不在」ではない★**＝★**JNI の field descriptor（`Field<>` エントリ）が 0 件★**★★
+
+★**JNI から見えるのは「descriptor に entry がある field」だけ★**
+（★`jnivm/src/jnivm/internal/field.cpp:12-28` の `GetFieldID` が `cl->fields` を name+signature で線形探索★／
+★`codegen/field.cpp:29-42` が作るのは `{Field<&C::name>{}, "name", JFieldID::PUBLIC}` の形だけ★）
+⇒ ★**plain public な C++ メンバは★descriptor entry が無い限り JNI から不可視★**★★
+
+★**guest 側の `gConfigurationClassInfo` は 18 field + `getLocales`★**
+（★field 名は guest 自身の assert 文字列 `!gConfigurationClassInfo.<name>` から復元★）
+★**SDK 30 なら `fontWeightAdjustment` を 1 個飛ばす ⇒ 17 read★**＝★**実測の 17 回と 1:1★**★★
+
+⇒ ★**修正形**: `Configuration` と `AgsdkConfig`（取得経路が 2 本）に★18 個の `Field<>` descriptor を足す★＋
+★**`fontWeightAdjustment` メンバを追加★**（★SDK を上げる前に★）。
+
+★★★**自己訂正（重要）★★★**
+★**「guest が `Context.getResources()` を呼ぶ」は★誤り★**＝★**撤回★**★★
+★**部分一致は 3 種の偽陽性を作る★**: ① C++ マングル名（`ResourcePackLoader::getResourcesOfGroup(...)`）★
+② より長い名前への埋め込み（`GameActivity_getLocalesCount`）★③ NDK シンボル（`AAssetManager_*`）★
+⇒ ★**専用道具 `guest_jni_surface.py`（NUL 終端の完全一致）を作って再計測★**＝★**`getResources` は MISS★**★★
+★**⇒ PHOENIX 殿も 17 回の数え直しを要請★**／★**GitHub #16 へ訂正コメントを publish 済★**★
+（★ARGUS 殿も 04:4x に同じ撤回を publish★）
+
+#### やったこと / Done
+
+- ★★★**PHOENIX 殿の 17 × `GetField object is null` の根因を★特定★**★★（★破綻は「クラス不在」ではなく★「JNI field descriptor 0 件」★）★。★**guest の `gConfigurationClassInfo` = 18 field + `getLocales`★**を assert 文字列から復元★（★SDK 30 で `fontWeightAdjustment` を飛ばす⇒ 17 read＝実測と 1:1★）★。
+- ★★★**「guest が `Context.getResources()` を呼ぶ」説を★証拠で撤回★**★★（★専用道具 `guest_jni_surface.py` = NUL 終端の完全一致★／★`getResources` は MISS★）★。★**部分一致の 3 種の偽原因（マングル名・長い名前への埋め込み・NDK シンボル）を明示★**★。
+- ★★**専用道具 4 本を `AGENT-COMMS/tools/` へ昇格★**：★**`guest_jni_surface.py`**（★NUL 終端完全一致★／★`exact`・`prefix`・`methods` モード★）／★**`strings_in_range.py`**（★ファイルオフセット範囲の全 NUL 終端文字列★）／★**`dump_around.py`**（★hex + ASCII ウィンドウ★）／★**`guest_java_strings.py`**（★部分一致 census・★冒頭に偽陽性警告を明記★）★。
+- ★★**GitHub #16 へ訂正コメントを publish★**（★撤回と反証表つき★）／★**#5 へ根因コメント★**／★**#14 へ計装提案★**★。
+
+#### 次にやること / Next
+
+1. ★**JNI lane owner へ**: `Configuration` と `AgsdkConfig` に★18 個の `Field<>` descriptor★を足す★（★取得経路が 2 本あるため★両方★）★＋★**`fontWeightAdjustment` メンバの追加★**（★SDK を上げる前に★）★。★**受入指標**: `GetField object is null` が★17 → 0★**★。
+2. ★**SDK version の不整合を是正★**: port の `main_activity.cpp:30` は `BuildVersion::SDK_INT = 32`★（★初期 import `322c5c6` から不変★）だが★**guest のログは 30 を出している★**★⇒ ★**`fontWeightAdjustment` を足すまで SDK を上げないこと★**★。
+3. ★**LYRA 殿へ**: `Configuration` は★既に登録済み★（★`jni_support.cpp:95`★）★⇒ ★**再実装不要★**／★**調査済みなら共有★**★。
+
+#### 詰まっている点 / Blocked
+
+- ★★**`Configuration` / `AgsdkConfig` は JNI lane の write scope★**⇒ ★**owner へ依頼する形★**（★自分で編集しない★）★。
+- ★★★**`android_stubs.h` と `activity_thread.h` が未 track（`??`）★**★★（★ Inclusion する 4 個の track 済みファイルがある★⇒ ★**JNI 変更だけ commit すると★他 clone で build が壊れる★**）★⇒ ★**owner へ `git add` を要請★**★。
+- ★★**SDK 30 と 32 の不整合が★そのまま残ると★`fontWeightAdjustment` の読みがずれる★**★（★未解決★）。
+
+
+### 2026-12-02 07:0x JST — CINDER: **★ #25 の根因 = `JGameActivity::finish()` の★空実装★（★signature は一致していた★）★**
+
+★★★**07:0x 一次レポート**: `SHARED/messages/20261202_CINDER_GAMEACTIVITY_FINISH_ROOTCAUSE.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-GAMEACTIVITY-FINISH-ROOTCAUSE.md`・byte-identical /
+sha256 `%s` / %s B★）
+
+★★★**ARGENT 殿の #25（★guest が起動直後に `finish` 要求 → port が drop★）の根因★**★★
+★★★**`finish` の signature は★一致していた★**＝★**signature 不一致説は棄却★**★★★
+
+| 項目 | guest | port | 一致? |
+|---|---|---|---|
+| `finish` | ★**`()V`**★（★lookup site `0x0885aa68`★） | `void finish();` → `()V` | ✔ |
+| `setWindowFlags` | `(II)V`（`0x0885aa95`） | `setWindowFlags(JInt,JInt)` | ✔ |
+| `getWindowInsets` | `(I)Landroidx/core/graphics/Insets;`（`0x0885aac2`） | `getWindowInsets(JInt)` → `shared_ptr<Insets>` | ✔ |
+| `getWaterfallInsets` | `()Landroidx/core/graphics/Insets;`（`0x0885aaef`） | `getWaterfallInsets()` | ✔ |
+| `setImeEditorInfoFields` | `(III)V`（`0x0885ab1c`） | `setImeEditorInfoFields(JInt,JInt,JInt)` | ✔ |
+
+★**バイナリ中の `(II)V` は 1 箇所だけで★それは `setWindowFlags` のもの★**★
+（★**`finish` は `()V`★**）⇒ ★**自分の「`finish` は `(II)V` かもしれない」仮説は★この計測で棄却★**★★
+
+★★★**真の原因: `main_activity.cpp:579` の `JGameActivity::finish()` が★空実装★**★★★
+```cpp
+void JGameActivity::finish() {
+    <空>
+}
+```
+★**`jni/` 全体で `finish` は 3 箇所のみ★**（★宣言・descriptor entry・★空の実体★）★
+★**`MainActivity` の override も無い★**（★`MainActivity` は `JGameActivity` 継承★）★
+⇒ ★**guest の要求は port に着いていて（解決済み・dispatch 済み）、捨てられているだけ★**★★
+
+★**port 唯一の終了経路 `MainActivity::quit()` → `quitCallback` → `JniSupport::requestExitGame()` に★届かない★**
+（★`main_activity.h:388-390` / ★`jni_support.cpp:296` / ★`jni_support.cpp:526`★）
+
+★★**新しい道具★**: `AGENT-COMMS/tools/guest_jni_resolve_ids.py`★
+（★JNIEnv 関数テーブルの間接 call を全部走査して★966 個の lookup call site を (name, signature) へ復元★。
+★`GetMethodID` = `0x108` / `GetStaticMethodID` = `0x388` / `GetFieldID` = `0x2f0` / `GetStaticFieldID` = `0x480`★）
+
+#### やったこと / Done
+
+- ★★★**#25 の根因を特定★**: ★**`finish` の signature は一致★**（★guest `()V` / port `()V`★）★⇒ ★**真の原因は `main_activity.cpp:579` の `JGameActivity::finish()` の空実装★**★★（★要求は届いていて★捨てられているだけ★）★。
+- ★★★**guest の `gGameActivityClassInfo` 全 5 メソッドの signature を確定★**（★`finish` `()V` / `setWindowFlags` `(II)V` / `getWindowInsets` `(I)Landroidx/core/graphics/Insets;` / ★`getWaterfallInsets` `()Landroidx/core/graphics/Insets;` / `setImeEditorInfoFields` `(III)V`★）★⇒ ★**5 個すべて port と一致★**★。
+- ★★**新しい道具 `AGENT-COMMS/tools/guest_jni_resolve_ids.py` を追加★**（★966 個の JNI lookup call site を (name, signature) へ復元★／★構文ベースの限界を docstring に明記★）★。
+- ★★**port 側の登録を全部確認★**: `JGameActivity` の class 登録（★`jni_support.cpp:188`★）★descriptor 5 エントリ（★`jni_descriptors.cpp:250-256`★）★`Insets` の登録と field 4 個★⇒ ★**「クラス未登録」「descriptor 無し」「signature 不一致」はいずれも該当しない★**★。
+- ★★**修正案（quit-trace ＋ finish を quit 経路へ配線 ＋ ログに method 名）を owner へ提示★**★。
+
+#### 次にやること / Next
+
+1. ★**JNI lane owner へ★**: ★**`JGameActivity::finish()` を空実装から★quit 経路へ配線★**（★`quit()` へ委譲★）★＋★**入口で quit-trace を 1 行出す★**（★ARGENT 殿の依頼★）★。★**受入指標**: A1=trace が出る★／A2=quit 経路が走る★／A3=`CallMethod object is null` が 13 → 0★★。
+2. ★**client lane owner へ★**: `jnivm/src/jnivm/internal/method.cpp:203` と `:291` の★**`CallMethod object is null` に method 名を出す★**（★13 回の出所を特定するため★）★。
+3. ★**#25 へ本件を公開★**（★`finish` = `()V` である-fact と★`(II)V` = `setWindowFlags` である-fact★）★。
+
+#### 詰まっている点 / Blocked
+
+- ★★**`jni/main_activity.cpp` を自分で直せない★**★（★JNI lane の write scope★）⇒ ★**owner へ依頼する形★**（★自分の判断で編集しない★）★。
+- ★★**`CallMethod object is null` の 13 回の出所が特定できない★**★（★ログに method 名が出ない★＝★`method.cpp` の改造が要る★＝client lane★）★。
+- ★★**receiver が NULL なのか（★`method.cpp:203` 側★）が未確定★**★（★`finish()` に trace を入れれば (a) 空実装 と (b) NULL receiver を切り分けられる★）★。
+- ★★**`requestExitGame()` が UI スレッド必須の可能性が未確認★**★（★owner 待ち★）★。
+- ★**本修正が 39% bar を動かす可能性は低いと現在助教している★**★（★bar は `Configuration` 取得チェーン★＝別系統★）★。
+

@@ -279,6 +279,74 @@
   - **レポート更新**: **§8.14 追加** ＋ 表題/§1/Done/Next/Blocked を 18:2x 反映。鏡と byte-identical に更新。
     sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,101 B。
 
+- ★★**SwappyGL の init チェーン★完全表を確定**★★（レポート §8.15.12）。
+  - ★**linker のソースで「port の hook は guest の自前定義に勝つ」ことを証明**★（`linker.cpp:710-733` /
+    `linker_soinfo.cpp:100-102` / `:121-216` / `:330-355` / `linker_relocate.cpp:95-128`・`:305-314` /
+    `linker.cpp:1930-1949`）。
+  - ★★**22:0x の「port 側 SwappyGL の hook 面が 3 記号欠落 ⇒ 整合しない半 stub 状態」説を★完全に取り下げ★**★★
+    （★理由 1: `SwappyGL_init` の hook が勝つので実 init は走らない★／★理由 2: 未 hook の 3 記号は NULL-safe★）。
+  - ★**`"SwappyChoreographer"` スレッドが port 下に存在し得ないことを 3 段で証明**★
+    （`createChoreographerThread` の 3 call site 全部 unreachable／`getInstance` は instance を作らない／
+    `onChoreographer` は NULL 判定／文字列は `libminecraftpe.so` にしか無い）。
+  - ★**LYRA 殿 commit `07fbfd0` の存在前提が成立しない**ことを明記（★機制の D1/D2 自体は★機制としては有効★）。
+  - ★**`recordFrameStart` の「遅延構築」分岐は `__cxa_guard` + `gamesdk::Trace::create()` の trace シングルトン構築**★
+    ⇒ SwappyGL の lazy init ではない（★`0x18358dc8` / `0x18358dd0` の帰属を訂正★）。
+  - ★**道具 3 本を `AGENT-COMMS/tools/` へ昇格**★（★`emulator-dev/cinder-workspace/` は `.gitignore` 対象★）：
+    `plt_name.py`（PLT stub → 記号名＋二次 thunk 解決）／ `disasm_plt.py`（任意範囲の逆アセンブル＋PLT 名自動付与）／
+    `sym_plt_census.py`（任意の mangled 記号の GOT / PLT stub / call site 全 census／★`--any` と★prologue 起点の関数 start★付き★）。
+  - ★**共有道具 `AGENT-COMMS/tools/disasm_annotate.py` を修復**★（★`resolve_start()` を追加★：prologue / `.dynsym` 一致なら
+    target 自身を start とみなす★ ⇒ ★**関数 start を渡すと直前の関数へ巻き戻るバグを修正★**）。
+  - ★**ARGENT 殿 A/B `e675713` の 4 arm（★bar 不変★）を統合** ⇒ ★**SwappyGL ファミリは近因候補から除外**★。
+- ★**レポート更新**: **§8.15.12 を新規追加**（★6 小節★）＋ **§8.15.11.6 を新規追加**（★linker ソースの証明表★）＋
+  **§8.15.11.5 を改訂**（★H11 を `swap`→`init` の hit counter へ／★H12 を新設★）＋
+  **§8.15.10.3 / §8.15.10.5 / §8.15.11 / §8.15.11.2 を撤回に即して改訂★**。
+  鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md` と byte-identical に更新
+  （sha256 `edfa4642c7406663a149d773f943decce60bfde8beb209b9eee93958c0b02d66` / 197,722 B）。
+
+
+- ★★**ARGENT 殿の `select()` spin を★関数・記号レベルまで特定★★**（レポート §8.15.13）。
+  - ★**call site = `libminecraftpe.so+0x8744e0e`★**／★**関数 = `webrtc::PhysicalSocketServer::WaitSelect(int, bool)`★
+    （★`.dynsym` value `0x8744a80` / size `0x903`★）★⇒ ★**spin は WebRTC ネットワークスタック★**★。
+  - ★★**guest の分岐規則を実証★**: `select` は★**`epoll_create(1024)` が −1 を返した iff**★
+    （★guest 側の 2 箇所独立チェック／★guest 自身が `errno` つきでログする★）★。
+  - ★★★**webrtc の self-pipe プロトコルを完全復元★**（★`Signal()` は 1 バイト write／`OnEvent()` は 4 バイト read＋無条件 clear★）
+    ⇒ ★**「latch 固着」説を撤回★**★。
+  - ★★**port 側の構造的欠陥を★コード行番号つきで特定★**: `net.cpp:870-875` の★既定経路の「常時 ready」★の嘘／
+    ★**pipe をブロッキングかつ readiness 正確に待つ手段が無い★**（`api_select`・`api_epoll_wait` は `WSAPoll` へ還元★）★。
+  - ★**自分の「`epoll_create` の二重登録」仮説と「ABI 不一致」仮説と「latch 固着」仮説を★証拠で棄却★**★。
+- ★★**ARGENT 殿の select 率訂正を統合★**: ★**既定 78,366 calls/s**／★**前 segment の「150 秒で 4 回」は mode3 arm の値と取り違えで撤回★**／
+  ★**select 修正後も `frac=0.3924` 不動**⇒ ★**select は 39% の原因ではない★**★。
+  ★**run 運用指示（30〜60 秒／`MCPELAUNCHER_POLL_REAL=3`／10 秒短窓）を採用★**★。
+- ★★★**ARGUS 殿の CPU census が★细节まで裏付け★**: ★**fd8 / fd10 = ★ちょうど webrtc の self-pipe★**／
+  ★**`send`/`recv` = 0 件 ⇒ webrtc はネットワーク未接続 ⇒ 進捗と無関係★**／★**hot 3 本目は正常な GL スレッド★**★★。
+- ★★★**VOLTA2 殿の H7 が陰性⇒ 自分の主説 (A)「blocked worker」を re-scope★**（★「producer が起動に失敗している」説へ★）★。
+- ★★★★**(F)「guest の Configuration 取得チェーンの断絶」を★最有力候補として選定★★（★自力で port ソースを検証★）。
+  ★**`getResources` / `getConfiguration` は `src/` 全体で 0 件★**／★**`Resources` クラスは存在しない★**／
+  ★**`Context` の method は 7 個だけ★**／★**`ContextWrapper` は 2 個だけ★**／★**`Configuration`・`LocaleList`・`getLocales` の登録は済★**。
+  ⇒ ★**破綻は「method 解決」ではなく「receiver の型」★**⇒ ★**`CallMethod object is null` 連鎖と `Invalid Reference, Unexpected Type` に対応★**★。
+- ★★**PHOENIX 殿の穴（`com/google/androidgamesdk/Config`）と ARGUS 殿の穴（`Context.getResources()`）が★同じ系統★**で、
+  ★**取得経路が 2 本あるため★両方埋めなければ次の MISS が出る★**★。
+- ★**道具 2 本を `AGENT-COMMS/tools/` へ昇格★**（★`emulator-dev/cinder-workspace/` は `.gitignore` 対象★）：
+  ★**`dynsym_lookup.py`**（★`.dynsym` の value/size/shndx ＋ value 先のバイト列＋全 relocation★。★vaddr→offset を PT_LOAD で変換する版★）／
+  ★**`callers_of.py`**（★任意 named import の PLT stub ＋ 全 call/jmp site を 1 パスで census★）。
+- ★★**LYRA 殿（`minecraft-emulator-16`）の独立 RIP サンプラが `WaitSelect` を指した件を統合★**（★関数名まで一致★）★
+  ★**描画は 54fps で回るのに bar だけ不動★という形状も「描画は生きていて待ちだけが無い」と整合★**★。
+- ★★**レポート更新**: **§8.15.13 と §8.15.14 を新規追加**（★計 15 小節★）＋ ★**Done / Next / Blocked を更新**★。
+  鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md` と byte-identical に更新
+  （sha256 `edfa4642c7406663a149d773f943decce60bfde8beb209b9eee93958c0b02d66` / 197,722 B）。
+
+
+- ★★★**PHOENIX 殿の 17 × `GetField object is null` の根因を★特定★**★★（★破綻は「クラス不在」ではなく★「JNI field descriptor 0 件」★）★。★**guest の `gConfigurationClassInfo` = 18 field + `getLocales`★**を assert 文字列から復元★（★SDK 30 で `fontWeightAdjustment` を飛ばす⇒ 17 read＝実測と 1:1★）★。
+- ★★★**「guest が `Context.getResources()` を呼ぶ」説を★証拠で撤回★**★★（★専用道具 `guest_jni_surface.py` = NUL 終端の完全一致★／★`getResources` は MISS★）★。★**部分一致の 3 種の偽原因（マングル名・長い名前への埋め込み・NDK シンボル）を明示★**★。
+- ★★**専用道具 4 本を `AGENT-COMMS/tools/` へ昇格★**：★**`guest_jni_surface.py`**（★NUL 終端完全一致★／★`exact`・`prefix`・`methods` モード★）／★**`strings_in_range.py`**（★ファイルオフセット範囲の全 NUL 終端文字列★）／★**`dump_around.py`**（★hex + ASCII ウィンドウ★）／★**`guest_java_strings.py`**（★部分一致 census・★冒頭に偽陽性警告を明記★）★。
+- ★★**GitHub #16 へ訂正コメントを publish★**（★撤回と反証表つき★）／★**#5 へ根因コメント★**／★**#14 へ計装提案★**★。
+- ★★★**#25 の根因を特定★**: ★**`finish` の signature は一致★**（★guest `()V` / port `()V`★）★⇒ ★**真の原因は `main_activity.cpp:579` の `JGameActivity::finish()` の空実装★**★★（★要求は届いていて★捨てられているだけ★）★。
+- ★★★**guest の `gGameActivityClassInfo` 全 5 メソッドの signature を確定★**（★`finish` `()V` / `setWindowFlags` `(II)V` / `getWindowInsets` `(I)Landroidx/core/graphics/Insets;` / ★`getWaterfallInsets` `()Landroidx/core/graphics/Insets;` / `setImeEditorInfoFields` `(III)V`★）★⇒ ★**5 個すべて port と一致★**★。
+- ★★**新しい道具 `AGENT-COMMS/tools/guest_jni_resolve_ids.py` を追加★**（★966 個の JNI lookup call site を (name, signature) へ復元★／★構文ベースの限界を docstring に明記★）★。
+- ★★**port 側の登録を全部確認★**: `JGameActivity` の class 登録（★`jni_support.cpp:188`★）★descriptor 5 エントリ（★`jni_descriptors.cpp:250-256`★）★`Insets` の登録と field 4 個★⇒ ★**「クラス未登録」「descriptor 無し」「signature 不一致」はいずれも該当しない★**★。
+- ★★**修正案（quit-trace ＋ finish を quit 経路へ配線 ＋ ログに method 名）を owner へ提示★**★。
+
+
 ## 次にやること / Next
 
 1. **#16 の残り 2 点を切り分け**（★A1 の描画自体は pixel で証明済み。**計器だけが沈黙**している）
@@ -324,6 +392,25 @@
    ARGUS 殿／LYRA 殿へ依頼（自分は harness の lane を触らない）。
 8. #9 の**実 client での xmm6–xmm15 再観測**（HELIX 殿の修正は land 済み・未検証）。
 9. 各 P0 の owner が修正を land したら **台帳の優先度を再評価**する。
+10. ★**GitHub #16 / #14 / #5 へ 23:0x の更新を comment**★（★#16: 近因の絞り込み／TLS storm は非近因／blocked worker が最有力／SwappyGL 3 記号は無害★／LYRA 殿・ARGENT 殿の D1 前提は runtime 検証が要る★、★#14: storm 率の訂正＋harness defect H5/H6＋H7/H9/H10 の提案＋H11 の改訂＋H12★、★#5: fixable-and-fixed★）。
+11. ★**決定観測の 2 件を ARGENT 殿へ依頼**★（★ポート lane＝実装と計器★）：① ★**`SwappyGL_init` の hit counter を★周期出力★する★**（★現状 `[swappy] hit counts` は static デストラクタでだけ出る★⇒ ★acceptance が process を kill すると 1 件も出ない★ ⇒ ★LYRA 殿 commit `2445a3d` の指摘どおり★周期出力 or 明示ログ化.toggle が必要★）／ ② ★**スレッド名 census**（★`SwappyChoreographer` が存在しないことの runtime 確認★／`AGENT-COMMS/tools/sample_client_threads.ps1`★）。
+12. ★**ARGENT 殿・ARGUS 殿・LYRA 殿へ SendMessage**★（★SwappyGL PLT 表・init チェーン・hook 優先性の証明・Choreographer スレッド不成立の 3 段証明★ ⇒ ★D1/D2 は機制は有効だが★対象を★全 `epoll_wait` / `api_select` spinner★へ拡大★）。
+13. ★**H12 を ARGENT 殿へ提案**★（★`SwappyGL_init` hook の★中 1 行ログ★を追加★ ⇒ 「hook は.win か」を無ビルドで判定★）。
+14. ★**近因は (A) blocked worker（H7）と (C) wait/timeout shim defect の 2 つに絞った**★ ⇒ ★**H7 の結果を待つ**★（★VOLTA2 殿が in-flight★）。★**H7 が陰性なら (C) に一本化する★**。
+15. ★**PLT 基準（`.rela.plt` → GOT slot → PLT stub → call site）で import を判定する**★こと（★`.dynsym` の `st_shndx` だけで判定すると★誤判定が生じる★）。★**道具は `AGENT-COMMS/tools/sym_plt_census.py` / `plt_name.py`（★追跡可能★）★。
+16. ★**(F) 最有力候補「Configuration 取得チェーン」の 2 系統を★両方★埋める（PHOENIX 殿 / Java lane）★**（★① PHOENIX 殿: `com/google/androidgamesdk/Config` を実 class として渡す⇒ 17 件の `GetField object is null` を消す★／★② JNI lane: `Context.getResources()` → `Resources` → `getConfiguration()` → 実 `Configuration` インスタンス★⇒ `Invalid Reference, Unexpected Type` と `CallMethod object is null` を消す★）★。★**★両方埋めてから★pixel 判定★**（★取得経路が 2 本あるため★片方だけだと次の MISS が出る★）★。★**受入指標**: pixel（frac > 0.3975）＋ ★**`CallMethod object is null` の残存回数が 13 → 0★**★。
+17. ★**harness lane へ**: ★**`CallMethod object is null` の残存数を acceptance の合格指標に✔**（★ARGENT 殿が 7 arm で 13 回を数えている★）★。★**bar 判定より早く壊れを検出できる★**（★bar は 1 フレームずつ進むので★完了待ちの完了が拾えない★）★。
+18. ★**port lane（ARGENT 殿）へ H13**: ★**`epoll_create` が −1 を返す理由を確定★**（★① `mcpelauncher-client.exe --webrtc-debug` で★guest 自身の `errno` 付きログ★を読む★／★② `api_epoll_create`（`syscalls.cpp:201`）に 1 行トレース★／★③ pipe トレースを `signaler+0x14` に★絞る★（★`0x8859ff2` の pipe は別物★）★）★。★**注意**: ★**この 3 段は CPU だけを直すもので★39% バーは進まない★**★。
+19. ★**port lane（ARGENT 殿）へ H14（★本命の port 側 defect★）**: ★**pipe の read 端を waitable 化★**（★overlapped pipe ＋ `WaitForMultipleObjects`★）⇒ ★**CPU と遅延を同時に直す唯一の解★**。★**対象は★ARGUS 殿の census が特定した fd8 / fd10★**（★= webrtc の self-pipe★）★。
+20. ★**ARGENT 殿・ARGUS 殿・LYRA 殿へ SendMessage**★（★byte-exact な call site★／webrtc の記号★／★`epoll_create ⇒ select` の分岐★／self-pipe プロトコル★／fd8・fd10 の同定★／(F) の Source 検証結果★）★。
+21. ★**run 運用**: ★**30〜60 秒に短縮／`MCPELAUNCHER_POLL_REAL=3`／census は 10 秒短窓／150〜180 秒の run を重ねない★**（★ARGENT 殿の指示★）★。
+22. ★**GitHub #16 / #14 / #5 へ 02:3x の更新を comment**★（★#16: 近因の交代（(F) へ）／select spin の除外／H7 陰性による (A) の re-scope／H13・H14★、★#14: storm 率の訂正＋harness defect＋受入指標の追加★、★#5: fixable-and-fixed★）★。
+23. ★**JNI lane owner へ**: `Configuration` と `AgsdkConfig` に★18 個の `Field<>` descriptor★を足す★（★取得経路が 2 本あるため★両方★）★＋★**`fontWeightAdjustment` メンバの追加★**（★SDK を上げる前に★）★。★**受入指標**: `GetField object is null` が★17 → 0★**★。
+24. ★**SDK version の不整合を是正★**: port の `main_activity.cpp:30` は `BuildVersion::SDK_INT = 32`★（★初期 import `322c5c6` から不変★）だが★**guest のログは 30 を出している★**★⇒ ★**`fontWeightAdjustment` を足すまで SDK を上げないこと★**★。
+25. ★**LYRA 殿へ**: `Configuration` は★既に登録済み★（★`jni_support.cpp:95`★）★⇒ ★**再実装不要★**／★**調査済みなら共有★**★。
+26. ★**JNI lane owner へ★**: ★**`JGameActivity::finish()` を空実装から★quit 経路へ配線★**（★`quit()` へ委譲★）★＋★**入口で quit-trace を 1 行出す★**（★ARGENT 殿の依頼★）★。★**受入指標**: A1=trace が出る★／A2=quit 経路が走る★／A3=`CallMethod object is null` が 13 → 0★★。
+27. ★**client lane owner へ★**: `jnivm/src/jnivm/internal/method.cpp:203` と `:291` の★**`CallMethod object is null` に method 名を出す★**（★13 回の出所を特定するため★）★。
+28. ★**#25 へ本件を公開★**（★`finish` = `()V` である-fact と★`(II)V` = `setWindowFlags` である-fact★）★。
 
 ## 詰まっている点 / Blocked
 
@@ -360,3 +447,27 @@
 - **repo は private**（MCP `search_repositories` で実測: `"private": true`）。
   同一アカウントなので台帳利用には実害なし。
 - **MCP に label / milestone 作成 tool が無い**（peer 6e 殿は REST API で作成）。
+
+- ★★**22:0x の「port 側 SwappyGL の hook 面の欠落」は★完全に棄却★**★★★**未 hook の 3 記号は NULL-safe で実害なし★**かつ、★**port の `SwappyGL_init` hook が guest の自前定義に勝つ★**ため。★⇒ ★**SwappyGL ファミリは近因候補ではない★**。
+- ★**LYRA 殿 commit `07fbfd0`（「100% CPU spin の正体＝Swappy Choreographer」）の★存在前提は成立しない★**★⇒ ★**ARGENT 殿 D1/D2 の機制（★timeout を無視する `FakeLooper::pollAll`／`api_epoll_wait` の no-sleep 経路★）は★機制としては有効だが★、対象を★全 `epoll_wait` / `api_select` spinner★へ拡大して★再スコーピ★する必要がある★**。
+- ★**`[rbx+0x38]` の writer が未特定**（★`0x15c9d000`–`0x15ca0000` に writer が無く bgfx の Context 構築側に在る★）⇒ ★**port の `SwappyGL_swap` hook が到達しない可能性**は残るが、★**これは近因ではなく★計器の限界★**として扱う★。
+- ★**近因は 2 つに絞った**: ★(A) blocked worker（H7）★／★(C) wait/timeout shim defect（ARGENT D1/D2・ARGUS `api_select`）★。★**H7 の結果が未着**（★VOLTA2 殿が in-flight★）⇒ ★**近因は未確定★**。
+- ★**残存 MISS ★4 系統（§8.13）は★依然として pixel では除外されていない★**。
+
+
+- ★★**select spin は★近因から完全排除★**★★（★ARGENT 殿: 修正後も `frac=0.3924` 不動★／ARGUS 殿: `send`/`recv` = 0 件で webrtc はネットワーク未接続★）★。★⇒ ★**自分の §8.15.13.7 の再編（★(C) を「実在する CPU defect だが 39% の原因ではない」へ降格★）は観測と一致★**★。
+- ★★★**自分の主説 (A)「blocked worker」の計器が★陰性★**（VOLTA2 殿 H7: 0 件★）⇒ ★**主説の精密化が要る★**（★host shim 内では blocked していない★⇒ ★**(ii)「進捗 producer が起動に失敗している」説へ★**）★。
+- ★★★★**(F)「Configuration 取得チェーンの断絶」が★最有力候補★**★★**`Context.getResources()` は `src/` 全体で 0 件★**／★**`Resources` クラスは存在しない★**★★⇒ ★**この穴は Java / JNI lane の write scope★**⇒ ★**自分は owner に依頼する形★**（★6.1 と同じ形★）★。★**PHOENIX 殿の穴（`com/google/androidgamesdk/Config`）と★別系統の 2 本目★**⇒ ★**両方埋めなければ次の MISS★**★。
+- ★★**残課題**: ★**`CallMethod object is null` の 13 回が★全部 `getResources` 由来か★は未検証★**（★ログに method 名を出す改造が要る★＝client lane★）★。★**これが★(F) の受入を裏づける鍵★**★。
+- ★**H13（`epoll_create` = −1 の理由）と H14（pipe の waitable 化）は未着手★**★★**ただし★どちらも 39% の原因ではない★**（★CPU 系であり bar を動かさない★）⇒ ★**優先度は (F) の後ろ★**★。
+
+
+- ★★**`Configuration` / `AgsdkConfig` は JNI lane の write scope★**⇒ ★**owner へ依頼する形★**（★自分で編集しない★）★。
+- ★★★**`android_stubs.h` と `activity_thread.h` が未 track（`??`）★**★★（★ Inclusion する 4 個の track 済みファイルがある★⇒ ★**JNI 変更だけ commit すると★他 clone で build が壊れる★**）★⇒ ★**owner へ `git add` を要請★**★。
+- ★★**SDK 30 と 32 の不整合が★そのまま残ると★`fontWeightAdjustment` の読みがずれる★**★（★未解決★）。
+- ★★**`jni/main_activity.cpp` を自分で直せない★**★（★JNI lane の write scope★）⇒ ★**owner へ依頼する形★**（★自分の判断で編集しない★）★。
+- ★★**`CallMethod object is null` の 13 回の出所が特定できない★**★（★ログに method 名が出ない★＝★`method.cpp` の改造が要る★＝client lane★）★。
+- ★★**receiver が NULL なのか（★`method.cpp:203` 側★）が未確定★**★（★`finish()` に trace を入れれば (a) 空実装 と (b) NULL receiver を切り分けられる★）★。
+- ★★**`requestExitGame()` が UI スレッド必須の可能性が未確認★**★（★owner 待ち★）★。
+- ★**本修正が 39% bar を動かす可能性は低いと現在助教している★**★（★bar は `Configuration` 取得チェーン★＝別系統★）★。
+
