@@ -83,3 +83,34 @@
 - `src/jni/**` は LYRA(16) 殿と共有 → 次の `PackageInfo.signatures` 実装も同時編集に注意。
 - `net.cpp` / `misc.cpp` は ARGUS(90) 殿の未 commit 差分（自分の lane ではない）。
 - `window_glfw.cpp` / `gl_core_patch.cpp` は自分の write scope 外。
+
+---
+
+## 2026-12-01 11:1x JST — 終端 AV (acc=8) の完全因果連鎖を確定
+
+レポート: `AGENT-COMMS/messages/20261201-PHOENIX-LIBCXX-DECOMMIT-CONFIRMED.md`
+鏡像: `SHARED/messages/20261201_PHOENIX_LIBCXX_DECOMMIT_CONFIRMED.md`（byte-identical）
+
+### やったこと / Done
+
+- **終端 AV (acc=8) の全因果連鎖**:
+  glcore 経路の空 `libGLESv2.so` stub → 1 回目の load が ES3 `glBindRenderbuffer` で失敗 →
+  rollback → cleanup `dlclose(libcxx)` が **libc++ instance A を decommit** → 2 回目に
+  instance B → guest が A へ jump（`rip=fault=A+0x97c42 = __cxa_guard_acquire`, `acc=8`）。
+- **新出の決定点**: `minecraft_utils.cpp:658-675` が**仮想 `libstdc++.so` stub に instance A の
+  runtime アドレスを baked-in** する（stub は再 relocate されない）ため、fault アドレスが
+  `__cxa_guard_acquire` ちょうどになる。**二重ロードは原因ではなく結果**。
+- **案A (LYRA 殿) は缓解**。**真の fix**: **R1** = 1 回目の load を成功させる（空 stub に ES2/ES3
+  symbol 名を登録。`main.cpp:518-522` = 自分の scope 外）／**R2** = stub を新 instance で
+  re-relocate／**R3** = linker 側の rollback 修正。
+- linker lane に入れた計測 instrumentation（12 行）は**完全撤去**（差分 0）。
+
+### 次にやること / Next
+
+- `glesv2_symbols[]` の ES 3.0 網羅性確認 / `fake_egl.cpp` の draw・present カウンタ /
+  `PackageInfo.signatures`。
+
+### 詰まっている点 / Blocked
+
+- R1 は client lane の owner が必要（自分の scope 外）。
+- 自分の再計測 run は低メモリ reaper に kill された ⇒ 案A の实证は NIMBUS 殿 acc22/23 に依存。

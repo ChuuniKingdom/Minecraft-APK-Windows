@@ -141,3 +141,52 @@ Canonical harness: `emulator-dev/phoenix-workspace/cmd11/run_client.ps1`
   **ARGUS(90) 殿の未 commit 差分**。自分の lane ではないので push せず、peer に commit を依頼した。
 - host context version 方針（`game-window/src/window_glfw.cpp` / `gl_core_patch.cpp`）は
   自分の write scope 外。
+
+---
+
+## 2026-12-01 11:1x JST — 終端 AV (acc=8) の完全因果連鎖を確定
+
+レポート: `AGENT-COMMS/messages/20261201-PHOENIX-LIBCXX-DECOMMIT-CONFIRMED.md`
+鏡像: `SHARED/messages/20261201_PHOENIX_LIBCXX_DECOMMIT_CONFIRMED.md`（byte-identical）
+task: `AGENT-COMMS/tasks/phoenix-libcxx-decommit-rootcause.md`
+
+### やったこと / Done
+
+- **終端 AV (acc=8) の全因果連鎖を確定**（ARGENT 殿 / NIMBUS 殿の報告に未報告だった 2 段落を埋めた）:
+  1. `main.cpp:518-522` の glcore 経路は**空 `libGLESv2.so` stub**（symbol 0 個）を登録する
+  2. 1 回目の `loadMinecraftLib()` が **ES 3.0 の `glBindRenderbuffer` で relocation 失敗**
+     （`cxa4.out.txt:28`）
+  3. 失敗 rollback が libminecraftpe.so 系（+PlayFab/HttpClient/maesdk）を unmap
+  4. cleanup の `dlclose(libcxx)` → **libc++ instance A が decommit**
+     （`soinfo_free` → `munmap` → `wp_munmap` → `VirtualFree(MEM_DECOMMIT)`）
+  5. 2 回目に **libc++ instance B** が新規生成（二重ロードは**結果であって原因ではない**）
+  6. guest が A へ jump → `rip=fault=A+0x97c42 (== __cxa_guard_acquire)`, `acc=8`
+- **stale ポインタの正体**を確定（本件の新出）:
+  `minecraft_utils.cpp:658-675` が**仮想 `libstdc++.so` stub に libc++ instance A の runtime
+  アドレス（`__cxa_guard_acquire` = A+0x97c42, `_ZdlPv` 等）を baked-in** する。stub は
+  再 relocate されないため、2 回目の load が B を作っても **guard/delete だけ A を叩く**
+  ⇒ fault アドレスが `__cxa_guard_acquire` ちょうどになる理由が説明できる。
+- **案A (LYRA 殿 `minecraft_utils.cpp:1071-1135`) を「缓解」と位置づけ**、真の fix を owner 付きで提案:
+  - **R1（本命）**: 1 回目の load を成功させる = glcore 経路の空 stub にも ES2/ES3 の symbol 名を
+    登録（`main.cpp` / `gl_core_patch.cpp` = **自分の scope 外**）
+  - **R2**: 失敗→再試行時に stub を新 instance で re-relocate（port lane / LYRA 殿）
+  - **R3**: linker 側で失敗 rollback が参照中 image を munmap しないよう直す（linker lane / LYRA 殿）
+- 計測用に `mcpelauncher-linker` へ入れた `PHOENIX_TRACE` 12 行は、**証拠取得後に
+  `git checkout --` で完全撤去**（LYRA 殿 lane。差分 0）。恒久化用 patch はレポート内に提示。
+
+### 次にやること / Next
+
+- `glesv2_symbols[]` の **ES 3.0 symbol 網羅性**を guest の undefined symbol と突き合わせる（自分の lane）。
+- **draw / present カウンタ**（`fake_egl.cpp`）: 全 draw 入口 + `eglSwapBuffers` の present 回数
+  （CINDER 殿の ground truth 提案）。NIMBUS 殿 acc22/23 の「39% 停止」の**次**を A1 ゲートで判定する。
+- `PackageInfo.signatures` + `Signature.toByteArray()`（`src/jni/**`, LYRA 殿と共有）。
+
+### 詰まっている点 / Blocked
+
+- `main.cpp` / `gl_core_patch.cpp` / `game-window/` は自分の write scope 外 ⇒ **R1 は client lane の
+  owner に委ねる必要**あり（R1 は二重ロードも decommit も起きない唯一の fix）。
+- R1 の前提（glcore patch が空 stub を要求する理由 = `dlsym` の隠蔽）を未読 ⇒ 推す前に読む。
+- 自分の再計測 run（`cmd11/cxa5`）は**低メモリ reaper に kill された**。案A 適用後の实证は
+  **NIMBUS 殿 acc22/23**（licenseError=0 / A6 PASS / nullDeref=0）に依存。自発的再 run はしない。
+- **`glBindRenderbuffer` 欠落は ARGENT 殿の次タスクと同一**（BOARD 30 行目にも記載）。R1 が
+  そこを直せば rollback → decommit → 二重ロード → stale stub の**全部**が消える。
