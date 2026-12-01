@@ -1069,23 +1069,74 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
     extinfo.mcpelauncher_hooks = hooks.data();
     void* handle = linker::dlopen_ext("libminecraftpe.so", 0, &extinfo);
     if(libc) {
-        linker::dlclose(libc);
+        // LYRA 2026-12-01: kept open on purpose.
+        //
+        // In this Windows port linker::dlclose() is not a plain refcount
+        // decrement: do_dlclose() -> soinfo_unload() -> soinfo_unload_impl()
+        // -> soinfo_free() calls wp_munmap(), which on Windows is
+        // VirtualFree(MEM_DECOMMIT). The image's pages are decommitted, so
+        // any guest code that still holds an address inside it jumps into a
+        // non-executable page and dies with EXCEPTION_EXECUTE (acc=8).
+        //
+        // libc.so is a virtual stub (base=0, size=0 -> no mapped pages), but
+        // dropping it from the linker solist would make a later guest
+        // dlopen("libc.so") allocate a fresh stub without the host's libc
+        // symbols. Keeping the handle costs one refcount and nothing else.
     }
     if(libcxx) {
-        linker::dlclose(libcxx);
+        // LYRA 2026-12-01: libc++_shared.so has to stay mapped.
+        //
+        // The four runtime symbols above (_ZdlPv, __cxa_guard_acquire,
+        // __cxa_guard_release, __cxa_pure_virtual) were resolved from THIS
+        // instance and relocated into the virtual libstdc++.so, so every guest
+        // library that imports them through libstdc++.so (libfmod.so, and
+        // libminecraftpe.so through it) has the addresses of THIS instance
+        // baked into its GOT. dlclose() in this linker does not just drop the
+        // reference: soinfo_free() munmaps the image (or remaps it PROT_NONE),
+        // so unloading it leaves the guest jumping into unmapped memory.
+        //
+        // That was the terminal fault of the 2026-12-01 run:
+        //   EXCEPTION_ACCESS_VIOLATION rip=fault=libc++_shared.so+0x97c42
+        //   (0x97c42 == __cxa_guard_acquire, verified against the linker's own
+        //   relocation log: "RELO JMP_SLOT ... <- <libc++ base>+0x97c42")
+        //
+        // Keeping the handle open for the lifetime of the process is the
+        // cheapest correct fix; unloading the instance is not safe as long as
+        // guest code holds addresses inside it.
     }
     if(libstdcxx) {
-        linker::dlclose(libstdcxx);
+        // LYRA 2026-12-01: keep the virtual libstdc++.so stub registered too.
+        //
+        // It is a load_empty_library() stub (base=0, size=0) that the bridge
+        // above relocates with the four libc++ runtime addresses. dlclose()
+        // removes it from the linker solist, so a later guest
+        // dlopen("libstdc++.so") would allocate a *fresh* stub that carries
+        // none of those symbols, and its users would fail to resolve
+        // __cxa_guard_acquire / _ZdlPv. Keeping the handle open costs one
+        // refcount and nothing else (the stub has no mapped pages).
     }
     if(pairipcore) {
-        linker::dlclose(pairipcore);
+        // LYRA 2026-12-01: kept mapped on purpose (same reason as libcxx).
+        //
+        // The guest links against libpairipcore.so as well, and this handle
+        // may be the very copy it binds to. Closing it decommits the image
+        // (wp_munmap -> VirtualFree(MEM_DECOMMIT)), which would leave the
+        // guest jumping into decommitted pages on the next pairip call.
     }
     if(handle == nullptr) {
         Log::error("MinecraftUtils", "Failed to load Minecraft: %s", linker::dlerror());
     } else {
         if(fmod) {
-            // We cannot load this again, so make it static and unload it once
-            linker::dlclose(fmod);
+            // LYRA 2026-12-01: keep libfmod.so mapped as well.
+            //
+            // The old comment ("we cannot load this again, so make it static
+            // and unload it once") described the intent - keep the library
+            // around - but dlclose() unmaps the image instead of just
+            // dropping our reference. The guest's libminecraftpe.so binds its
+            // FMOD symbols to this very instance and keeps calling into it
+            // after this point, so unmapping it would turn the next FMOD call
+            // into a jump into freed pages (the same failure mode as the
+            // libc++_shared.so unload above).
         }
         for(auto&& h : hooks) {
             if(h.name) {
