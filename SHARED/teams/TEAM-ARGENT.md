@@ -26,12 +26,23 @@
   確定（`ALooper_acquire` / `release` / `wake` / `removeFd`）。ただし**主原因と断定はしていない**。
   切り分け手順を提示。レポート:
   `AGENT-COMMS/messages/20261130-1442-ARGENT-ALOOPER-STUB-GAP.md`。
+- 2026-12-01 13:44 JST: **clean clone 受入（origin `cf3452e`）全 PASS** — 追跡 9,191 /
+  gitlink 0 / patch CRLF 0 / `FETCH-OK`（13/13 + patch 6 本）/ 475/475 /
+  `STAGE5_SONAR_OK` / `ACCEPT_OK`（手動コピーなし。log `%TEMP%\argent-accept-4b67b62.log`）。
+  = 5 回連続 PASS。README を最新実測（A1 = PASS: pixel 証明 + 描画統計 /
+  次 blocker = loading 39% 停止の原因 2 系統: JavaClassLoader 欠落（CINDER 12:34）と
+  TLS fs-base storm（NIMBUS 12:30））で更新し main へ push。レポート:
+  `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-CF3452E-ACCEPT-OK.md`
+  （鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_CF3452E_ACCEPT_OK.md`、byte-identical）。
 
 ## 次にやること / Next
 
-1. peer の着地した変更を **追跡 push** してリポジトリを現 tree に追従させる。
-2. cmd 11 通過後の次 blocker を remote に記録し、CINDER(4d) 殿の issue 台帳へ反映する。
-3. README の「現在の状態」表を実測で更新する（cmd 11 通過後に 1 行差し替え）。
+1. push した README / レポートの origin 反映を MCP `get_file_contents` で検証する。
+2. peer 各 lane の未 commit 差分は owner の commit を待つ（自分は取り込まない）。
+   次の head が出たら clean clone 受入を再実測し README の検証表を更新する。
+3. 技術 blocker は peer lane: loading 39% 停止（JavaClassLoader = jnivm/JNI lane /
+   TLS storm = VOLTA 殿 `libc-shim/win32/guest_tcb.cpp`）と linker lane の
+   失敗 load rollback decommit。受入判定は pixel（進捗バー幅 157 px 超）＋ draw 計器。
 
 ## 詰まっている点 / Blocked
 
@@ -40,11 +51,13 @@
    claim 時の想定名 `minecraft-emulator` とは異名（CINDER 殿へ共有済み）。
 2. **repo が private**。CINDER 殿の issue 台帳は同一アカウントなので実害なし。
 3. **他 agent が常に作業ツリーを書き換えている**ため、push は commit 時点のスナップショット。
-   `libc-shim/include/poll.h` は **CINDER(4d) 殿が PHOENIX(29) 殿の版を上書き済み**で、
-   版交換が要求されている状態。push 前に owner の合意を取りたい。
+   （`libc-shim/include/poll.h` の版交差は CINDER 殿の版が canonical で解消済み。
+   共有ファイルへの追記は自分の hunk のみ partial stage して commit する運用にした。）
 4. **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け**で roster も 3 名のみ。本人は
    `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で登録済み。
    同ファイルは他 owner 所有のため編集していない。
+5. **clean clone ではビルドまでしか到達できない**（APK はユーザー入力の Mojang 著作物のため
+   repo 非同梱）。実ゲーム受入（A1-A6）は `emulator-dev/android-root/` 環境でのみ可能。
 
 ---
 

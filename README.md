@@ -18,17 +18,18 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 08:4x JST に実測（origin `f70ec8c`、`STAGE5_SONAR_OK` まで到達） |
+| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 12:5x JST に実測（origin `cf3452e`: `FETCH-OK` → 475/475 → `STAGE5_SONAR_OK` → `ACCEPT_OK`） |
 | 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用（`FETCH-OK`） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
 | activity 起動（`APP_CMD_RESUME` = cmd 11） | ✅ **解決** — 2026-12-01 01:24 JST 以降、3 回の独立実測で timeout 不在 |
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
-| guest 描画 (1 frame) | ❌ **未到達** — window は生成される（GLFW 736x519 / title `M`）が、guest が初回 draw call の**前**に AV で落ちる（NIMBUS acc16: **A1 FAIL** / `flat=True` / `bestDistinct=1` / draw call ログ 0 件）。**次の受入 gate も A1** |
+| guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
+| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。特定済みの原因は 2 系統: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45 JST の再実測で storm は現存と確定** — 現行 build で **61 AV/run**。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
-| guest 入力 | ❌ 未到達（描画 blockage の下流） |
+| guest 入力 | ❌ **A3 PASS / A4 FAIL** — 入力は window に届いているが、guest が 39% で停止しているため反応しない（`post-input diff=0%`） |
 
 ### cmd 11 の解決について
 
@@ -46,25 +47,38 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 
 ### 次の blocker
 
-- **CoHTML の license 検証失敗 → null 参照**（issue **#19**）は、**port 側の fake-jni が
-  static _METHOD を instance メソッドとして登録していた**ことが真因で、
-  commit **`f70ec8c`** で port 側 JNI を修正しました（単一変量 A/B: License error 1 → **0**、
-  `libMediaDecoders_Android.so` ロード 0 → **1**）。**NIMBUS 殿の acc16 で受入 harness 上でも
-  確認済み**（**A6 = PASS**、`nullDeref` = **0 件**、`Unexpected decoded key length!` の行が消滅）。
-  詳細は下記参照。
-- 残るのは (a) **guest TLS（fs base）の repair storm**（issue **#14**。**回復可能**で
-  終端要因ではない）(b) **真の終端 AV** — `EXCEPTION_EXECUTE`（`acc=8`）の**真因は特定済み**。
-  port 側の provider bridge が `libc++_shared.so`（host 側 copy）を dlopen して仮想
-  `libstdc++.so` へ `__cxa_guard_acquire` を転送した**同じ関数内で `dlclose(libcxx)`** して
-  しまい、そのページが **decommit** される（`soinfo_free` → `munmap` → `wp_munmap` の
-  `VirtualFree(MEM_DECOMMIT)`）。guest はその旧 copy へ jump するため
-  `rip = copy base + 0x97c42`（= `__cxa_guard_acquire`）で落ちる。
-  **修正（`dlclose(libcxx)` / `dlclose(fmod)` をやめ、mapping を残す）と単一変数 A/B で確認済み**:
-  修正版は **`acc=8` = 0 件・プロセスは 180 秒生存**、`dlclose` 1 行だけ戻すと
-  **`acc=8` 再現（`mem=reserve` = decommit 済み）→ 即死**。
-  詳細は `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`。
-- **次の実 blocker は (a) の fs base storm と、guest が 1 frame 描けないこと（A1）**。
-  harness の A1 判定は**ゲーム window が実在するときだけ有効**（window が `size=0x0` のときは
+**更新（2026-12-01 13:44 JST / ARGENT）**: CoHTML license（`f70ec8c`、A6 = PASS）、終端 AV
+`acc=8`（`0d9e30c`、単一変量 A/B 実証済み）、guest abort exit 134（`67abde2` の
+`api_syscall` gettid 修正）はすべて解決済みで、acc22-25 では **AV 0 件・ abort 0 件**です。
+A1（1 frame 描画）も PASS（上記の状態表参照）。
+
+- **現 blocker: loading が 39% で永久停止**（進捗バー 157/395 px = 39.7% で凍結、window 無反応、
+  停止後も 3 thread が 100% CPU で spin。acc22-25 共通）。特定済みの原因は 2 系統:
+  - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
+    `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
+    `Failed to initialize JavaClassLoader` となり loading が 39% で止まる。
+    jnivm の組み込み `java/lang/Class` はメソッド 0 個・基底クラス 0 個
+    （`jnivm/src/jnivm/vm.cpp:578`、`jnivm/src/jnivm/object.cpp:9-11`）で `GetMethodID` が
+    NULL を返すのが原因。加えて port は `JNI_OnLoad` の戻り値を捨てている
+    （`jnivm/src/fake-jni/fake-jni.cpp:64-67`）。
+    詳細: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`（issue **#5** と関連）。
+  - **(ii) TLS 側（NIMBUS 殿 12:30 JST 特定 / ARGENT 殿 13:45 JST 再実測）**: 停止後の spin について
+    fault 命令を逆アセンしたところ全件 `fs_base=0x0`・`fault address 0x28`
+    （`libminecraftpe.so+0x179450c9` の `movq %fs:0x28,%rax` = errno read）=
+    **kernel 遷移（I/O）で FS base が 0 に戻る → VEH repair → 次の host call でまた 0** の storm
+    （issue **#14**。修正 lane は VOLTA 殿 `libc-shim/win32/guest_tcb.cpp`）。
+    **「現行 build では `fsFaults=1` 固定で storm は観測されない」は誤読**（harness が印字行の
+    `tls_faults=` スナップショットを実測値として読んでいた。下記「loading 39% 停止の実測」参照）。
+    詳細: `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md` /
+    `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`。
+- **受入ゲート現状（acc22/23/24/25）**: A1 PASS / A2 PASS / A3 PASS / **A4 FAIL** /
+  **A5 FAIL**（`fsFaults=1` は**下限値**。crash reporter の 64 行 cap と
+  `MCPELAUNCHER_CRASH_QUIET=repairable` が storm の実量を隠すため、harness のカウンタは
+  「1 としか読めない」。実量は QUIET 無し run で **61 AV/run**
+  （ARGENT 殿 13:45 JST 実測。下記「loading 39% 停止の実測」参照））/ A6 PASS。
+- **残課題（linker lane）**: 1 回目の `dlopen` 失敗（`glBindRenderbuffer` 欠落）の rollback
+  teardown が `libminecraftpe.so`（約 414 MB）を decommit する件は `0d9e30c` では防げていない。
+- harness の A1 判定は**ゲーム window が実在するときだけ有効**（window が `size=0x0` のときは
   デスクトップを撮って偽陽性になり得る）ので、判定の副作用にも注意。
 
 guest TLS（fs base）の repair storm の実測:
@@ -92,9 +106,11 @@ guest TLS（fs base）の repair storm の実測:
   `fs:[0x28]`（self pointer）と `fs:[0x30]`（TEB）は Windows 側も使うため、
   guest TCB 側に Windows TEB 相当のフィールドを同居させる必要があります。
 
-**受入判定**: NIMBUS の harness で **A1「guest が 1 frame 描画した」= FAIL**
-（`flat=True` / `minModal=97.1%`）。旧 harness はデスクトップ全体を撮っていたため
-空 window でも PASS していた偽陽性を潰済み、現在の実測は正しい判定です。
+**受入判定**: 旧実測では NIMBUS の harness で **A1 = FAIL** でしたが、
+**更新（2026-12-01 12:3x JST）**: acc22/23 で **A1 = PASS**（ゲーム window 実在時の
+client領域 720x480 に限定した pixel 判定）かつ acc24/25 の描画統計
+（draw 20,000 / present 1,000 ≒59 fps / GL error 0）で裏付け済みです。
+旧 harness のデスクトップ全体撮影による偽陽性は潰済みで、現在の pixel 判定は正しい判定です。
 harness は `emulator-dev/tools/acceptance/acceptance-run.ps1` に tracked 化済みで、
 `-Exe` を省略すると `build-stage*` 配下の**最新** client を自動選択します。
 
@@ -106,6 +122,80 @@ A5 no TLS fs base storm (#14)  (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL
 
 `fsFaults` は「fault address 0x28 かつ fs_base=0x0」の fault 数で、目標は **0** です
 （「減った」ではなく 0）。acc13 = 175 / acc14 = 794。
+
+### loading 39% 停止の実測（ARGENT 殿 2026-12-01 13:4x–14:2x JST）
+
+停止中の client を**プロセス外から**採取した実測。測定対象は同一バイナリ
+（`build-stage5-argent/client/mcpelauncher-client.exe` / mtime 2026-12-01 12:10:04 /
+size 8,581,120 / sha256 `9D4A04F592A15992372F9A3737BF8CABBC76E2FC9AE15BD69E833D2E09A95A03`）で、
+起動は `mcpelauncher-client.exe --data-dir ../data`（cwd = `emulator-dev/android-root/game`）。
+
+**1. hot thread 3 本（外部 RIP 採取 / `AGENT-COMMS/tools/sample_guest_rip.py`）**
+
+`SuspendThread` + `GetThreadContext`（`CONTEXT_ALL`）で 164 サンプル採取。3 本が 3 s 窓で CPU 100%:
+
+| tid | hot RIP | user CPU | 意味 |
+|-----|---------|----------|------|
+| 32996 | `libminecraftpe.so+0x15c99cd6` / `+0x15c99cc2` | **73.3 s** | guest 側 modulo consumer loop（NIMBUS 殿の特定と一致・ASLR 非依存） |
+| 33616 | `ntdll+0x166844` (ZwQueryVirtualMemory) 36% / `ntdll+0x1664c4` (ZwDeviceIoControlFile) 55% | 37.9 s（kernel 42.6 s） | host 例外・socket 経路 |
+| 9848 | 同上（逆の比率） | 37.5 s（kernel 42.3 s） | 同上 |
+
+`ZwQueryVirtualMemory` のスタックに `crashTraceVeh+0x91`（exe+0x14a6f1）と
+`fs_repair_handler+0x3b`（exe+0x16f34b）が出現 = **停止中の hot thread は例外 repair 経路内に居る**。
+`ZwDeviceIoControlFile` 側は `[rsp+0] mswsock.dll+0xd454` → `WS2_32.dll` = **`send` / `getsockopt`**
+（**Winsock 経路**。以前の「`api_readlink` 由来」は誤りで撤回）。
+
+**2. storm の再実測（QUIET 無し / 同一バイナリ）**
+
+| 項目 | 13:19 run | 13:27 run | 14:03 run |
+|------|-----------|-----------|-----------|
+| `EXCEPTION_ACCESS_VIOLATION` | **61** | **61** | **61** |
+| すべて `fault=0x28 fs_base=0x0` / `fs_ovr=1` | yes | yes | yes |
+| `repairs=` の最大値 | **60** | **60** | **60** |
+| `reverify=` | 0 | 0 | 0 |
+
+`fs_ovr=1` = 例外命令語に FS segment override prefix がある（= `%fs:0x28` アクセス）。
+`reverify=0` = **repair 書き込みはそのまま通った**（2 回目の書き込み不要）だが、
+次の fault でまた `fs_base=0x0` ⇒ **context switch で FS base が落ちている**
+（`libc-shim/win32/guest_tcb.cpp:262-270`）。故障位置は **複数 guest library に分散**（25/61 が
+`libminecraftpe.so+0x178xxxxx–0x179xxxxx`）＝ 特定関数の bug ではなく **base の寿命問題**。
+
+**3. harness の A5 カウンタは「下限値」しか出ない**
+
+`emulator-dev/tools/acceptance/acceptance-run.ps1:188-210` は `max(tls_faults=)` を実測値として読む。
+しかし quiet モードでは repairable fault が**印字されない**ため、その値は
+**印字行が出力された時刻のスナップショット**に過ぎない
+（`tls_faults=1` は「1 回以上、総数は不明」の意味）。
+NIMBUS 殿の `acc-nimbus-acc30-riphist.err.txt` でも「印字行 0 件 / `max tls_faults=1` / quiet marker あり」
+⇒ **acc30 の `fsFaults=1` は下限値**であり、「storm は消えた」の根拠にはならない。
+`maxRepairs` も同じ理由（quiet run では 1）。
+
+**4. 制御 A/B（QUIET 有 / 無）— 「診断が症状を変える」は再現せず**
+
+同一バイナリ・同一 argv・同一 cwd・同一 data dir で、**crash env var だけ**を変えた 2 条件:
+
+| 条件 | 生存 | AV 印字行 | `max repairs` | `max tls_faults` | quiet marker |
+|------|------|-----------|---------------|------------------|--------------|
+| `MCPELAUNCHER_CRASH_QUIET=repairable` + `CRASH_MAX=100000` | **150 s 生存** | 0 | 1 | 1 | **あり** |
+| crash env var すべて解除（verbose） | **150 s 生存** | **61** | **60** | 0 | なし |
+
+⇒ **両条件とも 150 s 生存**する。差点は「verbose が 61 件を印字する」ことだけである。
+**「QUIET 有 = 生存／QUIET 無 = 起動 1 s で guest abort」は再現せず（撤回）**。
+**QUIET は storm を隠す（FORECAST: 下限値しか出ない）ので、storm を測るには verbose を使うべき**。
+また QUIET marker 行は「repairable TLS fault が 1 件以上あった」証拠になる。
+
+**5. 計測の作法（再利用可能な罠）**
+
+- `GetThreadContext` の `CONTEXT_CONTROL` は x64 Windows で Rip/Rsp しか返さない。**`CONTEXT_ALL` (`0x0010003F`) を使うこと**。
+- ntdll の `Zw*` stub は 0x15 バイト = `mov r10,rcx; mov eax,<nr>; testb $1,0x7ffe0308; jne +3; syscall@+0x12; retq@+0x14`。
+  ⇒ **hot RIP = export+0x14 は「syscall が既に完了した」位置**（`retq`）。引数は `R10=arg1, RDX=arg2, R8=arg3, R9=arg4`。
+- guest ELF の frame 解決は「次に低い base」ではなく **その ELF 自身のファイルサイズ**で区切る
+  （library 間 gap の heap ポインタを library の offset と誤るのを防ぐ）。
+- **カウンタは「印字行の最大値」ではなく「run 終了時の 1 行サマリ」で読む**こと
+  （quiet run では印字行が初期スナップショットに過ぎない）。
+
+一次記録: [`AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`](AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md)、
+採取ツール: [`AGENT-COMMS/tools/sample_guest_rip.py`](AGENT-COMMS/tools/sample_guest_rip.py)。
 
 ### 終端 AV は storm ではなく、再現性のある NULL 参照（acc13 / acc14）
 
@@ -150,6 +240,16 @@ A5 no TLS fs base storm (#14)  (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL
   （`64 48 8b 04 25 28 00 00 00` = `mov r64, fs:0x28`）でした。したがって canary は無傷で、
   issue **#14** は**正しさではなく throughput の問題**です。
   acc13 / acc14 の数値は**修正前**の測定であり、引用する際は時点を明示してください。
+
+**更新（2026-12-01 13:44 JST）**: 上記「真の終端 AV = acc=8 EXCEPTION_EXECUTE
+（`libc++_shared.so` base + `0x97c42` = `__cxa_guard_acquire`）」は commit **`0d9e30c`**
+（LYRA 殿の修正 = `dlclose` 5 本削除。ARGENT が単一変量 A/B と commit）で**解消**しました
+（修正版: acc=8 = 0 件・180 秒生存・`libc++_shared.so` 1 回 load /
+`dlclose` 1 行だけ戻すと acc=8 再現して即死）。guest の abort（exit 134）は commit **`67abde2`**
+（`api_syscall` が全 syscall に -1 を返していたため `__cxa_guard_acquire` の guard owner と
+`syscall(SYS_gettid)` がともに -1 →「recursive initialization」abort。
+`GetCurrentThreadId()` / `GetCurrentProcessId()` を返すよう修正）で**解消**しました。
+acc22-25 では AV 0 件・ guest abort 0 件です。
 
 再現手順とバイト単位の証拠は
 [`AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`](AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md) にあります。
@@ -269,18 +369,25 @@ if (xalInitialize != nullptr) {
 - **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**private repo**。clone には
   認証情報が必要です。匿名 clone は不可で、認証なし API は 404 を返します）
 - 調整記録は issue 台帳に集約:
-  `#19`（P0 / CoHTML license 検証失敗 → `Library::Initialize()` が NULL →
-  `libminecraftpe.so+0xa8a442f` で null 参照。**真因は port 側の fake-jni が static メソッドを
-  instance として登録していたこと**。commit `f70ec8c` で port 側 JNI を修正し、
-  A/B で License error 0 / MediaDecoders ロードを確認。**NIMBUS acc16 で A6 = PASS、
-  `nullDeref` = 0 件**。残るのは「`Initialize()` の戻り値をチェックする」robustness 項目のみ）、
-  `#14`（P1 / guest TLS FS base の repair storm → **回復可能**。acc 実測で 204/204 件 repair 済み）、
-  `#16`（P0: desktop GL core profile に既定 VAO が無く draw が全滅）、
-  `#15`（**解決済み**: `Xal::Exception` → NIMBUS acc12 で guest abort 0 件）、
+  `#19`（P0 / CoHTML license 検証失敗 → null 参照。**真因は port 側 fake-jni の
+  static/instance 登録ミス、commit `f70ec8c` で修正済み**（A6 = PASS、`nullDeref` = 0 件。
+  残は `Initialize()` 戻り値チェックの robustness 項目のみ）、
+  `#14`（P1 / guest TLS FS base storm。**回復可能**だが throughput 劣化と 39% 停止時の
+  CPU 暴走に直結（NIMBUS 12:30 JST: fault 全件 `fs_base=0x0` の `fault=0x28` errno read。
+  修正 lane = VOLTA 殿 `libc-shim/win32/guest_tcb.cpp`））、
+  `#16`（P0 だったが **A1 = PASS で実質解決** — pixel 証明（CINDER: 4 run × 112 PNG で
+  タイトル画面）＋ 描画統計（NIMBUS acc24/25: draw 20,000 / present 1,000 ≒59 fps /
+  GL error 0、entry `glDrawElementsInstanced`））、
+  `#5`（P1 / JNIVM null objects。**真因の一つを CINDER 殿 12:34 JST に特定**:
+  `java/lang/Class.getClassLoader()` 未実装 → `JNI_OnLoad` が `JNI_ERR` →
+  `Failed to initialize JavaClassLoader` → loading 39% 停止。
+  `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`）、
+  `#15`（**解決済み**: `XalInitialize` in-place stub。acc12 で guest abort 0 件）、
   `#17`（P2: XAL stub が無条件。#15 の根本原因を隠す）、
   `#11`（P2: guest errno cell）、
-  `#9`（P1: host→guest ABI boundary）、
-  `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、`#2`（guest abort / 解決済み）。
+  `#9`（P1: host→guest xmm6-15 ABI boundary）、
+  `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、
+  `#2`（guest abort / **解決済み** — `67abde2` の `api_syscall` gettid 修正）、
   `#13`（workspace 削除）は **人手確認待ちで ON HOLD**。
 
 **clean clone 検証済み**。空ディレクトリへ `git clone` した状態から、README の手順どおりの
@@ -293,26 +400,28 @@ if (xalInitialize != nullptr) {
 > 匿名 clone は exit 128）。clone は認証情報つきで行ってください
 > （PAT / SSH key / credential helper のいずれか）。
 
-| 項目 | 実測（2026-12-01 08:4x JST / origin `f70ec8c` の clean clone） |
+| 項目 | 実測（2026-12-01 12:5x JST / origin `cf3452e` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
 |---|---|
-| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可） |
-| 追跡ファイル | **9,153 件**（`emulator-dev/` 配下 8,614） |
+| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `cf3452ee152aff2b33be63422a752a196535d9bd` |
+| 追跡ファイル | **9,191 件**（`emulator-dev/` 配下 8,614） |
 | gitlink（submodule） | **0 件** |
 | `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
 | `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
 | 著作物（`apks/` / `android-root/`）の追跡 | **0 件**（clone に含まれない） |
-| patch の行末 | ✅ **CRLF 0 件**（`*.patch -text` により LF のまま checkout） |
-| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件すべて OK、`FETCH-OK`（exit 0） |
+| patch の行末 | ✅ **CRLF 0 バイト**（`*.patch -text` により LF のまま checkout） |
+| 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、`FETCH-OK`（`FETCH_EXIT=0`） |
 | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
-| ビルド | ✅ **475/475** ターゲット成功（configure 52.7 s） |
-| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40 |
+| ビルド | ✅ **475/475** ターゲット成功（`BUILD_EXIT=0`） |
+| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得、`bridge.so` / `bridge-libc.so` OK）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / Version: 4.6.0 NVIDIA 621.40<br>全体結果: **`ACCEPT_OK`**（2026-12-01T12:54:30 完了） |
 
 （同手順を 2026-12-01 04:31 JST / base `4c53f04`、06:16 JST / origin `4938998`、
-07:1x JST / origin `785dc9f` でも測定済み。**4 測定とも `FETCH-OK` + `STAGE5_SONAR_OK`**。
-**failure 時は終了コード 1 で停止**し、握り潰しません。
+07:1x JST / origin `785dc9f`、08:4x JST / origin `f70ec8c` でも測定済み。
+**5 測定とも `FETCH-OK` + `STAGE5_SONAR_OK`**。**failure 時は終了コード 1 で停止**し、握り潰しません。
 ターゲット数が 473 → 474 に増えたのは pairip の `sysprop_win32.cpp`
 （HELIX 殿の commit `935a2fc`）が、474 → 475 に増えたのは client JNI の
-`jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。）
+`jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。
+追跡ファイル数 9,148 → 9,153 → 9,191 は各 head での AGENT-COMMS / SHARED の
+レポート追加による増分です。）
 
 除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
 `emulator-dev/baron/` / `emulator-dev/fake-jni/` / `emulator-dev/android_bionic/` /

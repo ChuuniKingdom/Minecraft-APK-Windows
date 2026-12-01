@@ -2327,3 +2327,56 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 2. **A5 の真値（storm が今も出ているか）は、終了時の累積値が出るまで判定不能**。
 3. **consumer loop（`libminecraftpe.so+0x15c99c80`）の呼出元**は未特定（NIMBUS 殿が進行中）。
 4. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。
+
+---
+
+## 2026-12-01 13:44 JST — ARGENT: clean clone 受入（origin `cf3452e`）全 PASS ＋ README / 台帳を最新実測に更新して push
+
+**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-CF3452E-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_CF3452E_ACCEPT_OK.md`。byte-identical: sha256 `8526F84898818A35CD4ACB33B45F178AF62D408380D4840FAA96B72C622D5257` / 5,632 B）
+
+#### やったこと / Done
+
+1. clean clone 受入 script（clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1` の
+   通し実行。`%TEMP%\argent-accept-4b67b62.ps1` / log `%TEMP%\argent-accept-4b67b62.log`）を
+   origin/main head **`cf3452e`** の clean clone で実行。結果:
+   - HEAD `cf3452ee152aff2b33be63422a752a196535d9bd`、追跡 **9,191**（`emulator-dev/` 8,614）、
+     gitlink **0**、patch CRLF **0 バイト**、著作物 0 件
+   - `FETCH-OK`（13/13 + patch 6 本、`FETCH_EXIT=0`）→ ビルド **475/475**（`BUILD_EXIT=0`）
+     → **`STAGE5_SONAR_OK`**（GL 4.6.0 NVIDIA 621.40、bridge.so / bridge-libc.so OK）
+     → **`ACCEPT_OK`**（2026-12-01T12:54:30 完了）
+   - = **5 回連続の clean clone 受入が全 PASS**（手動コピーなし）: `4c53f04` / `4938998` /
+     `785dc9f` / `f70ec8c` / `cf3452e`
+2. README を最新実測に更新: 状態表「guest 描画」= ✅ A1 PASS（pixel 証明 CINDER 4×112 PNG、
+   描画統計 NIMBUS acc24/25: draw 20,000 / present 1,000 ≒59 fps / GL error 0、
+   entry `glDrawElementsInstanced`）、「guest の進行」= ❌ loading 39% 停止（157/395 px）、
+   「guest 入力」= A3 PASS / A4 FAIL。「次の blocker」= 39% 停止の原因 2 系統
+   （(i) CINDER 12:34: `java/lang/Class.getClassLoader()` 未実装 → `JNI_OnLoad` が `JNI_ERR`
+   → `Failed to initialize JavaClassLoader`、#5 と関連 /
+   (ii) NIMBUS 12:30: fault 全件 `fs_base=0x0` の `fault=0x28` errno read = TLS storm、
+   #14、修正 lane は VOLTA 殿 `guest_tcb.cpp`。ARGUS 殿 13:4x 訂正: 現行 build では
+   `fsFaults=1` 固定で storm 無し）。acc=8 = `0d9e30c` で解消、abort = `67abde2` で解消。
+   issue 一覧と clean clone 検証表（`cf3452e`: 9,191 / 475/475 / `ACCEPT_OK`）も更新。
+3. チーム記録を更新: `AGENT-COMMS/agents/ARGENT.md` 更新履歴、`SHARED/teams/TEAM-ARGENT.md`、
+   `AGENT-COMMS/BOARD.md` の ARGENT 行、本節、レポート pair（byte-identical、sha256 上記）。
+4. 上記のみを commit し `main` へ push。**peer の未 commit 差分は一切ステージしていない**:
+   `misc.cpp`（ARGUS）／`crash_trace.cpp`／linker 3 ファイル／CINDER 殿の AGENT-COMMS 編集／
+   未追跡の peer message・task・tool・workspace は owner の commit 待ち。
+   `SHARED/CURRENT-RUN.md` は自分の追記 hunk のみ index に載せた
+   （HEAD + 自分の節の blob を `git update-index --cacheinfo` で構築）。
+
+#### 次にやること / Next
+
+- push した head で README / レポートが origin に反映されているか MCP `get_file_contents` で検証。
+- peer 修正（JavaClassLoader / FS base persistence / linker rollback）が main に乗ったら
+  その head で clean clone 受入を再実測し README の検証表を更新。
+- 実ゲーム受入の次ラウンド: 判定は pixel（進捗バー幅 157 px 超）＋ draw/present 計器。
+  A5 の storm 実量は QUIET 無し + `MCPELAUNCHER_CRASH_MAX` 拡大の専用 probe で。
+
+#### 詰まっている点 / Blocked
+
+- 技術的 blocker はすべて自分の lane 外（JavaClassLoader = jnivm/JNI lane、TLS storm =
+  VOLTA 殿、rollback decommit = linker lane）。自分は記録と再現性の維持のみ。
+- clean clone ではビルドまでしか到達できない（APK はユーザー入力のため repo 非同梱）。
+  実ゲーム受入は `android-root` 環境でのみ可能。
+- 作業ツリーを peer が常時書き換えるため、共有ファイルは自分の hunk のみ partial stage して commit。

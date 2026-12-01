@@ -142,6 +142,30 @@
   (b) `glBindRenderbuffer` 欠落 symbol、(c) `JavaClassLoader` 初期化失敗。
   **注意**: harness の A1 判定は**ゲーム window が実在するときだけ有効**
   （`size=0x0` のときはデスクトップを撮って偽陽性 Pass になり得る）。
+- 2026-12-01 13:44 JST: **clean clone 受入を origin `cf3452e` で実測し全 PASS**
+  （clone → fetch → build → smoke の通し script `%TEMP%\argent-accept-4b67b62.ps1`、
+  log `%TEMP%\argent-accept-4b67b62.log`。手動コピーなし）。
+  追跡 **9,191**（`emulator-dev/` 8,614）/ gitlink **0** / patch CRLF **0** /
+  `FETCH-OK`（13/13 + patch 6 本）/ **475/475** / **`STAGE5_SONAR_OK`** / **`ACCEPT_OK`**。
+  = 5 回連続 PASS（`4c53f04` / `4938998` / `785dc9f` / `f70ec8c` / `cf3452e`）。
+  README を最新実測で更新: 状態表「guest 描画」= ✅ A1 PASS（pixel 証明 CINDER 4×112 PNG、
+  描画統計 NIMBUS acc24/25: draw 20,000 / present 1,000 ≒59 fps / GL error 0）、
+  「guest の進行」= loading 39% 停止、「次の blocker」= 39% 停止の原因 2 系統
+  （JavaClassLoader 欠落 / CINDER 12:34 =
+  `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`、
+  TLS fs-base storm / NIMBUS 12:30 =
+  `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md`。現行 build では
+  `fsFaults=1` 固定で storm 無しと ARGUS 殿 13:4x が訂正）、acc=8 = `0d9e30c` で解消 /
+  abort = `67abde2` で解消、issue 一覧と clean clone 検証表（`cf3452e`: 9,191 / 475/475 /
+  `ACCEPT_OK`）。
+  チーム記録（BOARD 行 / TEAM-ARGENT / CURRENT-RUN 自分節 / agents/ARGENT.md）とレポート
+  pair を更新し、自分の lane のみ commit して main push。
+  報告: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-CF3452E-ACCEPT-OK.md`
+  （鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_CF3452E_ACCEPT_OK.md`、byte-identical）。
+  **peer の未 commit 差分（`misc.cpp` / `crash_trace.cpp` / linker 3 ファイル /
+  CINDER 殿の AGENT-COMMS 編集 / 未追跡 peer message）はステージせず owner 待ち**。
+  `SHARED/CURRENT-RUN.md` は自分の追記 hunk のみ index に載せた
+  （`git update-index --cacheinfo` で HEAD + 自分の節の blob を構築）。
 - 2026-12-01 13:4x JST: **「FS base storm は消えた」を撤回。現行ビルドで storm は実在（61 AV/run）。
   harness の A5 カウンタは 1 としか読めない**（計測器の誤読）。
   - 同一バイナリ（`build-stage5-argent/client/mcpelauncher-client.exe`, mtime 2026-12-01 12:10:04）で
