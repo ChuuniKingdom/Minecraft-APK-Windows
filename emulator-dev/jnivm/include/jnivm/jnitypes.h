@@ -302,7 +302,18 @@ template<class T, class B, class orgtype> template<class Y> B jnivm::JNITypesObj
     if(obj) {
         auto clazz = obj->clazz.lock();
         if(!clazz) {
-            obj->clazz = JNITypesObjectBase<Y, B>::GetClass(env);
+            // A jnivm::Class instance's runtime class is java/lang/Class.
+            // Class objects travel as std::shared_ptr<Object> (jobject), so
+            // the static template type Y mapped them to java/lang/Object and
+            // GetObjectClass() returned the wrong class for them - the
+            // guest's MainActivity.class.getClassLoader() lookup landed on
+            // java/lang/Object and JNI_OnLoad aborted with
+            // "Failed to initialize JavaClassLoader". Stamp by dynamic type.
+            if(typeid(*obj.get()) == typeid(jnivm::Class)) {
+                obj->clazz = JNITypesObjectBase<jnivm::Class, jclass>::GetClass(env);
+            } else {
+                obj->clazz = JNITypesObjectBase<Y, B>::GetClass(env);
+            }
         }
         auto ref = (B)obj.get();
         env->localframe.front().push_back(std::move(obj));

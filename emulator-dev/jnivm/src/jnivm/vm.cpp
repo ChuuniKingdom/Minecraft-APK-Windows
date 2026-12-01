@@ -572,10 +572,59 @@ jnivm::VM::VM(bool skipInit, bool ReturnNull) : ninterface(ReturnNull ? GetNativ
 
 jnivm::VM::VM() : VM(false) {};
 
+namespace {
+	// Android's JNI_OnLoad obtains the application class loader with
+	//
+	//     MainActivity.class.getClassLoader()
+	//
+	// i.e. it calls the *instance* method getClassLoader() on a
+	// java.lang.Class instance. jnivm's builtin java/lang/Class has no
+	// methods at all, so the guest's GetMethodID() fell through to an
+	// unresolved symbol, the call returned null and the class loader
+	// stayed NULL - the guest aborted with
+	// "Failed to initialize JavaClassLoader".
+	//
+	// The class loader itself is an instance of the application's
+	// registered java/lang/ClassLoader class (the port registers it in
+	// mcpelauncher-client/src/jni/jni_support.cpp). It is looked up at
+	// call time, because the application classes are registered after the
+	// VM has been created.
+	class ClassLoaderMethodHandle : public jnivm::MethodHandle {
+	public:
+		jobject InstanceInvoke(jnivm::ENV* env, jobject obj, const jvalue* values,
+							   jnivm::impl::MethodHandleBase<jobject>) override {
+			auto clazz = jnivm::InternalFindClass(env, "java/lang/ClassLoader", false, true);
+			if(!clazz || !clazz->Instantiate) {
+				LOG("JNIVM", "java/lang/Class.getClassLoader(): no java/lang/ClassLoader registered");
+				return nullptr;
+			}
+			return JNITypes<std::shared_ptr<Object>>::ToJNIReturnType(env, clazz->Instantiate(env));
+		}
+	};
+}
+
 void VM::initialize() {
 	auto env = jnienvs[pthread_self()] = CreateEnv();
 	env->GetClass<Object>("java/lang/Object");
-	env->GetClass<Class>("java/lang/Class");
+	auto jclass = env->GetClass<Class>("java/lang/Class");
+	// java.lang.Class.getClassLoader() - the guest needs the application
+	// class loader during JNI_OnLoad to find its own Java classes.
+	{
+		std::lock_guard<std::mutex> lock(jclass->mtx);
+		auto existing = std::find_if(jclass->methods.begin(), jclass->methods.end(),
+									 [](const std::shared_ptr<Method>& m) {
+										 return !m->_static && m->name == "getClassLoader"
+											 && m->signature == "()Ljava/lang/ClassLoader;";
+									 });
+		if(existing == jclass->methods.end()) {
+			auto m = std::make_shared<Method>();
+			m->name = "getClassLoader";
+			m->signature = "()Ljava/lang/ClassLoader;";
+			m->_static = false;
+			m->nativehandle = std::make_shared<ClassLoaderMethodHandle>();
+			jclass->methods.push_back(m);
+		}
+	}
 	env->GetClass<String>("java/lang/String");
 	env->GetClass<ByteBuffer>("java/nio/ByteBuffer");
 	env->GetClass<Throwable>("java/lang/Throwable");
