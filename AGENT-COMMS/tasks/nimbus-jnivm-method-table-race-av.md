@@ -175,3 +175,42 @@ Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立し�
 - ★**AV の再現率そのものが落ちた可能性**（peer 側の JNI 面変更で起動経路が変わった）。
   旧 binary との同一 tree 比較が必要。
 - `hookManager.h` 側の同型 race は未修正（setup 時にしか起きないため優先度は低い）。
+
+## 2026-12-02 04:15 JST 追記 — 39% 側の成果（主レポート `6043f10` / `8c22a57`）と、本タスクの優先度低下
+
+### このタスク（AV の再現率）の現状
+
+- ★**Phase 1 の統計は依然として未成立**。A1 PASS 条件の run を 20 本程度積む必要がまだある。
+- ★**今回の測定で、abort（`EXCEPTION_OTHER 0x20474343`）が起動 1〜2 秒内に毎回起きる**ことが判明
+  （新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1` で fault を時刻で括る）ため、
+  **abort がある run は AV の観測対象にならない**という厄介な条件が明確になった。
+  ⇒ Phase 1 の設計は「**A1 PASS かつ abort 0** の run だけを数える」Filtering にする。
+- 自分の AV 修正（`0af69ae`）の有効性は**依然として定量的に示せていない**（回帰がないことのみ）。
+  他の作業（39% の供給源切り分け）と並走するが、**本タスクの優先度は下がった**（38% 側の進捗が大きい）。
+
+### 今回出した成果（本タスク外だが記録）
+
+- `AGENT-COMMS/messages/2026-12-02-NIMBUS-39PCT-SPLASH-HTTP-NEVER-CALLED.md`（commit `6043f10` + `8c22a57`、push 済み）
+  - ★**39% は progress rate**（`options.percent.format=%s%%`）。bar 領域は 180 s 0 px 変化、spinner は 12〜113 px 変化
+    ⇒ **描画は生存、凍結しているのは値だけ**。
+  - ★**HTTP は一度も呼ばれていない**（`Log::vlog` にレベルフィルタ無し ⇒ ログ 533 ファイルで `[HttpClient]` 0 件＝未実行）。
+  - ★**guest abort は 39% の近因ではない** ⇒ **GitHub issue #24** を新規作成（起動失敗リスクとして追跡）。
+  - ★**ポートに `java/net/*` が 1 つも無い**（登録 99 クラス中 0）＋ guest dex が参照する framework class **74 個**を列挙
+    （`emulator-dev/tools/nimbus/dex-java-surface.py`）⇒ 供給源を直した次に当たる**必修ゲート**。
+  - `POLL_REAL=3` A/B で ARGENT 殿の「select spin は 39% の原因ではない」を独立再現（bar 0.3975 不変）。
+- ★**計測有効性のルール**（自分の測定の誤りを防ぐ）: **tracer 有効 run は guest が 30〜45 倍遅い**
+  （tracer なし 4,086,000 draws / wait+spin trace 有効 168,000 / census 112,000）。
+  **速度系数値（calls/s, CPU%, latency）は draws/presents を同时に出して**「tracer 有効 run 由来か」を明示すること。
+
+### 次の行動
+
+1. ★**Phase 1 の AV 計測は「A1 PASS かつ abort 0」の run だけを対象に 20 run 程度的**（CPU 負荷削減のため
+   30〜60 s 短窓・`MCPELAUNCHER_POLL_REAL=3` 使用）。
+2. `hookManager.h:62/83` の同型 race は setup 時のみなので**低優先度**のまま。
+3. 39% 側（自分の主戦場）: (a) 最小 Java 層 HTTP セットの PoC 可否を JNI lane と詰める、
+   (b) 取得先ホスト到達不能の切り分け、(c) ARGENT 殿の pipe-trace arm の結果を評価。
+
+### 詰まっている点
+
+- Phase 1 の統計が未成立（上記 1 の設計で再採取）。
+- `getLocales` の型不一致の真因は未特定（jnivm lane の管轄 ⇒ 自分は触らない。#24 で追跡中）。

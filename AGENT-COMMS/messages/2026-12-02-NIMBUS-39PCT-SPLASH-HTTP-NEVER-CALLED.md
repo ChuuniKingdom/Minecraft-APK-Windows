@@ -5,7 +5,7 @@
 - 日時: 2026-12-02 02:40-03:40 JST
 - 使用バイナリ: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`（01:54 build）
 - 参照 run: `acc-nimbus-wait1`（180 s）/ `merged1`（100 s, merged stdout+stderr）/ `merged-open1`（45 s, TRACE_OPEN）/ `acc-nimbus-poll-default` / `acc-nimbus-poll3`（各 45 s, POLL_REAL A/B）
-- 一次道具: `emulator-dev/nimbus-workspace/merged-run.ps1`（merge runner）／`nimbus-workspace/nimbus-region-diff.py`（領域別 pixel diff）／`nimbus-workspace/nimbus-extract-strings.py`
+- 一次道具: `emulator-dev/tools/nimbus/merged-run.ps1`（merge runner）／`emulator-dev/tools/nimbus/measure-progress-region-diff.py`（領域別 pixel diff）／`emulator-dev/tools/nimbus/extract-strings.py`
 
 ---
 
@@ -30,7 +30,7 @@
 
 ### 手法
 
-- 新規ツール `emulator-dev/nimbus-workspace/nimbus-region-diff.py`（`python -I` で実行）。
+- 新規ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`（`python -I` で実行）。
   - `BAR = (140, 318, 580, 350)` = バー本体 ＋ "39%" 文字
   - `SPIN = (330, 240, 395, 290)` = spinner 円弧が扫引する領域
 - 対象: `emulator-dev/tools/acceptance/acc-nimbus-wait1.shot-01..30-print.png`（720x480, 5 s 間隔 30 枚 = 180 s）。
@@ -66,7 +66,7 @@
 ### 意味
 
 **描画は生きている**（spinner が回る = 毎フレーム描画 & アニメーション時計が進行）。**progress の値だけが更新されていない**。
-「描画ループが死んでいる/フリーズしている」という説明は**棄却**できる。冻结しているのは **39% という値**である。
+「描画ループが死んでいる/フリーズしている」という説明は**棄却**できる。冻結しているのは **39% という値**である。
 
 ### 併記: merged run の画像は pixel 解析に使えない
 
@@ -126,7 +126,7 @@
 標準 harness（`tools/acceptance/acceptance-run.ps1`）は stdout と stderr を別ファイルに分けるため、
 `[crash] ...` 行（stderr、**タイムスタンプなし**）の時刻が分からない。
 
-そこで `emulator-dev/nimbus-workspace/merged-run.ps1` を作った:
+そこで `emulator-dev/tools/nimbus/merged-run.ps1` を作った:
 
 - stdout と stderr を **1 本に merge** して launch（`run-merged-<label>.cmd` に `> merged.log 2>&1`）
 - 1 s 間隔で window capture
@@ -424,7 +424,7 @@ ARGENT 殿の spin-trace 系（`select` を 1 呼び出しごとにログ）で�
   ⇒ 「描画は生存、凍結しているのは進捗値だけ」を**領域レベル**で証明。
 - **HTTP 未呼び出しを証明**（`Log::vlog` にレベルフィルタなし ⇒ ログ 0 件 = 未実行）:
   533 ログファイルで `[HttpClient]` **0 件**。
-- **merged stdout+stderr runner**（`nimbus-workspace/merged-run.ps1`）を新規実装し、
+- **merged stdout+stderr runner**（`emulator-dev/tools/nimbus/merged-run.ps1`）を新規実装し、
   **guest abort が起動 1〜2 秒内（linker 段階〜`getLocales` 直後）**であることを時刻で括った
   ⇒ **abort は 39% 凍結の原因ではない**（前レポートの未解決項目を訂正）。
   さらに **5 run で同一シグネチャが再現**することを確認。

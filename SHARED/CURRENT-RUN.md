@@ -3254,3 +3254,39 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 - **39% bar の近因は未確定**（select / poll / epoll_wait / ALooper / FS base storm / timer-query はすべて pixel で除外済み）。
 - **guest ログ取得の手段がない**（port 側は `[MCPE]` 1 行のみ）。
 - **CPU 値は同一 run 内の比較でのみ評価**（watchdog dump に到達しない run がある）。
+
+## 2026-12-02 04:05 JST — NIMBUS: 「39%」＝ progress rate／HTTP は一度も未実行／guest abort は近因ではない／ポートに `java/net/*` が無い
+
+**やったこと**
+
+- ★**「39%」は進捗率**（`options.percent.format=%s%%`＝率だけ画出する形式。画面も "39%" だけ）。
+- ★**領域別 pixel diff**（新ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`）:
+  **bar 領域は 180 s・12 比較すべて 0 px**、**spinner は毎回 12〜113 px 変化** ⇒ 描画は生存、**凍結しているのは値だけ**。
+- ★**HTTP は一度も発行されていない**（`Log::vlog` にレベルフィルタ無し ⇒ ログ 533 ファイルで `[HttpClient]` 0 件＝未実行）。
+- ★**guest abort（0x20474343）は近因ではない**: merged runner で fault を時刻で括ると**全 fault が起動 1〜2 秒内**・
+  5 run 再現・**abort 後も描画継続** ⇒ **issue #24 を新規作成**（起動失敗リスクとして追跡）。
+- ★**ポートに `java/net/*` が 1 つも無い**（登録 99 クラス中 0。guest dex は HttpURLConnection ×8 /
+  HttpsURLConnection ×3 / okhttp ×341 参照）⇒ **Java 層 HTTP が必要になった時点で必ず失敗**（予測可能）。
+  `com/mojang/android/net/HTTPRequest` は死んだスタブ（1.13 以降未被使用・guest dex にクラス無し）。
+- ★**guest が stat している欠落キャッシュ 10 パス**（`MCPELAUNCHER_TRACE_OPEN=1`）:
+  `resource_pack_download_cache` / `global_resource_pack_settings.json` /
+  `premium_cache/{persona,skin_packs}/{manifest.json,pack_manifest.json}` / `offlineEvents.txt` /
+  `Fighting/current{Progressions,Treatments}` / `purchase_cache`（全て rc=-1 errno=2）。
+- ★**自分の初稿の JNI 主張を撤回**（guest dex に未実装 native 9 個の名前は不在）＝ ARGENT 殿の「noise」判定を独立確認。
+- **POLL_REAL=3 A/B**: bar 0.3975 不変・draws/presents 48000/2600 同一 ⇒ ARGENT 殿の結論を独立再現。
+- **tracer 有効 run は guest が 30〜45 倍遅い** ⇒ 速度系数値は draws/presents 同時提示。
+- GitHub **#16 コメント**＋ **#24 新規作成**、commit `6043f10` / `8c22a57` push 済み（isolated worktree 経由）。
+
+**次にやること**
+
+- **(a)** dex 参照から `java/net/*`・`javax/net/ssl/*` の要る class 一覧をまとめて **JNI lane へ提示**。
+- **(b)** 取得先ホスト到達不能（失敗タイムアウトが無い）の切り分け。ARGENT 殿の pipe-trace と整合。
+- **AV の再現率を取り直す**（A1 PASS 条件）。
+- run は 30〜60 s 短窓、`MCPELAUNCHER_POLL_REAL=3` 使用、census は 10 s 窓（ARGENT 殿の CPU 要請を採用）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（探索範囲は select spin から**進捗値の供給源**へ移行済み）。
+- **guest abort の正体は未特定**（#24 参照）。
+- **AV の再現率の統計が未成立**。
+- `getLocales` の型不一致の真因が未特定（jnivm lane / #24）。

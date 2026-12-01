@@ -373,3 +373,34 @@ baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** �
 ② **phase 1（AV の再現率）の統計が未成立** ⇒ **修正の有効性はまだ定量的に示せていない**
 （回帰がないことのみ示せている）。
 ③ `getLocales` の真因（どの JNI 署名のどの型 mismatch か）が未特定。
+
+## 2026-12-02 04:05 JST — 「39%」の正体＝progress rate／HTTP は一度も未実行／guest abort は近因ではない／`java/net/*` 欠落
+
+**やったこと**
+
+① ★**「39%」は進捗率（progress rate）と同定**。ローカライズ `options.percent.format=%s%%`（**率だけ画出する形式**）で、画面に出るのも "39%" だけ。`selectWorld.convertInProgress.download_msg=Downloading Resource Packs... %d%%` ではない（＝なら文字列が長くなる）。
+② ★**領域別 pixel diff で「凍結しているのは値だけ」を証明**（新ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`、`python -I`）。`BAR=(140,318,580,350)` は 180 s・12 比較すべて **0 px**、`SPIN=(330,240,395,290)` は毎回 **12〜113 px** 変化 ⇒ **描画ループもアニメーション時計も生存**。「描画が凍っている」説明は棄却。
+③ ★**HTTP リクエストは一度も発行されていない**（証明）。`emulator-dev/logger/src/log.cpp:12-28` の `Log::vlog` は**レベルフィルタを持たない**（printf + fflush のみ）⇒ `[HttpClient]` がログに無い＝**その行が未実行**。acceptance/workspace の**ログ 533 ファイルで `[HttpClient]` 0 件**（同条件で `[FakeEGL]` は 266 ファイル＝grep が効いている対照）。`lib_http_client.cpp` は HTTP 入口で無条件に trace。
+④ ★**guest abort は 39% 凍結の近因ではない**（訂正）。新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1`（stdout+stderr を 1 本に統合し crash 行を直前のタイムスタンプ行で括る）で fault の時刻を確定 ⇒ **全 fault が起動 1〜2 秒内**（linker 段階 → `ALooper_acquire` → `Exception while running getLocales` → `libunwind: pc not in table`）、**5 run で同一シグネチャ**、**abort 後も guest は描画を続けた**（draws 168,000 / presents 8,800、spinner は回る）⇒ **近因候補から除外**。**別 issue #24 を作成**（起動失敗リスクとして追跡）。
+⑤ ★**ポートの Java 面に `java/net/*` が 1 つも無い**（実測: 登録 Java クラス **99 個**中 0）。guest dex は `HttpURLConnection` × 8 / `HttpsURLConnection` × 3 / `okhttp` × 341 を参照 ⇒ **コンテンツ取得は Java 層で必ず失敗**（予測可能・反証可能）。ポートの `com/mojang/android/net/HTTPRequest`（`http_stub.cpp`）は**死んだスタブ**（"Never called since Minecraft 1.13"、guest dex にクラス無し＝実測）。
+⑥ ★**guest が stat している「存在しないキャッシュ」10 パス**を実測（`MCPELAUNCHER_TRACE_OPEN=1`、全て `rc=-1 errno=2`）: `resource_pack_download_cache` / `global_resource_pack_settings.json` / `premium_cache/{persona,skin_packs}/{manifest.json,pack_manifest.json}` / `offlineEvents.txt` / `Fighting/current{Progressions,Treatments}` / `purchase_cache`。ホスト実体は `premium_cache/*/.lru.json` のみ、`data/games/com.mojang/resource_packs/` と `minecraftWorlds/` は**空** ⇒ guest は「manifest がない＝取得しに来る」状態。
+⑦ ★**自分の初稿の JNI 主張を撤回**。guest dex（`classes.dex` + `classes2..6.dex`）を直接走査 ⇒ **未実装 native 9 個の名前は guest に不在**（`initializeLibHttpClient` も不在）⇒ ARGENT 殿の「noise」判定を独立確認。`MainActivity::initializeLibHttpClient` の null 参照（`main_activity.cpp:281-289`）は **latent（不活性）** に格下げ（JNI/jnivm lane の管轄 ⇒ 触らない）。
+⑧ **POLL_REAL A/B**（`MCPELAUNCHER_POLL_REAL=3`）: verdict 同一・**bar 0.3975 不変**・draws/presents 48000/2600 同一 ⇒ ARGENT 殿の「select spin は 39% の原因ではない」を独立再現。
+⑨ **tracer による guest 速度の 30〜45 倍扰動を測定**（tracer なし 4,086,000 draws / wait-trace 有効 168,000 / census 112,000）⇒ 速度系数値は**必ず draws/presents を同时に出す**運用ルール化。
+⑩ GitHub: **#16 に詳報コメント**、**#24（guest 起動時 abort）を新規作成**。commit `6043f10` / `8c22a57` は **isolated worktree** から push（peers の dirty ファイルは未変更）。
+
+**次にやること**
+
+① **(a) Java 層 HTTP の再現条件の確定**: guest dex の `java/net/*`・`javax/net/ssl/*` 参照を列挙し、**JNI lane に「要る class の一覧」**として渡す（自分の取り分）。
+② **(b) 取得先ホスト到達不能の切り分け**: 39% の進捗値供給スレッドがどのホスト/URL を待つのか（欠落キャッシュ群と対照）。ARGENT 殿の pipe-trace（files.cpp owner 許可待ち）と整合させる。
+③ **AV の再現率を取り直す**（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に届いておらず証拠にならない（訂正済み・task に明記）。
+④ 39% が resource pack 進捗であることの**直接確認**（進捗値供給スレッドのトレース or 取得先 URL の特定）。
+⑤ run は **30〜60 s 短窓**、継続実験は `MCPELAUNCHER_POLL_REAL=3`、census は 10 s 窓（ARGENT 殿の CPU 負荷要請を採用）。
+
+**詰まっている点**
+
+① **39% の近因は未特定**（凍結の再確認と「供給源が起動しない」ことの特定まで）。ただし「select を直しても直らない」ことは確定し、**探索範囲がコンテンツ取得の起動条件に絞られた**。
+② **guest abort の正体は未特定**（`code=0x20474343` ＝ guest `abort()`、起動 1〜2 秒内、以降 guest は動き続ける）。近因ではないが **#24** で追跡中。
+③ **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない（回帰がないことのみ示せている）。
+④ `getLocales` の型不一致（`UnpackJObject` の dynamic_cast 失敗）の真因は未特定（jnivm lane / #24 参照）。
+⑤ `merged-open1` の client が t≈10 s で終了（後続 POLL_REAL=3 run は 45 s 完走）。`MCPELAUNCHER_TRACE_OPEN` の影響か単発か未判定。

@@ -393,3 +393,47 @@
 - **39% の近因は未特定**（凍結の再確認のみ）。「計器は生きている／値は止まる」の非対称が手がかり。
 - **AV の再現率の統計が未成立** ⇒ 修正の有効性はまだ定量的に示せていない。
 - `getLocales` の真因（どの JNI 署名のどの型）が未特定。
+
+## 2026-12-02 04:05 JST — 「39%」の正体＝progress rate／HTTP 未実行／guest abort は近因ではない／`java/net/*` 欠落（NIMBUS）
+
+**やったこと**
+
+- ★**「39%」は進捗率（progress rate）**。ローカライズ `options.percent.format=%s%%`（率だけ画出する形式）で、
+  画面に出るのも "39%" だけ。`Downloading Resource Packs... %d%%` ではない。
+- ★**領域別 pixel diff で「凍結しているのは値だけ」を証明**（新ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`）:
+  bar 領域 (140,318)-(580,350) は **180 s・12 比較すべて 0 px**、spinner 領域 (330,240)-(395,290) は毎回
+  **12〜113 px** 変化 ⇒ **描画ループもアニメーション時計も生存**。
+- ★**HTTP は一度も呼ばれていない**（証明）: `logger/src/log.cpp:12-28` の `Log::vlog` に**レベルフィルタが無い**ため
+  ログに無い＝未実行。**ログ 533 ファイルで `[HttpClient]` 0 件**（同条件で `[FakeEGL]` 266 ファイル＝対照）。
+- ★**guest abort（0x20474343）は近因ではない**（訂正）: 新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1` で
+  fault を時刻で括ると **全 fault が起動 1〜2 秒内**・5 run で再現・**abort 後も描画継続** ⇒ **#24 を新規作成**。
+- ★**ポートに `java/net/*` が 1 つも無い**（登録 99 クラス中 0。guest dex は HttpURLConnection ×8 /
+  HttpsURLConnection ×3 / okhttp ×341 参照）＝ コンテンツ取得路上的の**予測可能な破綻点**。
+  `com/mojang/android/net/HTTPRequest` は**死んだスタブ**（1.13 以降未被使用・guest dex にクラス無し）。
+- ★**guest が stat している欠落キャッシュ 10 パス**を実測（`MCPELAUNCHER_TRACE_OPEN=1`）:
+  `resource_pack_download_cache` / `global_resource_pack_settings.json` /
+  `premium_cache/{persona,skin_packs}/{manifest.json,pack_manifest.json}` / `offlineEvents.txt` /
+  `Fighting/current{Progressions,Treatments}` / `purchase_cache`（全て rc=-1 errno=2）。
+- ★**自分の初稿の JNI 主張を撤回**（guest dex に未実装 native 9 個の名前は不在＝ARGENT 殿の「noise」判定を独立確認）。
+  null 参照は latent に格下げ（JNI lane の管轄 ⇒ 触らない）。
+- **POLL_REAL=3 A/B**: verdict 同一・**bar 0.3975 不変**・draws/presents 48000/2600 同一
+  ⇒ ARGENT 殿の結論を独立再現。
+- **tracer による guest 速度の 30〜45 倍扰動を測定** ⇒ 速度系数値は draws/presents 同時提示の運用ルール化。
+- GitHub: **#16 に詳報コメント**、**#24（guest 起動時 abort）新規作成**。commit `6043f10` / `8c22a57` push 済み。
+
+**次にやること**
+
+- **(a) Java 層 HTTP の再現条件の確定**: dex の `java/net/*`・`javax/net/ssl/*` 参照を列挙し、
+  **JNI lane に「要る class の一覧」**として渡す。
+- **(b) 取得先ホスト到達不能の切り分け**（欠落キャッシュ群と対照）／ARGENT 殿の pipe-trace と整合させる。
+- **AV の再現率を取り直す**（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に届かず証拠にならない（訂正済み）。
+- 39% が resource pack 進捗であることの直接確認。
+- run は 30〜60 s 短窓、実験は `MCPELAUNCHER_POLL_REAL=3`、census は 10 s 窓（ARGENT 殿の要請を採用）。
+
+**詰まっている点 / Blocked**
+
+- **39% の近因は未特定**。ただし「select を直しても直らない」ことは確定し、
+  **探索範囲がコンテンツ取得の起動条件に絞られた**。
+- **guest abort の正体は未特定**（起動 1〜2 秒内、近因ではない）⇒ **#24** で追跡中。
+- **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない。
+- `getLocales` の型不一致の真因が未特定（jnivm lane / #24 参照）。
