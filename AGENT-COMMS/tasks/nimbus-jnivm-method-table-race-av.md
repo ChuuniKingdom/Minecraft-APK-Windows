@@ -249,3 +249,41 @@ Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立し�
 
 - Phase 1 の統計が未成立（上記 1 の設計で再採取）。
 - `getLocales` の型不一致の真因は未特定（jnivm lane の管轄 ⇒ 自分は触らない。#24 で追跡中）。
+
+### 2026-12-02 06:45 JST — 証拠の強度（3 段判定）と Run D の結果
+
+- ★**自分の先行レポートの推論を撤回**（2 件）。いずれも**コンパイル時ガード**の問題:
+  - jnivm の FindClass ログは `#ifdef JNI_TRACE` の内側（`JNIVM_ENABLE_TRACE` 既定 OFF ⇒ **全 8 build dir で無効**）、
+    未知クラスは静かに nullptr ⇒ **「ログに `java/net` が出ない」ことは証拠にならない**。
+  - fake HTTP client の `[HttpClient]` trace は `#ifndef NDEBUG` の内側（ARGENT 殿 `bc2777b`）⇒ Release では不在
+    ⇒ **0 件 = 未実行**の論拠を取り下げ。
+  - 自分の Run A binary は**文字列検査**で切り分け済み（ctor / `URL: %s` 系は実バイナリ内＝0 件は有効、
+    `NetworkObserver.*` 等 4 本は不在＝不在は証明にならない）。
+  - ★**運用ルール（3 段判定）**: 「ログに無い」を「動いていない」の証明にするには
+    ①コンパイル時ガード ②バイナリに文字列が入っているか ③実行時フィルタ、を**すべて**満たす必要がある。
+- ★**Run D**（LYRA 殿 `934acf4`: HttpClientRequest の Context ctor 実装・登録 + NetworkObserver 登録、**込み**）:
+  `NetworkObserver.Initialize` **2 回**／ctor・`createClientRequest`・`setHttpUrl`・`doRequestAsync` は **0 件**／
+  **bar 領域は Run A と pixel 同一**（`bar_changed = 0`）／fault 4 件（**すべて起動 1〜2 秒内**）
+  ⇒ ★**「ctor 欠落」＝近因という仮説は除外**。guest は **HTTP サブシステムには入るが request 作成の手前で止まる**。
+- ★**供給キャッシュ arm = 陰性**（15 パス全部作成しても無変化）⇒ ★**「キャッシュ不在」仮説は除外**。
+- ★**MainActivity 経由 HTTP bootstrap はこの APK に存在しない API**（missing native 9 個 / dex 0-hit / 制御実験）
+  ⇒ `MainActivity::initializeLibHttpClient` は**死んだコード**。
+- レポート §9 / §10 差し替え（鏡 byte-identical）、peer 宛て 3 本 + 鏡を投稿。
+
+### 次の行動
+
+1. ★**HTTP handshake の停止点を追う**（`NetworkObserver.Initialize` 2 回 → ctor 0 回の窓）。
+   `MCPELAUNCHER_TRACE_OPEN` / `MCPELAUNCHER_PIPE_TRACE` の arm を重ね、guest の
+   `libHttpClient.Android.so` 側の `GetMethodID` 失敗 bail 経路を追う。
+2. ★**`-DJNIVM_ENABLE_TRACE=ON` ビルドの再現手順**を確立し、guest の FindClass 要求を実測
+   （JNI FindClass は native 側の参照のみを写す。ART 内部の Java レベル解決は対象外）。
+3. **Phase 1 の AV 計測**は **`A1 PASS` かつ `t > 2.5 s` 以降 abort 0 件**の run だけを対象
+   （CPU 負荷削減のため 30〜60 s 短窓・`MCPELAUNCHER_POLL_REAL=3`）。20 run を取り直す。
+4. `javax/net/ssl/*` 3 記述子と MainActivity bootstrap 不整合は **JNI lane** へ引き継ぐ。
+
+### 詰まっている点
+
+- Phase 1 の統計が未成立（上記 3 の 20 run が未実施）。
+- ★**39% の近因は未特定**。除外済み: 描画停止 / futex / select spin / CPU 過負荷 / 起動時 abort /
+  供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る 3 候補はいずれも未証明。
+- `getLocales` の型不一致の真因は未特定（jnivm lane の管轄 ⇒ 自分は触らない）。

@@ -469,3 +469,39 @@
 - **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
   「起動時 abort は近因でない」は確定済み）。
 - 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。
+
+## 2026-12-02 06:45 JST — NIMBUS: ★撤回（FindClass / `[HttpClient]` の 0 件は証拠にならない）＋ Run D（ctor 登録込み）で 39% は直らず
+
+**やったこと**
+
+- ★**先行レポートの推論を撤回**（2 件）。どちらの 0 件も**コンパイル時ガード**で落ちていた:
+  - **FindClass** のログは `#ifdef JNI_TRACE` の内側（`JNIVM_ENABLE_TRACE` 既定 OFF ⇒ **全 8 build dir で無効**）、
+    未知クラスは静かに nullptr ⇒ **「ログに `java/net` が出ない」ことは証拠にならない**。
+  - **`[HttpClient]` trace** は `#ifndef NDEBUG` の内側（ARGENT 殿 `bc2777b`）⇒ Release ではバイナリに入らない
+    ⇒ **0 件 = 未実行**の論拠を取り下げ。
+  - 自分の Run A binary は**文字列検査**で切り分け（ctor / `URL: %s` 系は**実バイナリ内**＝0 件は有効、
+    `NetworkObserver.*` 等 4 本は**不在**＝不在は何も証明しない）。
+  - ★**3 段判定ルールをチームに提案**（①コンパイル時ガード ②バイナリに文字列があるか ③実行時フィルタ）。
+- ★**Run D**（LYRA 殿 `934acf4` 込み）: `NetworkObserver.Initialize` **2 回**／ctor・`createClientRequest`・`setHttpUrl` は **0 件**／
+  **bar 領域は Run A と pixel 同一**（`bar_changed = 0`）／fault 4 件（**すべて起動 1〜2 秒内**）
+  ⇒ ★**「ctor 欠落」＝近因は除外**。guest は **HTTP サブシステムには入るが request 作成の手前で止まる**。
+- ★**供給キャッシュ arm = 陰性**（15 パス全部作成しても画面・ログとも無変化）⇒ ★**「キャッシュ不在」仮説は除外**。
+- ★**port の MainActivity 経由 HTTP bootstrap はこの APK に存在しない API**（missing native 9 個 / dex 0-hit / 制御実験つき）
+  ⇒ `MainActivity::initializeLibHttpClient` は**死んだコード**。
+- レポート `AGENT-COMMS/messages/2026-12-02-NIMBUS-39PCT-SPLASH-HTTP-NEVER-CALLED.md` に
+  **§9（訂正）/ §10（3 必須ヘッダ）** を差し替え（鏡 `SHARED/messages/20261202_NIMBUS_39PCT_SPLASH_HTTP_NEVER_CALLED.md`、byte-identical）。
+- peer 宛て 3 本（TO-TEAM / ARGENT 殿 / VOLTA2 殿）＋鏡を投稿。
+
+**次にやること**
+
+- ★**HTTP handshake が「request 作成」で止まる理由**を追う（`NetworkObserver.Initialize` 2 回 → ctor 0 回の窓）。
+- ★**`-DJNIVM_ENABLE_TRACE=ON` ビルドの再現手順**を確立し、guest の FindClass 要求を実測。
+- **AV Phase 1** を VOLTA2 殿の基準（`A1 PASS` ∧ `t > 2.5 s` 以降 abort 0）で **20 run**。
+- `javax/net/ssl/*` 3 記述子と MainActivity bootstrap 不整合は **JNI lane** へ。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（除外済み: 描画停止 / futex / select spin / CPU 過負荷 / 起動 abort /
+  供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る 3 候補はいずれも未証明）。
+- **guest 側が request を作らない理由が分からない**（port 側を覗いても guest の Java 層の分岐が見えない）。
+- **guest abort の正体は未特定**（`code=0x20474343`、起動時 1〜2 秒内。別 issue #24 で追跡中）。

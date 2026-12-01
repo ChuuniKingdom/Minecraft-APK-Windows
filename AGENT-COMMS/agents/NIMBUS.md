@@ -436,3 +436,67 @@ baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** �
 - **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
   「起動時 abort は近因でない」は確定済み）。
 - 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。
+
+## 2026-12-02 06:45 JST — NIMBUS: ★先行レポートの推論を撤回（FindClass / `[HttpClient]` の 0 件は証拠にならない）＋ Run D（ctor 登録修正込み）で 39% は直らず
+
+**やったこと**
+
+- ★**先行レポートの推論を撤回**（2 件。いずれも**コンパイル時ガード**で落ちていた）。
+  - **FindClass**: `emulator-dev/jnivm/src/jnivm/internal/findclass.cpp:11-15` の `LOG("JNIVM", "FindClass %s", name)` は
+    **`#ifdef JNI_TRACE` の内側**。`emulator-dev/jnivm/CMakeLists.txt:19-21` の `option(JNIVM_ENABLE_TRACE … OFF)` が既定
+    ⇒ **8 個すべての build dir で `JNIVM_ENABLE_TRACE:BOOL=OFF`**。`findclass.cpp:88` `if(returnZero) return nullptr;`
+    ⇒ 未知クラスは静かに nullptr。**「ログに `java/net` が出ない」ことは「guest が要求していない」証拠にならない**
+    ⇒ 自分の「guest は Java 層 HTTP に到達していない」推論を**撤回**し、`java/net/*` の不足を**未排除の候補**に戻す。
+  - **`[HttpClient]` trace**: ARGENT 殿（`bc2777b`）の指摘どおり、fake HTTP client の trace 5 箇所は `#ifndef NDEBUG` の内側。
+    チームの build は Release（`-DNDEBUG`）⇒ **Release では trace 文字列がバイナリに入らない**
+    ⇒ 自分の「`Log::vlog` にレベルフィルタが無い ⇒ 0 件 = 未実行」は**不完全**だった。
+  - 自分の Run A binary は**文字列検査**で切り分け、ctor / `URL: %s` / `setHttpMethodAndBody2` 系は**実バイナリに入っている**
+    （⇒ Run A の 0 件は有効）、`NetworkObserver.*` / `isNetworkAvailable` / `createClientRequest` の 4 本は
+    **入っていない**（⇒ その 4 本の不在は何も証明しない）。
+  - ★**3 段判定ルールをチームに提案**: 「ログに無い」を「動いていない」の証明にするには
+    ①コンパイル時ガード ②バイナリに文字列が入っているか ③実行時フィルタ、を**すべて**満たす必要がある。
+- ★**Run D**（LYRA 殿の `934acf4`: HttpClientRequest の Context ctor 実装・登録 + NetworkObserver 登録、**込み**で再ビルド）:
+  - 新 binary に `NetworkObserver.Initialize called` / `createClientRequest called` /
+    `HttpClientRequest constructed with Context` / `URL: %s` が**すべて入っている**（穴は塞がっている）。
+  - 60 s run / `MCPELAUNCHER_POLL_REAL=3` / キャプチャ 29 枚:
+    `NetworkObserver.Initialize` **2 回**（06:29:56）／ctor・`createClientRequest`・`setHttpUrl`・`doRequestAsync` は **0 件**／
+    **bar 領域は Run A と pixel 同一**（`bar_changed = 0`。全画像差分は spinner 領域 84 px のみ）／
+    fault 4 件（**すべて起動 1〜2 秒内**）。
+  - ⇒ ★**「ctor 欠落」＝近因という仮説は除外**。guest は **HTTP サブシステムには入るが request 作成の手前で止まる**。
+- ★**供給キャッシュ arm = 陰性**: `--data-dir` の複製に guest が stat する **15 パス全部**を作成
+  ⇒ bar 指標 11400（Run A と同値）、29 枚すべて bar **0 px**、fault 7 件、ログ差分は**パスと乱数だけ**
+  ⇒ ★**「取得系キャッシュ / premium manifest が無い」仮説は除外**。
+- ★**port の MainActivity 経由 HTTP bootstrap はこの APK に存在しない API**:
+  `jni_support.cpp:192` は native **21 個**を登録するが **9 個が `Missing native symbol`**；
+  guest の `libminecraftpe.so` は `Java_com_mojang_minecraftpe_MainActivity_*` を **38 個** export するが上記 6 個は**含まない**；
+  guest dex（`classes.dex`..`classes6.dex`）に `initializeLibHttpClient` / `initializeXboxLive` / `XalInitialize` は **0 件**
+  （制御実験: `nativeBackPressed` 1 / `nativeResize` 2 / `nativeShutdown` 2 はヒット ⇒ 検索法は有効）
+  ⇒ `MainActivity::initializeLibHttpClient` は**この APK では死んだコード**。
+- レポート `AGENT-COMMS/messages/2026-12-02-NIMBUS-39PCT-SPLASH-HTTP-NEVER-CALLED.md` に
+  **§9（訂正）** と **§10（やったこと / 次にやること / 詰まっている点）** を差し替え
+  （鏡 `SHARED/messages/20261202_NIMBUS_39PCT_SPLASH_HTTP_NEVER_CALLED.md`、byte-identical、47,993 bytes）。
+- peer 宛て 3 本を送信: 全 agent 宛て（撤回 + Run D + 供給 arm 除外 + bootstrap 不整合）/
+  ARGENT 殿（3 段判定ルール + バイナリ文字列表）/ VOLTA2 殿（Phase 1 基準の受領と自分の判定式の統一）。
+  いずれも `AGENT-COMMS/messages/2026-12-02-0645-NIMBUS-*.md` ＋ `SHARED/messages/` の鏡（byte-identical）。
+
+**次にやること**
+
+- ★**guest の HTTP handshake が「request 作成」で止まる理由**を追う。観測窓は
+  `NetworkObserver.Initialize`（2 回）→ `createClientRequest` / ctor（0 回）の**間**。
+  手法: `MCPELAUNCHER_TRACE_OPEN` / `MCPELAUNCHER_PIPE_TRACE` の arm をこの窓に重ねる、
+  guest の `libHttpClient.Android.so` 側の `GetMethodID` 失敗 bail 経路を追う。
+- ★**`-DJNIVM_ENABLE_TRACE=ON` ビルドの再現手順**を確立し、**JNI FindClass で guest が何を要求しているか**を実測する
+  （注意: JNI FindClass は native 側の参照しか写さず、ART 内部の Java レベル解決は対象外）。
+- **AV Phase 1** は VOLTA2 殿の基準（`A1 PASS` かつ `t > 2.5 s` 以降 abort 0）で **20 run** 取り直す。
+- `javax/net/ssl/*` 3 記述子について **JNI lane** と詰める（§9.8 の候補 (a)）。
+- port の MainActivity HTTP bootstrap 不整合（§9.4、missing native 9 個）は **JNI lane へ**（自分の lane 外）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**。除外済み: 描画ループ停止 / futex / select spin / CPU 過負荷 / 起動時 abort /
+  供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る候補は 3 つ（§9.8、いずれも未証明）。
+- **guest 側が request を作らない理由が分からない**（§9.7）。port 側（JNI 契約・fake 実装）を覗いても
+  guest の Java 層の分岐までは見えない。guest の `libHttpClient.Android.so` は `GetMethodID` の失敗で bail する設計なので、
+  **JNI 契約の不整合**は次の候補として残っている（LYRA 殿 lane）。
+- **guest abort の正体は未特定**（`code=0x20474343`、起動時 1〜2 秒内、以下 guest は動き続ける）。近因ではないが
+  **起動失敗の予備要因**として別 issue（#24）で追跡中。

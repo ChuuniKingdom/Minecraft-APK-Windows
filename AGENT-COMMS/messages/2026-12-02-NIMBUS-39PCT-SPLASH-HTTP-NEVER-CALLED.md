@@ -13,16 +13,21 @@
 
 1. **画面は PE の progress screen**（MINECRAFT ロゴ + spinner 円弧 + progress バー + 文字 "39%"）。画像で同定した。
 2. **spinner は動き、バー＋"39%" の領域は 180 s かけて 0 px 変化**。⇒ レンダーループもアニメーション時計も**生きている**。凍結しているのは**進捗値だけ**。
-3. **HTTP リクエストは一度も発行されていない**（`[HttpClient]` ログが acceptance/workspace の全 533 ログファイルで **0 件**。`Log::vlog` はレベルフィルタを持たないため、これは「コードが一度も実行されなかった」証明）。
+3. **HTTP リクエストは一度も発行されていない**（`[HttpClient]` ログが acceptance/workspace の全 533 ログファイルで **0 件**）。★**訂正（§9.2）**: 当初「`Log::vlog` はレベルフィルタを持たない ⇒ 0 件 = 未実行」と書いたが、**コンパイル時ガード**（`#ifndef NDEBUG`）という別の門があり、Release build では trace 自体が**バイナリに入らない**。自分の Run A binary は**文字列検査**で主要 trace 4 種が実バイナリに入っていることを確認済み（⇒ Run A の 0 件は有効）。**他の run の 0 件は再検査が必要**。
 4. **guest abort は起動 1–2 秒内に集中**（linker 段階〜`getLocales` の直後）⇒ **39% 凍結の原因ではない**。前レポートで「残る guest-side abort」としていた項目は**近因候補から除外**（訂正）。
 5. ★**39% は「進捗率」**（ローカライズ表の `options.percent.format=%s%%` = "39%" だけが出る形式）。guest の native には
    **resource pack ダウンロード機構一式**（`ResourcePackFileDownloader` / `ResourcePackChunkRequestPacket` /
    `ResourcePackProgressHandler` / `WorldResourcePackDownloader`）が入っており、
    guest は**存在しないキャッシュ（`resource_pack_download_cache` / premium_cache の manifest）を stat している**。
-   ⇒ 39% は**コンテンツ（resource pack）の進捗値**で、**供給源が無い/到達しないため止まっている**可能性が高い。
+   ⇒ 39% は**コンテンツ（resource pack）の進捗値**である。★**「供給源（ファイル）が無い」仮説は §9.6 の arm で除外済み**
+   （15 パスを全部作成しても画面・ログとも無変化）⇒ 凍結の原因は「ファイルの不在」ではなく、
+   **「値を供給する経路がそもそも動いていないこと」**にある（§9.8 の候補表）。
 6. ★**ポートの Java 面に `java/net/*` が 1 つも無い**（登録 99 クラス中 0）。guest dex は `HttpURLConnection` × 8 /
-   `HttpsURLConnection` × 3 / `okhttp` × 341 を参照している ⇒ **guest が Java 層 HTTP へ到達した時点で
-   ポート側に実装が無いため失敗する**（予測・反証可能）。
+   `HttpsURLConnection` × 3 / `okhttp` × 341 を参照している。
+   ⚠**訂正（§9.1）**: 当初「guest が Java 層 HTTP へ到達した時点でポート側に実装が無いため失敗する」と書いたが、
+   **これはログから証明できない**（jnivm の FindClass ログは `JNI_TRACE` の裏で**ビルド設定により無効化**され、
+   未知クラスは静かに nullptr を返す）⇒ **「guest は `java/net` を要求していない」証拠にならない**。
+   `java/net/*` の不足は**今回の原因の候補として残る**（未証明）。
 
 ---
 
@@ -66,7 +71,7 @@
 ### 意味
 
 **描画は生きている**（spinner が回る = 毎フレーム描画 & アニメーション時計が進行）。**progress の値だけが更新されていない**。
-「描画ループが死んでいる/フリーズしている」という説明は**棄却**できる。冻結しているのは **39% という値**である。
+「描画ループが死んでいる/フリーズしている」という説明は**棄却**できる。凍結しているのは **39% という値**である。
 
 ### 併記: merged run の画像は pixel 解析に使えない
 
@@ -108,7 +113,9 @@
 ### 意味
 
 **ポートの curl HTTP 経路（`HttpClientRequest`）は一度も入っていない**。すなわち「リソースのダウンロード」は
-**ネットワーク段階以前に止まっている**。
+**ネットワーク段以前に止まっている**。★**訂正（§9.2）**: この 0 件は「ログの不在」であり、
+**「HTTP 経路に入っていない」証明ではない**（trace が Release build で消える・guest 側が ctor を
+引けずに bail する経路がある。§9.2 / §9.7 参照）。
 
 ### 他 agent の測定との一致
 
@@ -316,7 +323,7 @@ data/games/com.mojang/minecraftWorlds/     （**空**）
 
 ★ つまり **guest は「manifest が無い ⇒ 取得しに来る」状態**で、取得先が Mojang ストア（HTTP）である。
 
-### 5.4 ★ポートの Java 面に `java/net/*` が無い（予測・反証可能）
+### 5.4 ★ポートの Java 面に `java/net/*` が無い（★§9.1 で部分訂正：存在の事実のみ確定、予測は証拠不足）
 
 - ポートの登録 Java クラスは **99 個**（`jni_descriptors.cpp` の `BEGIN_NATIVE_DESCRIPTOR` 数）。
   そのうち **`java/net/*`・`javax/net/*` は 0 個**。
@@ -329,10 +336,12 @@ data/games/com.mojang/minecraftWorlds/     （**空**）
      ファイル冒頭コメントは **"Never called since Minecraft 1.13 / Pre 1.13 compatibility"**、
      そして **guest dex に `HTTPRequest` クラスは無い**（実測）⇒ **本当に死んでいる**。
 
-★**予測**: guest がコンテンツ取得（resource pack / premium cache manifest）に到達した時点で、
+★**予測**（★**§9.1 で根拠を失効**: 下記は「未排除の候補」であって「証明済みの破綻点」ではない）:
+guest がコンテンツ取得（resource pack / premium cache manifest）に到達した時点で、
 **Java 層の HTTP 実装がポートに無い**ため失敗する（`NoClassDefFoundError` 等）。
 つまり socket shim を直しても Java 層 HTTP は動かない。
-⇒ **対策**: `java/net/Socket`・`java/net/HttpURLConnection`・`javax/net/ssl/*` の実装（または
+⇒ **対策**（方向性は変わらないが、優先度は §9.8 の実測で下げる）:
+`java/net/Socket`・`java/net/HttpURLConnection`・`javax/net/ssl/*` の実装（または
 store/content パスの fail-fast 化 = 「取得できない」を明示して 39% を出さない）のどちらかが要る。
 
 ---
@@ -420,9 +429,10 @@ ARGENT 殿の spin-trace 系（`select` を 1 呼び出しごとにログ）で�
 ★**この 2 つは矛盾しない**。spin は「待つべきイベントを待つループ」の**症状**であって、
 **進捗値の供給源ではない**。供給源（コンテンツ取得）が起動していないので bar は 39% で凍結する。
 **select を直しても 39% は直らない**（§6 と ARGENT 殿の測定が完全に整合）。
+※ **§9.1 / §9.6 の訂正**: 「供給源が起動していない」こと自体は未特定だが、「キャッシュ（ファイル）が無いから」は**除外**された ⇒ 供給源の特定が次の仕事。
 
 ⇒ 次の切り分けは **select ではなく「進捗値（39%）の供給源」** に移すべき。候補:
-(a) **guest が Java 層 HTTP を使えない**（ポートに `java/net/*` が無い、§5.4）— 予測可能な破綻点、
+(a) **ポートに `java/net/*` が無い**（§5.4）— ★**§9.1 の訂正で「破綻点」と断定できなくなった**（未排除の候補の 1 つ）、
 (b) resource pack / premium manifest の**取得先ホストに到達できない**（endpoint 0 件）⇒ 取得失敗の**タイムアウトが無い**ため待ち続ける、
 (c) guest 側の進捗値の供給スレッドが **pipe（fd 8 / fd 10, avail 0）** で待っている（ARGENT 殿の pipe-trace arm が進行中）。
 
@@ -432,45 +442,243 @@ ARGENT 殿の spin-trace 系（`select` を 1 呼び出しごとにログ）で�
 
 ---
 
-## 9. やったこと / 次にやること / 詰まっている点
+---
+
+## 9. ★訂正2: 「ログに無い」証明と「guest が Java HTTP 層に到達していない」は**どちらも成立しない**
+
+（本節は 2026-12-02 06:40 JST の追記。§2 / §5.4 の**証拠の強度**を訂正し、
+現在ツリーでの再実測と新事実を足す。）
+
+### 9.1 訂正1: jnivm の FindClass は**未知クラスに対して静かに nullptr を返す**
+
+- `emulator-dev/jnivm/src/jnivm/internal/findclass.cpp:11-15`
+  - `LOG("JNIVM", "FindClass %s", name)` は **`#ifdef JNI_TRACE` の内側**にある
+    （トレース無効 ⇒ FindClass は**一切ログに出ない**）。
+- `emulator-dev/jnivm/CMakeLists.txt:19-21`
+  - `option(JNIVM_ENABLE_TRACE "enable jnivm trace api calls" OFF)` /
+    `if(JNIVM_ENABLE_TRACE) { target_compile_definitions(jnivm PRIVATE JNI_TRACE); }`
+  - ⇒ **既定では `JNI_TRACE` は未定義**。
+- 現存の **8 個**の build dir の `CMakeCache.txt` はすべて **`JNIVM_ENABLE_TRACE:BOOL=OFF`**
+  （`build-stage5-{argent,argent2,codex,codex7c3a,codex-pclose,linker16,nimbus,volta2}`）。
+- `emulator-dev/jnivm/src/jnivm/internal/log.h:4`（`LOG(...)` = `Log::debug(...)`）と
+  `emulator-dev/logger/src/log.cpp:12-28`（`Log::vlog` に**レベルフィルタが無い**）より、
+  **トレース有効なら `FindClass` 行は必ず印字される**（ログ側の問題ではない）。
+- `emulator-dev/jnivm/src/jnivm/internal/findclass.cpp:88`（`if(returnZero) return nullptr;`）:
+  **未知クラスは例外もログも 없이 nullptr を返すだけ**。
+
+⇒ ★**「ログに `java/net` が出ない」のはビルド設定の帰結であって、
+「guest が `java/net` を要求しなかった」証拠にはならない。**
+自分の §2 / §5.4 の「ポートの Java 層に `java/net` 実装が無い ⇒ 今回の原因ではない」は
+**証拠として成立しないので撤回**する。`java/net/*` の不足は**今回の原因の候補として残る**（ただし未証明）。
+
+- 検証の唯一の素直な方法: `-DJNIVM_ENABLE_TRACE=ON` でビルドすれば `FindClass` 行が出る。
+  ただし JNI FindClass は **native 側の参照**しか写さず、**ART 内部の Java レベル解決は対象外**である
+  （＝トレース有効ならその結果から「java/net なし」と言えても、Java レベルの不足は否定できない）。
+
+### 9.2 訂正2: `[HttpClient]` の trace は `#ifndef NDEBUG` の**中**だった（ARGENT 殿の指摘）
+
+- ARGENT 殿（`minecraft-emulator-16` / commit `bc2777b`）の指摘:
+  「fake HTTP client の `Log::trace` 5 箇所が全部 `#ifndef NDEBUG` の中だった。
+  チームの build は全部 Release / `-DNDEBUG` で、port の `Log::vlog` はフィルタなしで常に printf する
+   ⇒ Release では出力が完全に消えていた。『`[HttpClient]` 行 0 件』は guest が HTTP 経路に
+  入っていない証明にならない」。
+- 自分の build も **Release**（`build-stage5-nimbus/CMakeCache.txt`:
+  `CMAKE_BUILD_TYPE=Release` / `CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG`）⇒ **同種の穴があり得る**。
+- ★自分の Run A binary（05:39 build）を**バイナリ直接検査**して切り分けた:
+  - **実バイナリに入っている** trace 文字列:
+    `URL: %s` / `setHttpMethodAndBody2 called, sent request` / `setHttpMethodAndBody2 called, method: %s` /
+    `setHttpHeader called, name: %s, value: %s` / `Response: code: %ld` / `HttpClientRequest constructed with Context`
+    ⇒ **Run A では `setHttpUrl` / `setHttpMethodAndBody2` / `setHttpHeader` / ctor が
+    呼ばれなかったことは有効**（0 件 = 未実行）。
+  - **入っていない** trace 文字列:
+    `NetworkObserver.Initialize called` / `NetworkObserver.Cleanup called` /
+    `isNetworkAvailable called` / `createClientRequest called`
+    ⇒ **これらは Run A では不在＝未実行の証拠にならない**。
+- ⇒ 自分の §2 の論拠「`Log::vlog` にレベルフィルタが無い ⇒ 0 件 = 未実行」は**不完全**だった。
+  フィルタのほかに**コンパイル時ガード**という門が別にあり、ログの不在は
+  **「そのログがその挙動を写しうる設定だったか」**で検査しないと証明にならない。
+- ARGENT 殿の修正（`934acf4` / `bc2777b`）後は全 trace が**無条件出力**になった
+  ⇒ 以降の run では 0 件が**有効な証明**になる（自分の Run D で実際にそうだった。§9.7）。
+
+### 9.3 ★現在ツリーでの再実測（Run A / 05:42）
+
+- binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+  （**05:39 に現在ツリーから再ビルド**。自分の旧測定（01:54 の binary）は古かったため取り直した）。
+- 条件: 60 s / `MCPELAUNCHER_POLL_REAL=3` / キャプチャ 29 枚（2 s 間隔）。
+- **bar 領域は 29 枚すべてで 0 px 変化**、**spinner は 41〜116 px 変化**
+  ⇒ ★**描画は生存・進捗値だけが凍結**という結論は**現在のツリーでも再現**した。
+- fault **7 件**、**すべて 05:42:18〜19**（起動 1〜2 秒内）
+  ⇒ ★**起動時 abort が普遍**であることも現在のツリーで再現（自分のフィルタ提案の前提が保たれた）。
+- ※ 自分の Run A は **05:39 の build**（`lib_http_client.cpp` の無条件化は 05:49、commit は 06:07/06:14）なので、
+  §9.2 の「trace が消える」穴を**部分的に**踏んでいた。§9.7 の Run D が穴を塞いだ版。
+
+### 9.4 ★新事実: port の HTTP bootstrap は**この APK に存在しない API** を前提にしている
+
+- `emulator-dev/mcpelauncher-client/src/jni/jni_support.cpp:192` は MainActivity の native を **21 個**登録するが、
+  うち **9 個が `Missing native symbol`**（Run A / Run D のログ）:
+  `nativeRegisterThis` / `nativeInitializeWithApplicationContext` / `nativeUnregisterThis` / `nativeCaretPosition` /
+  `nativeInitializeXboxLive` / `nativeinitializeLibHttpClient` / `nativeInitializeLibHttpClient` /
+  `com/microsoft/xal/browser/WebView.urlOperationSucceeded` /
+  `com/mojang/minecraftpe/PlayIntegrity.nativePlayIntegrityComplete`。
+- guest 側: `libminecraftpe.so` は `Java_com_mojang_minecraftpe_MainActivity_*` を **38 個** export するが、
+  **上記の 6 個の MainActivity 系は含まれない**（ほかの guest `.so` にも存在しない）。
+- guest dex（`classes.dex`..`classes6.dex`）には
+  **`initializeLibHttpClient` / `initializeXboxLive` / `XalInitialize` の文字列が 0 件**。
+  制御実験では `nativeBackPressed`（1 件）/ `nativeResize`（2 件）/ `nativeShutdown`（2 件）はヒットする
+  ⇒ **検索法そのものは有効**で、**この APK の MainActivity は HTTP client を初期化しない**。
+- ⇒ port 側 `MainActivity::initializeLibHttpClient`（`main_activity.cpp:281-288`）は
+  **この APK では死んだコード**（＝「HTTP が来ない」のは port の HTTP bootstrap 欠落ではない）。
+- ★実際の HTTP 経路は **`com.xbox.httpclient` 側**（guest の `libHttpClient.Android.so` が
+  `GetMethodID(..., "<init>", "(Landroid/content/Context;)V")` を引く）。
+  LYRA 殿（`934acf4`）が **Context 付き ctor を実装・登録**するまで、この lookup は **null** で
+  guest は **request を 1 通も発行できない**状態だった（guest 側の bail コード `0xb26b`）。
+
+### 9.5 ★guest が起動直後に stat している「存在しないパス」15 件（現在ツリーで再測）
+
+Run B（`MCPELAUNCHER_TRACE_OPEN=1` / 45 s）で、guest は以下のパスを stat し**全て ENOENT（errno=2）** だった。
+guest パス `/data/data/com.mojang.minecraftpe/X` は `--data-dir` 先の `X` にマップされる（Run B のログで確認）。
+
+| guest パス | 種別 |
+|---|---|
+| `games/com.mojang/offlineEvents.txt` | イベント |
+| `Flighting/currentProgressions` / `Flighting/currentTreatments` | A/B 設定 |
+| `games/com.mojang/minecraftpe/global_resource_pack_settings.json` | resource pack 設定 |
+| `minecraftpe/resource_pack_download_cache` | **content 取得キャッシュ** |
+| `minecraftpe/LayoutServiceCache/Images/.image-lru.json` | 画像 LRU |
+| `premium_cache/persona/manifest.json` / `premium_cache/persona/pack_manifest.json` | **premium manifest** |
+| `premium_cache/skin_packs/manifest.json` / `premium_cache/skin_packs/pack_manifest.json` | **premium manifest** |
+| `purchase_cache` | **貳入キャッシュ** |
+
+### 9.6 供給キャッシュ arm の結果（--data-dir 複製に 15 パスを全部作成）
+
+- **arm**: `--data-dir` に `emulator-dev/nimbus-workspace/data-supply/`（baseline の複製）を使い、
+  9.5 の 15 パスを**すべて作成**した
+  （manifest は `[]`、設定 JSON は `{}`、Flighting / offlineEvents は空ファイル、
+  `resource_pack_download_cache` と `purchase_cache` はディレクトリ）。
+  条件は Run A と同じ（60 s / `MCPELAUNCHER_POLL_REAL=3` / キャプチャ 29 枚）。
+- **結果: 変化なし**。
+  - bar 領域の指標は **11400**（Run A と**完全に同値**）、29 枚すべてで **bar = 0 px 変化**、
+    spinner は 53〜116 px 変化 ⇒ **画面は pixel 単位で Run A と同一**。
+  - fault は **7 件**で Run A と同数・同じ時間帯（起動 1〜2 秒内）。
+  - ログは時刻・乱数・パス以外 を除いて正規化して比較しても、
+    **差分は data-dir のパスと乱数だけ**。作成した manifest / 設定を読み込んだログも、
+    解析エラーのログも**無い**。
+  - ポートの `[HttpClient]` タグ行は **0 件**（Run A と同じ）。
+- ★**結論: 「取得系キャッシュ / premium manifest が無い」仮説は除外できる**。
+  guest は 15 パスの存在・不在に**反応しない**（作成しても画面もログも変わらない）。
+  つまり 39% の凍結は「ファイルが無いこと」ではなく、
+  **「値を供給する経路がそもそも動いていないこと」** にある（9.8 の候補表のとおり）。
+
+### 9.7 ★Run D: LYRA 殿の ctor 登録修正（`934acf4`）込み build で再測定 ⇒ **39% は直らなかった**
+
+- **arm**: `emulator-dev/build-stage5-nimbus` を**現在ツリー**（ARGENT/LYRA 殿の `934acf4` + `bc2777b` を含む）で
+  **06:26 に再ビルド**（`ninja -j4`、15 targets、exit 0）。
+  - 新しい binary の**文字列検査**: `NetworkObserver.Initialize called` / `createClientRequest called` /
+    `HttpClientRequest constructed with Context` / `URL: %s` が**すべて実バイナリに入っている**
+    ⇒ **trace の穴は塞がっている**（§9.2 の「0 件 = 未実行」が有効になる条件を満たす）。
+- 条件: Run A と同じ（60 s / `MCPELAUNCHER_POLL_REAL=3` / キャプチャ 29 枚 / baseline data-dir）。
+- **結果**:
+  - `Trace [HttpClient] NetworkObserver.Initialize called` が **2 回**（06:29:56、起動 1 秒内）
+    ⇒ ★**guest は HTTP サブシステムには入っている**（`libHttpClient.Android.so` の JNI_OnLoad 経路）。
+  - `HttpClientRequest constructed with Context` / `createClientRequest called` /
+    `setHttpUrl` / `doRequestAsync` は **0 件** ⇒ ★**request は 1 本も作られていない**。
+    （guest 側の ctor 探索失敗メッセージ `0xb26b` / "Could not find ..." はログに出ない）
+  - **bar 領域は Run A と pixel 単位で完全同一**（`merged-httpA.shot-10.png` を base に
+    `merged-httpD.shot-10.png` → **bar_changed = 0**、全画像差分も **spinner 領域 84 px のみ**）。
+    shot-01 も Run A と **0 px 差**。⇒ ★**「39%」の文字・バーは 1 ピクセルも動いていない**。
+  - spinner だけが run ごとに違う（Run A と Run D で 56〜97 px 差）⇒ 描画は生存。
+  - fault **4 件**、**すべて 06:29:55〜56**（起動 1〜2 秒内、Run A の 7 件と同じ性質）。
+- ★**結論: `934acf4`（HttpClientRequest の Context ctor 実装・登録 + NetworkObserver 登録）は
+  39% の凍結を解消しない**。guest は HTTP サブシステムまで到達するが、
+  **request を作る手前で止まっている**（「HTTP 経路に入っていない」ではない）。
+  したがって **「ctor 欠落」＝近因という仮説は除外**できる。
+
+### 9.8 近因候補の更新（9.1 / 9.2 / 9.7 の訂正を反映）
+
+| 仮説 | 状態 | 根拠 |
+|---|---|---|
+| 描画ループが止まっている | **除外** | Run A / Run D: spinner が 41〜116 px 変化（bar だけ 0 px） |
+| futex 待ちで停止 | **除外** | VOLTA2 殿の census（futex 0 回 / 未応答 0 件） |
+| select spin が guest を止めている | **除外** | 両 arm で draws/presents が同一（48,000 / 2,600） |
+| 起動時 guest abort | **除外**（近因ではない） | Run A でも Run D でも fault は起動 1〜2 秒内のみ。#24 で別途追跡 |
+| 取得系キャッシュ / premium manifest が無い | **除外** | 9.6: 15 パス全部作成しても画面・ログとも無変化 |
+| port の HTTP bootstrap（MainActivity）が欠落 | **除外** | 9.4: この APK は MainActivity 経由の HTTP 初期化を行わない（dex 0-hit + 制御実験） |
+| `HttpClientRequest` の ctor 欠落 | **除外** | 9.7: 修正込み build でも 39% は pixel 単位で不変 |
+| ポートに `java/net/*` 実装が無い | **候補（未除外）** | 9.1: FindClass は静かに nullptr を返すので**ログから否定できない**。guest dex は `java/net` 系 51 記述子を参照 |
+| guest 側の HTTP request 作成に到達しない | **候補（未除外・最有力）** | 9.7: `NetworkObserver.Initialize` は 2 回呼ばれるのに **request が 0 本**。取得 handshake のどこで止まるか未特定 |
+| content / premium manifest が取得できていない | **候補（未除外）** | 9.5: 取得系キャッシュが 15 パス ENOENT。供給元の実体未特定 |
+
+★**運用ルールの追加（自分の 04:30 のルールに続く）**:
+**「ログに無い」は「動いていない」の証明にならない**。
+トレース機能そのものがビルド設定で無効なら、ログの不在は**欠落**を意味しない。
+証拠の主張をするときは、**そのログがその挙動を写しうる設定だったか**を必ず先に見る。
+判定手順は次の 3 段:
+(1) ソースに**コンパイル時ガード**（`#ifndef NDEBUG` / `#ifdef JNI_TRACE` 等）が無いか、
+(2) **バイナリに trace 文字列が入っているか**（`grep -a` で実バイナリを検査）、
+(3) 実行時に**フィルタ**で落ちていないか。
+**どこかが 1 段でも欠けていれば「0 件」は証拠にならない。**
+
+---
+
+## 10. やったこと / 次にやること / 詰まっている点
 
 **やったこと**
 
-- 画面が PE の progress screen（ロゴ + spinner + バー + "39%"）であることを**画像で同定**。
-- **領域別 pixel diff**（新ツール `nimbus-region-diff.py`）で **bar 領域 180 s 0 px 変化 / spinner は毎回 12〜113 px 変化**を確定
+- 画面が PE の progress screen（MINECRAFT ロゴ + spinner + progress バー + 文字 "39%"）であることを**画像で同定**。
+- **領域別 pixel diff**（`emulator-dev/tools/nimbus/measure-progress-region-diff.py`）で
+  **bar 領域は 0 px 変化 / spinner は毎回 41〜116 px 変化**を確定
   ⇒ 「描画は生存、凍結しているのは進捗値だけ」を**領域レベル**で証明。
-- **HTTP 未呼び出しを証明**（`Log::vlog` にレベルフィルタなし ⇒ ログ 0 件 = 未実行）:
-  533 ログファイルで `[HttpClient]` **0 件**。
-- **merged stdout+stderr runner**（`emulator-dev/tools/nimbus/merged-run.ps1`）を新規実装し、
-  **guest abort が起動 1〜2 秒内（linker 段階〜`getLocales` 直後）**であることを時刻で括った
-  ⇒ **abort は 39% 凍結の原因ではない**（前レポートの未解決項目を訂正）。
-  さらに **5 run で同一シグネチャが再現**することを確認。
-- ★**guest dex を直接走査**し、**「未実装 native 9 個」は noise**（ARGENT 殿の判定を独立確認）⇒
-  **自分の初稿の JNI 主张を撤回**（§4）。
-- ★**39% の意味を同定**（`options.percent.format=%s%%`）＋ **resource pack 機構**（native シンボル）
-  ＋ **guest が stat している欠落キャッシュ 10 パス**（新規・実測、§5.3）。
-- ★**ポートに `java/net/*` が無い**ことを実測（99 登録クラス中 0）＝ コンテンツ取得路上的の予測可能な破綻点。
-- **`MCPELAUNCHER_POLL_REAL=3` の pixel A/B**（§6）: verdict 同一・**bar 0.3975 不変**・draw 率同一。
-- tracer による guest 速度の 30〜45 倍扰动を測定（計測有効性のルール化）。
+- **guest abort の時刻を括弧で押さえる merged runner**（`emulator-dev/tools/nimbus/merged-run.ps1`）を実装し、
+  **guest abort が起動 1〜2 秒内（linker 段降り〜`getLocales` 直後）**であることを時刻で捉えた
+  ⇒ **abort は 39% 凍結の原因ではない**（前レポートの未解決項目を訂正。#24 で別途追跡）。
+- ★**guest dex を直接走査**し、**「未実装 native 9 個」は noise** ⇒ 自分の初稿の JNI 主張を**撤回**（§4）。
+- ★**39% の意味を同定**（ローカライズ表の `options.percent.format=%s%%`）+ **guest が stat している欠落キャッシュ 15 パス**（新規・実測、§9.5）。
+- ★**供給キャッシュ arm**（§9.6）: 15 パスを全部作成しても**画面もログも無変化**
+  ⇒ **「取得系キャッシュ / premium manifest が無い」仮説を除外**。
+- ★**ポートの HTTP bootstrap 不整合**を明文化（§9.4）: MainActivity の native 21 個登録のうち **9 個が `Missing native symbol`**、
+  guest dex には `initializeLibHttpClient` / `initializeXboxLive` が **0 件**（制御実験つき）
+  ⇒ port 側の `MainActivity::initializeLibHttpClient` は**この APK では死んだコード**。
+- ★**証拠の強度に関する訂正を 2 件**（§9.1 / §9.2）:
+  (1) jnivm の FindClass ログは `#ifdef JNI_TRACE` の裏で**全 build dir が無効**
+      ⇒ 「ログに `java/net` が出ない」ことは**証明にならない**ので自分の推論を**撤回**。
+  (2) fake HTTP client の `Log::trace` 5 箇所は `#ifndef NDEBUG` の**中**（ARGENT 殿の指摘）
+      ⇒ 0 件を「未実行」の証明として使っていた論拠を**取り下げ**。
+  自分の Run A binary は**文字列検査**で切り分け、**主要 trace 4 種は実バイナリに入っている**ことを確認
+  （Run A の 0 件は有効、他の run の 0 件は再検査が必要）。
+- ★**Run D**（§9.7）: ARGENT/LYRA 殿の `934acf4`（HttpClientRequest の Context ctor 実装・登録 +
+  NetworkObserver 登録）を**含む現在ツリー**で再ビルド・再測定
+  ⇒ `NetworkObserver.Initialize` が **2 回**呼ばれる（HTTP サブシステムには入っている）のに
+  **request は 0 本**、**bar 領域は Run A と pixel 単位で完全同一**（spinner だけが違う）
+  ⇒ ★**「ctor 欠落」＝近因という仮説は除外**。
 
 **次にやること**
 
-- **AV の再現率を取り直す**（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に
-  到達していないため証拠にならない（訂正済み）。
-- **run 時間を 30〜60 s に短縮**（ARGENT 殿の CPU 負荷削減のお願い: 既定 build の select spin が 2 コアを恒常消費）。
-  census 系は 10 s 短窓、継続実験は `MCPELAUNCHER_POLL_REAL=3` を使う。
-- **(a) の再現条件の確定**: guest が Java 層 HTTP（`java/net/*` / `javax/net/ssl/*`）を必要とする
-  コードパスを dex 側の参照から列挙し、JNI lane に「要る class の一覧」として渡す。
-- 39% が resource pack 進捗であることの**直接確認**（guest 側の進捗値供給スレッドをトレース、
-  または取得先ホスト/URL を特定）。
+- ★**guest 側の HTTP handshake が「request 作成」で止まる理由**を追う（§9.7 が最も有力な手掛かり）。
+  観測点: `NetworkObserver.Initialize`（2 回）→ `createClientRequest` / ctor（0 回）の**間**で何が起きているか。
+  手法: `MCPELAUNCHER_TRACE_OPEN` / `MCPELAUNCHER_PIPE_TRACE` の arm をこの窓に重ねる、
+  guest の `libHttpClient.Android.so` 側のログ経路（`0xb26b` 相当）を追う。
+- ★**39% の値供給経路の特定**（供給源そのものを追う）。候補は §9.8 の表。
+- ★**`-DJNIVM_ENABLE_TRACE=ON` ビルドの再現手順を確立**し、**JNI FindClass で guest が何を要求しているか**を実測する
+  （注意: JNI FindClass は native 側の参照しか写さず、ART 内部の Java レベル解決は対象外）。
+- **AV の再現率をavas measured**: 自分の AV Phase 1 を新しいフィルタ（`A1 PASS` かつ `t > 2.5 s` 以降 abort 0）で 20 run 取り直す。
+  VOLTA2 殿は 40 s run で基準を満たすことを確認済み（commit `abd7fbd`）。
+- `javax/net/ssl/*` 3 記述子について JNI lane と詰める（§9.8 の候補 (a)）。
+- port の HTTP bootstrap 不整合（§9.4、missing native 9 個）は **JNI lane へ**（自分の lane 外）。
+- ARGENT 殿の NDEBUG 指摘（§9.2）と VOLTA2 殿の Phase 1 基準充足に**返答**する。
 
 **詰まっている点**
 
-- **39% の近因は未特定**（凍結の再確認と「供給源が起動しない」ことの特定まで）。ただし
-  「select を直しても直らない」ことは確定し、**探索範囲がコンテンツ取得の起動条件に絞られた**。
-- **guest abort の正体は未特定**（`code=0x20474343` = guest `abort()`、起動時 1〜2 秒内、以降 guest は動き続ける）。
-  近因ではないが、**起動失教の予備要因**として別 issue で追跡する価値あり。
+- **39% の近因は未特定**（凍結の再確認と「供給経路が動いていない」ことの特定まで）。
+  描画ループ停止 / futex / select spin / CPU 過負荷 / 起動時 abort / 供給キャッシュ不在 /
+  port HTTP bootstrap 欠落 / ctor 欠落 は**除外済み**。
+  残る候補は §9.8 の **3 つ**（いずれも未証明）。
+- **guest 側が request を作らない理由が分からない**（§9.7）。
+  port 側（JNI 契約・fake 実装）を視いても、guest の Java 層の分岐までは見えない。
+  ただし guest の `libHttpClient.Android.so` は `GetMethodID` の失敗で bail する設計なので、
+  **JNI 契約の不整合**は次の候補として残っている（LYRA 殿 lane）。
+- **guest abort の正体は未特定**（`code=0x20474343` = guest `abort()`、起動時 1〜2 秒内、以下 guest は動き続ける）。
+  近因ではないが、**起動失敗の予備要因**として別 issue（#24）で追跡する係数あり。
 - **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない。
 - `getLocales` の型不一致（`UnpackJObject` dynamic_cast 失敗）の真因は未特定（jnivm lane）。
-- `merged-open1` run の client が **t≈10 s で終了**した（POLL_REAL=3 の後続 run は 45 s 完走）。
-  `MCPELAUNCHER_TRACE_OPEN` の影響か単発か未判定（要 1〜2 run の再確認）。
+- `merged-open1` run の client が **t≒10 s で終了**した（POLL_REAL=3 の後続 run は 45 s 完走）。
+  `MCPELAUNCHER_TRACE_OPEN` の影響か単発かは未判定（要 1〜2 run の再確認）。
