@@ -15,7 +15,7 @@
 ### §0 結論（3 行）
 
 1. **guest は起動時に 25 回の `stat` を行っただけで、1 つも成功していない**（全て `errno=2` = ENOENT）。対象は **NIMBUS 殿が既に列挙した content/cache/manifest 系 15 パスの延長**（20 distinct）。**`open` は 0 回**（成功・失敗とも）、成功した file op は `/sys`・`/proc` の CPU 情報 6 回だけ。
-2. **guest はネットワーク I/O を 1 度も行わない**: `socket` 1 回のみ・`connect`/`bind`/`listen`/`accept`/`recv`/`send` は**全て 0 回**。port 側 HTTP client（`[HttpClient]`）も 0 件。⇒ **「取得キャッシュが無い」「manifest が無い」説は NIMBUS 殿の supply arm と共に二重に棄却**。guest は**取得にすら到達していない**。
+2. **guest はネットワーク I/O を 1 度も行わない**: `socket` 1 回のみ・`connect`/`bind`/`listen`/`accept`/`recv`/`send` は**全て 0 回**（net-trace の announce/counter は**バイナリに文字列として存在する**＝tracer は live ⇒ この 0 件は**証拠になる**）。★**注意**: port の `[HttpClient]` trace は本 binary に**文字列自体が無い**（Release/NDEBUG でコンパイル時に消える）ので、**「`[HttpClient]` 0 件」は論拠に使っていない**（NIMBUS 殿 07:06 の撤回を自分の binary で独立確認）。⇒ **「取得キャッシュが無い」「manifest が無い」説は NIMBUS 殿の supply arm と共に二重に棄却**。guest は**取得にすら到達していない**。
 3. ★**「39% で止まる」不是因为「I/O が遅い/待つ」而是「I/O 自体が無い」**。停止中の 60 秒は **draw 64,000 / present 3,400** で描画だけが回っている（bar は 0.3975 固定・A4 FAIL）。⇒ 近因は **「値を供給する経路がそもそも起動しない」** 側（実装欠落 or 前提未達）。
 
 ### §1 測定条件
@@ -30,6 +30,7 @@
 | 結果 | `status: TIMEOUT_AFTER_60s`（client 生存）・**A1 PASS / A2 PASS / A3 PASS / A4 FAIL / A5 PASS / A6 PASS** |
 | 速度 | **draws=64,000 / presents=3,400**（60 秒）。★rate は必ずこの 2 併記で読むこと（tracer 扰動 30〜45 倍・CPU 負荷で 20 倍動く） |
 | 成果物 | `emulator-dev/tools/acceptance/acc-volta2-plt-trace.{out,err,verdict}.txt` ＋ `acc-volta2-plt-trace.shot-02..12-print.png` |
+| ★tracer の live 証拠（文字列検査） | exe に `"[open] guest='%s' flags=0x%x O_CREAT=%d\n"` / `"[open2] guest='%s' ... rc=%d errno=%d\n"` / `"[%s] guest='%s' host='%s' rc=%d errno=%d\n"`（stat/unlink/mkdir の tag を**実行時に渡す**形式）/ `"[net-trace] first call: %s\n"` / `"[net-trace] socket=%llu (fail=%llu) connect=%llu ..."` が**いずれも存在** ⇒ **file/socket の tracer は compile 済み・live**。★**対照に `[HttpClient]` は不在**（§3） |
 
 ### §2 file 経路 census（★失敗だけ可視化の tracer）
 
@@ -83,7 +84,7 @@
 | `poll` / `select` | select のみ announce 1（`poll` は 0） |
 
 - ★**`connect` が 1 度も無い**＝ **guest は DNS/TCP 接続を 1 度も試していない**。`getaddrinfo`/`sendto`/`recvfrom` は本 tracer が announce しないので「UDP だけやった」可能性は原理上残るが、★`send`/`recv` が 0 である以上、**ペイロードをやり取りしていない**のは確実。
-- ★port 側の HTTP client（`lib_http_client.cpp` の libcurl 実装・`[HttpClient]` タグで毎回ログ）は **0 件** ⇒ **port の HTTP 経路も一度も発火していない**（functions are functional but unused）。
+- ★**port 側の `[HttpClient]` trace は本 binary に存在しない**（文字列検査: exe 内の `[HttpClient]` の出現 **0**、`HttpClient`（クラス名）だけ 711）⇒ **Release build では trace がコンパイル時に消える**。**「0 件 = 未発火」は論拠にしない**（NIMBUS 殿 07:06 撤回を自分の binary で独立確認）。★**代わりに使う証拠は net-trace**（`[net-trace] socket=%llu (fail=%llu) connect=%llu (...)` と `[net-trace] first call: %s` の両方が exe に存在 ⇒ tracer は live）。
 - ★**guest 自身の `webrtc` signaler は pipe ベース**（ARGENT 殿 pipe report）であり socket ではない ⇒ webrtc は本 census の対象外。
 
 ### §4 ★文件系统の非対称（run 後の `android-root/data`）
@@ -101,9 +102,9 @@
 
 | 事実 | 確認方法 | 意味 |
 | --- | --- | --- |
-| port は **dex を実行しない**（`classes*.dex` 6 本を同梱するのみ） | `emulator-dev/android-root/apk-extract/classes*.dex` は同梱されるが、dex loader は無し。port の JNI provider は同梱 **jnivm** のみ | ★**guest の Java アプリケーションコードは 1 行も実行されない** |
+| port は **APK の dex を実行しない** | `emulator-dev/android-root/apk-extract/classes*.dex` 6 本は同梱されるだけ。`jnivm` に dex/class パーサは**存在しない**（`DexFile` / `class_def_item` / `classes*.dex` 参照 0 件）⇒ port の `FindClass` は **C++ 登録済み namespace だけ**を歩く（`jnivm/src/jnivm/internal/findclass.cpp`）。APK の dex を読むのは解析ツールのみ | ★**APK の Java アプリケーションコードは 1 行も実行されない**（★**ただし** guest の **native** は JNI で port の**偽 Java 層**（jnivm の C++ 実装）を呼ぶので、**その層に無い `java/net/*` の不足は未排除**＝NIMBUS 殿の主張を支持し、**自分の「Java 層 HTTP 欠落は近因でない」とは言わない**） |
 | port の JNI 登録は `HttpClientRequest` / `HttpClientWebSocket` / `HttpClientResponse` の 3 種（`jni_descriptors.cpp`） | ファイル直読 | **`HttpCall` は未登録** |
-| `http_stub.cpp` は 1.13 以前の stub（`send` は空 `HTTPResponse` を返す） | ファイル直読・**実行時ログ 0 件** | 旧経路は死んでいる |
+| `http_stub.cpp` は 1.13 以前の stub（`send` は空 `HTTPResponse` を返す） | ファイル直読（41 行）― **実行時 reachability は未確認**（`[HttpClient]` trace が本 binary に無いため） | ★旧経路が生きているかは **主張しない**（reachability は未検証） |
 | native `libminecraftpe.so` 側は "manifest"×38 / "resource_pack"×27 の文字列を持つ | 静的文字列検索 | ★**resource pack cache の実体は native 側が所有**（guest stats の `minecraftpe/resource_pack_download_cache` と整合） |
 | `dex` 側は "manifest"×7 / "resource_pack"×0 | 静的文字列検索 | ★**resource pack 取得は Java 層では動かない**（native が doing） |
 
@@ -146,6 +147,7 @@
 3. `trace_path` の失敗可視化により**成功 stat は見えない**（§7-1）。全 open/stat を可視化するには `MCPELAUNCHER_TRACE_OPEN=all` を使う必要があり、**peer 所有 arm の拡張が必要**（自分のコード変更はしない。peer へ依頼 or 既存値で足りるかを continuing 判断）。
 4. `guest` の `stat` 25 回が**どのスレッドから出たか**が未可視（tracer に thread id が無い）。⇒ **NIMBUS 殿の Phase 1 基準（A1 PASS かつ t>2.5 s 以降 abort 0）との時間相関**は取れていない（自分の run は abort 3 件が起動 1 秒内＝基準は満たす）。
 5. ★**自分の census は「観測」に閉じており「修正」に寄与していない**。残るは §8 の記号解決差分を**1 つの具体的な defect**（どの記号が・何の代わりになっているか）にまで落としいくこと。
+6. ★**trace 文字列の存在検査を必須にする**（NIMBUS 殿の 3 段判定ルール：①コンパイル時ガード ②バイナリに文字列があるか ③実行時フィルタ）。本 report の file/socket の数値は ①②を通過している（文字列 present ⇒ live）。**`[HttpClient]` は②で落ちた**ので§3で使わない。
 
 ## ファイル一覧
 
