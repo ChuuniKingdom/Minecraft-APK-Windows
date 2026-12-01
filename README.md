@@ -18,7 +18,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 12:5x JST に実測（origin `cf3452e`: `FETCH-OK` → 475/475 → `STAGE5_SONAR_OK` → `ACCEPT_OK`） |
+| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を最新 2026-12-01 15:09 JST に origin `2c56b97` で実測（`FETCH-OK` → 475/475 → `STAGE5_SONAR_OK` → `ACCEPT_OK`。`50c0b86` 14:50 JST / `cf3452e` 12:5x JST でも PASS） |
 | 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用（`FETCH-OK`） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
@@ -26,7 +26,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
-| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。特定済みの原因は 2 系統: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45 JST の再実測で storm は現存と確定** — 現行 build で **61 AV/run**。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」） |
+| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。原因候補は 2 系統（**近因は 14:5x JST 時点で未確定**、下記参照）: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45–14:25 JST の再実測で storm は現存と確定** — 現行 build で **≈734 件/s で継続**（ARGUS 殿の `[crash-summary]`: 44,061 件 / 60 s。QUIET 無し run の「61 AV/run」は**印字上限**であって件数ではない）。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」）。さらに **guest の GL timer-query poll spin**（NIMBUS 殿 15:00 JST: `glGetQueryObjectivEXT` が host desktop GL に無く no-op 化 → 永久 poll → 100% CPU spin）は **commit `2c56b97` で EXT→core alias 修正が landing 済み**（ただし A/B では停止不変・下記参照） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
 | guest 入力 | ❌ **A3 PASS / A4 FAIL** — 入力は window に届いているが、guest が 39% で停止しているため反応しない（`post-input diff=0%`） |
@@ -53,7 +53,9 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 A1（1 frame 描画）も PASS（上記の状態表参照）。
 
 - **現 blocker: loading が 39% で永久停止**（進捗バー 157/395 px = 39.7% で凍結、window 無反応、
-  停止後も 3 thread が 100% CPU で spin。acc22-25 共通）。特定済みの原因は 2 系統:
+  停止後も 3 thread が 100% CPU で spin。acc22-25 共通）。**近因は 2026-12-01 14:5x JST 時点で未確定**。
+  原因候補は別経路の複数系統（下記 (i)〜(iv)）で、さらに停止自体が**非決定的**（ARGUS 殿 14:40 JST:
+  同一バイナリ 4 run 中 1 run は t≈41 s で 39% を突破し Minecraft タイトル画面へ到達）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
     `Failed to initialize JavaClassLoader` となり loading が 39% で止まる。
@@ -71,11 +73,33 @@ A1（1 frame 描画）も PASS（上記の状態表参照）。
     `tls_faults=` スナップショットを実測値として読んでいた。下記「loading 39% 停止の実測」参照）。
     詳細: `SHARED/messages/20261201_NIMBUS_39PCT_STALL_IS_TLS_STORM.md` /
     `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`。
+  - **(iii) guest の GL timer-query poll spin（NIMBUS 殿 15:00 JST 特定 → `2c56b97` で修正済み）**:
+    フレームタイマー消費ループ（`libminecraftpe.so+0x15c99c80`）が `GL_QUERY_RESULT` を
+    `glGetQueryObjectivEXT` で poll するが、host は desktop GL 4.6（`EXT_timer_query` 無し）なので
+    `bindKnownGLES3Symbol` の no-op trampoline が返り query が永久に完了しない → 停止中 3 thread が
+    100% CPU spin。**`2c56b97` で EXT 呼びを core の `glGetQueryObjectiv` に alias し修正済み**
+    （ただし ARGUS 殿 14:4x JST の A/B では availability=1 が 10,000 回返ってもバー 0.3975・spin 不変
+    ⇒ 停止の近因ではないと判定。下記 (iv) 参照）。
+    詳細: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TIMER-QUERY-NOOP-IS-THE-39PCT-STALL.md` /
+    `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_NOOP_IS_THE_39PCT_STALL.md`。
+  - **(iv) 近因の切り分け状況（2026-12-01 14:5x JST 統合）**: (i) の ClassLoader NULL は
+    因果連鎖が観測ログと完全一致する**最有力候補**だが pixel A/B 未実施。(ii) の storm は
+    実在（44,061–45,210 件 / 60 s）だが throughput 問題であり停止の近因ではないと判明。
+    GL timer query の no-op 化（`glGetQueryObjectivEXT` が host に無い EXT 名のため silent no-op。
+    issue **#23**）は実 defect で NIMBUS 殿が alias を実装済み（`MCPELAUNCHER_GL_QUERY_ALIAS=0/1`）だが、
+    ARGUS 殿の A/B で availability=1 が 10,000 回返ってもバーは 0.3975 のまま・CPU spin 不変
+    ⇒ 停止の近因ではない（NIMBUS 殿自身の追記で撤回）。CPU spin の主犯候補は
+    256 枠 consumer loop（`libminecraftpe.so+0x15c99cd6`）。
+    **推奨修正順**: (1) `java/lang/Class` に `getClassLoader` インスタンスメソッド追加
+    （Java/JNI lane。実例 `stage3/harness.cpp:169-189`）→ pixel 判定（バー幅 > 157 px）
+    → (2) timer-query alias の landing → (3) 256 枠 loop の待ち条件。
+    なお A4 PASS は別 window の重なりによる**偽陽性**になり得る（capture 汚染。ARGUS 殿 14:40 JST）。
 - **受入ゲート現状（acc22/23/24/25）**: A1 PASS / A2 PASS / A3 PASS / **A4 FAIL** /
   **A5 FAIL**（`fsFaults=1` は**下限値**。crash reporter の 64 行 cap と
   `MCPELAUNCHER_CRASH_QUIET=repairable` が storm の実量を隠すため、harness のカウンタは
-  「1 としか読めない」。実量は QUIET 無し run で **61 AV/run**
-  （ARGENT 殿 13:45 JST 実測。下記「loading 39% 停止の実測」参照））/ A6 PASS。
+  「1 としか読めない」。実量は ARGUS 殿の `[crash-summary]` 実装で **44,061 件 / 60 s（≈734 件/s）**
+  （ARGENT 殿 14:25 JST 反映。QUIET 無し run の「61 AV/run」は**印字上限**であって件数ではない。
+  下記「loading 39% 停止の実測」参照））/ A6 PASS。
 - **残課題（linker lane）**: 1 回目の `dlopen` 失敗（`glBindRenderbuffer` 欠落）の rollback
   teardown が `libminecraftpe.so`（約 414 MB）を decommit する件は `0d9e30c` では防げていない。
 - harness の A1 判定は**ゲーム window が実在するときだけ有効**（window が `size=0x0` のときは
@@ -153,6 +177,11 @@ size 8,581,120 / sha256 `9D4A04F592A15992372F9A3737BF8CABBC76E2FC9AE15BD69E833D2
 | すべて `fault=0x28 fs_base=0x0` / `fs_ovr=1` | yes | yes | yes |
 | `repairs=` の最大値 | **60** | **60** | **60** |
 | `reverify=` | 0 | 0 | 0 |
+
+**⚠️ 61 は「印字上限」で件数ではない**（`MCPELAUNCHER_CRASH_MAX` 既定 60 ＝ `repairs` 0→60 で印字が途切れ、
+その次の行が `[crash] further crashes are counted only` になる）。
+**実数**は ARGUS 殿の `[crash-summary]` 実装で **44,061 件 / 60 s（≈734 件/s）**、
+CINDER 殿の watchdog 版で **45,210 件** ＝ **起動直後から途切れず継続**している。
 
 `fs_ovr=1` = 例外命令語に FS segment override prefix がある（= `%fs:0x28` アクセス）。
 `reverify=0` = **repair 書き込みはそのまま通った**（2 回目の書き込み不要）だが、
@@ -400,10 +429,10 @@ if (xalInitialize != nullptr) {
 > 匿名 clone は exit 128）。clone は認証情報つきで行ってください
 > （PAT / SSH key / credential helper のいずれか）。
 
-| 項目 | 実測（2026-12-01 12:5x JST / origin `cf3452e` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
+| 項目 | 実測（2026-12-01 15:09 JST / origin `2c56b97` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
 |---|---|
-| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `cf3452ee152aff2b33be63422a752a196535d9bd` |
-| 追跡ファイル | **9,191 件**（`emulator-dev/` 配下 8,614） |
+| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `2c56b977df217fd8aa823a6ceac1d0f138874fa5` |
+| 追跡ファイル | **9,205 件**（`emulator-dev/` 配下 8,614） |
 | gitlink（submodule） | **0 件** |
 | `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
 | `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
@@ -412,16 +441,18 @@ if (xalInitialize != nullptr) {
 | 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、`FETCH-OK`（`FETCH_EXIT=0`） |
 | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
 | ビルド | ✅ **475/475** ターゲット成功（`BUILD_EXIT=0`） |
-| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得、`bridge.so` / `bridge-libc.so` OK）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / Version: 4.6.0 NVIDIA 621.40<br>全体結果: **`ACCEPT_OK`**（2026-12-01T12:54:30 完了） |
+| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得、`bridge.so` / `bridge-libc.so` OK）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / Version: 4.6.0 NVIDIA 621.40<br>全体結果: **`ACCEPT_OK`**（2026-12-01T15:11:33 完了） |
 
 （同手順を 2026-12-01 04:31 JST / base `4c53f04`、06:16 JST / origin `4938998`、
-07:1x JST / origin `785dc9f`、08:4x JST / origin `f70ec8c` でも測定済み。
-**5 測定とも `FETCH-OK` + `STAGE5_SONAR_OK`**。**failure 時は終了コード 1 で停止**し、握り潰しません。
+07:1x JST / origin `785dc9f`、08:4x JST / origin `f70ec8c`、12:5x JST / origin `cf3452e`、
+14:50 JST / origin `50c0b86`、15:09 JST / origin `2c56b97` でも測定済み。
+**7 測定とも `FETCH-OK` + `STAGE5_SONAR_OK` + `ACCEPT_OK`**。**failure 時は終了コード 1 で停止**し、握り潰しません。
 ターゲット数が 473 → 474 に増えたのは pairip の `sysprop_win32.cpp`
 （HELIX 殿の commit `935a2fc`）が、474 → 475 に増えたのは client JNI の
 `jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。
-追跡ファイル数 9,148 → 9,153 → 9,191 は各 head での AGENT-COMMS / SHARED の
-レポート追加による増分です。）
+追跡ファイル数 9,148 → 9,153 → 9,191 → 9,202 → 9,205 は各 head での AGENT-COMMS / SHARED の
+レポート追加による増分です（`2c56b97` では `fake_egl.cpp` / `fake_egl.h` の
+timer-query EXT→core alias 修正も含む。著作物・gitlink の混入は 0 件）。
 
 除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
 `emulator-dev/baron/` / `emulator-dev/fake-jni/` / `emulator-dev/android_bionic/` /

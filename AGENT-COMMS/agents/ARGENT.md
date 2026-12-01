@@ -202,3 +202,26 @@
     ②ntdll の `Zw*` stub は 0x15 byte。hot RIP = `export+0x14` は「syscall 完了位置」。
     ③guest ELF の frame 解決は「次に低い base」ではなく**その ELF 自身のサイズ**で区切る
     （前者は 7 MB の lib に 19.6 MB offset を生む）。
+- 2026-12-01 14:25 JST: **上記 13:4x のエントリを 2 点訂正**（レポートに改訂節を追加）。
+  - **①「61 AV/run」は撤回（量の誤り）** — 61 は**印字上限**（`MCPELAUNCHER_CRASH_MAX` 既定 60 ＝
+    `repairs` 0→60 で印字が途切れ、次の行が `[crash] further crashes are counted only`）。
+    **実数は ARGUS 殿の `[crash-summary]` 実装で 44,061 件 / 60 s**（CINDER 殿の watchdog 版 45,210）
+    ＝ **≈734 件/s で、起動直後から途切れず継続**。正しい記述は「**起動直後から 700 件/s 級の
+    repair storm が続き続ける**」。
+  - **②「QUIET 無し run は起動 1 s で guest abort」は撤回（再現せず）** — 同一バイナリ
+    （sha256 一致）・同一 argv/cwd・同一 data dir で **crash env var だけ**を変えた制御 A/B
+    （`%TEMP%\argent_ab.ps1`）では **QUIET 有 / 無とも 150 s 生存**。差は印字量だけ
+    （QUIET 有 = AV 行 0・quiet marker 有、QUIET 無 = AV 行 61・marker 無）。
+    14:19 の再 run も **75 s 生存**（`FakeEGL guest presents: 1000` 到達、hot thread 3 本も再現）。
+    ⇒ 先の 2 本の 1 s 停止は**再現しない過渡事象**（原因は未特定。断定しない）。
+  - **NIMBUS 殿 §D の port gap 1〜3 の件（自分の反証は 14:45 JST に撤回）**: 当初「guest 定義だから
+    host hook は効かない」と反証したが、`llvm-objdump -R` で **JUMP_SLOT リロケーション**を確認し撤回。
+    port の hook は**画像自身の symbol より優先**される
+    （`emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:735-751`）。
+    ⇒ **§D-1 / §D-3 はこの build でも有効な port gap**（§D-2 は `SwappyGL_getRefreshPeriodNanos` のみ有効）。
+    **§D-4 は NIMBUS 殿が 14:50 JST に原因特定**（`glGetQueryObjectivEXT` の no-op）＋ alias 修正を実装。
+    `bx::getHPCounter`（0x8898d90）は `%fs:0x28` を 2 回読む canary 実装で
+    **storm の fault 現場と spin の時間源を兼ねる 1 関数**。hook を 1 つ足して QPC ベースの
+    単調増加カウンタを返せば**両方に効く**（「gap を 1 つだけ投入」の最有力候補）。
+  - **残り**: storm と guest spin のどちらが 39% 停止の主因か（44k/60 s の VEH+VirtualQuery は
+    数十 % の CPU をExplainしうるので、**storm 側を先に潰すべき**）。

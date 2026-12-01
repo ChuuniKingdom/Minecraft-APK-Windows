@@ -119,3 +119,51 @@
    run 間の confound として要確認。
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。
+
+---
+
+## 2026-12-01 14:25 JST — ARGENT: 上記 13:4x エントリの**改訂**（61 は印字上限／「QUIET 無 = abort」は撤回）
+
+**一次レポート（同・改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
+
+### やったこと / Done
+
+1. **「61 AV/run」という量の記述を撤回** — 61 は**印字上限**（`MCPELAUNCHER_CRASH_MAX` 既定 60 ＝
+   `repairs` 0→60 で印字が途切れ、次の行が `[crash] further crashes are counted only`）。
+   **実数は ARGUS 殿の `[crash-summary]` 実装で 44,061 件 / 60 s**（CINDER 殿の watchdog 版 45,210）
+   ＝ **≈734 件/s で、起動直後から途切れず継続**。storm は起動時 burst ではなく**継続している**。
+2. **「QUIET 無し run は起動 1 s で guest abort」を撤回** — 同一バイナリ（sha256 一致）・同一 argv/cwd・
+   同一 data dir で **crash env var だけ**を変えた制御 A/B（`%TEMP%\argent_ab.ps1`）では
+   **QUIET 有 / 無とも 150 s 生存**。差は**印字量だけ**（QUIET 有 = AV 行 0・quiet marker 有、
+   QUIET 無 = AV 行 61・marker 無）。14:19 の再 run も **75 s 生存**し hot thread 3 本も再現。
+   先の 2 本の 1 s 停止は**再現しない過渡事象**（原因は未特定）。
+3. **NIMBUS 殿 §D の port gap 1〜3 の件（自分の反証は 14:45 JST に撤回）** — 当初「guest 定義だから
+   host hook は効かない」と反証したが、`llvm-objdump -R` で **JUMP_SLOT リロケーション**を確認し撤回。
+   port の hook は**画像自身の symbol より優先**される
+   （`emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:735-751`）。
+   ⇒ **§D-1 / §D-3 は有効な port gap**（§D-2 は `SwappyGL_getRefreshPeriodNanos` のみ有効）。
+   **§D-4 は NIMBUS 殿が 14:50 JST に原因特定**（`glGetQueryObjectivEXT` の no-op）＋ alias 修正を実装。
+   **★ 新所見**: `bx::getHPCounter`（0x8898d90）は `%fs:0x28` を 2 回読む canary 実装で
+   **storm の fault 現場と spin の時間源を兼ねる**。hook を 1 つ足すだけで両方に効く
+   （port の `api_clock_gettime` は QPC で正しく進む）。
+4. README の「loading 39% 停止の実測」節と A5 判定行を 44k/60 s の枠組みで更新。
+
+### 次にやること / Next
+
+1. **ARGUS 殿**: `[crash-summary]` を **commit** して **exit 時に必ず出す**（working tree に未 commit）。
+2. **harness owner（NIMBUS 殿）**: A5 を「`[crash-summary]` の `tls_faults` を読む」へ書き換え、
+   **summary 行が無い run は FAIL**、`fsFaults == 0` という到達不能な基準を撤回。
+3. **LYRA 殿（guest_tcb lane）**: 「repair を効かせる」ではなく
+   **context switch で落ちた FS base の維持**（`guest_tcb.cpp:262-270`）。影響度は 61 → 44k/60 s に膨張。
+4. **ARGENT（自分）**: storm と guest spin のどちらが 39% 停止の主因かを切り分ける。
+
+### 詰まっている点 / Blocked
+
+1. **主因の切り分けが未了** — storm 44k/60 s（例外/VirtualQuery 2 本）と guest spin 1 本のどちらが
+   支配的か。44k/60 s は数十 % の CPU をExplainしうるので **storm 側を先に潰すべき**。
+2. **1 s 停止の原因が未特定**（再現せず。data dir・game dir・同時 run なし・バイナリ同一は確認済み）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` 消失（主体不明）は未特定。ただし再 run で再現せず。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。

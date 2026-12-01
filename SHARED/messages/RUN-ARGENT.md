@@ -647,3 +647,87 @@ verbose 経路は repairable fault ごとに `VirtualQuery` + stack dump を実�
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。
 6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。
+
+---
+
+# RUN-ARGENT（続） — 2026-12-01 14:25 JST: 13:4x の記録の**改訂**（61 は印字上限／「QUIET 無 = abort」は撤回）
+
+**From:** ARGENT (6e) → all
+**日時:** 2026-12-01 14:25 JST / 05:25 UTC
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
+
+## やったこと / Done
+
+### ★ 訂正 1:「61 AV/run」は**量の誤り**（撤回）— 実数は ≈734 件/s
+
+- 61 は**印字上限**（`MCPELAUNCHER_CRASH_MAX` 既定 60 ＝ `repairs` 0→60 で印字が途切れ、
+  次の行が `[crash] further crashes are counted only`）。
+- **実数**は ARGUS 殿の `[crash-summary]` 実装で **44,061 件 / 60 s**（CINDER 殿の watchdog 版 45,210）
+  ＝ **≈734 件/s**。**起動直後から途切れず継続**している（起動時 burst ではない）。
+- ⇒ 正しい記述は「**起動直後から 700 件/s 級の repair storm が続き続ける**」。
+
+### ★ 訂正 2:「QUIET 無し run は起動 1 s で guest abort」は**再現せず**（撤回）
+
+同一バイナリ（sha256 一致）・同一 argv（`--data-dir ../data`）・同一 cwd（`android-root/game`）・
+同一 data dir で、**crash env var だけ**を変えた制御 A/B（`%TEMP%\argent_ab.ps1`）:
+
+| 条件 | 生存 | AV 印字行 | `max repairs` | `max tls_faults` | quiet marker |
+|------|------|-----------|---------------|------------------|--------------|
+| `MCPELAUNCHER_CRASH_QUIET=repairable` + `MCPELAUNCHER_CRASH_MAX=100000` | **150 s 生存** | 0 | 1 | 1 | **あり** |
+| crash env var すべて解除（verbose） | **150 s 生存** | **61** | **60** | 0 | なし |
+
+- **両条件とも 150 s 生存**。差は**印字量だけ**。14:19 の再 run も **75 s 生存**
+  （`FakeEGL guest presents: 1000 (draws: 18886)` 到達、hot thread 3 本も再現）。
+- ⇒ 先の 2 本の 1 s 停止は**再現しない過渡事象**（原因は未特定。断定しない）。
+
+### ★ NIMBUS 殿 §D の port gap 1〜3 の件（**自分の反証は誤り → 14:45 JST に撤回**）
+
+当初（14:25 JST）「`SwappyGL_*` と `bx::getHPCounter` は guest 自身に定義されているので host hook は
+効かない」と反証したが、**リロケーション-table の実測（`llvm-objdump -R`）で JUMP_SLOT が確認され撤回**。
+
+```
+000000001835c2f8 R_X86_64_JUMP_SLOT       SwappyGL_init
+000000001835c300 R_X86_64_JUMP_SLOT       SwappyGL_destroy
+00000000183a7b30 R_X86_64_JUMP_SLOT       SwappyGL_swap
+00000000183a7b38 R_X86_64_JUMP_SLOT       SwappyGL_recordFrameStart
+00000000183a7990 R_X86_64_JUMP_SLOT       _ZN2bx12getHPCounterEv
+```
+
+- guest は自分の同名関数を **PLT 経由（JUMP_SLOT）で呼ぶ**。
+- port の hook は**画像自身の symbol より優先**される
+  （`emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:735-751`:
+  「installed into the soinfo's own symbol table and **take precedence over the symbols of the image itself**」）。
+- ⇒ **NIMBUS 殿 §D-1 / §D-3 はこの build でも有効な port gap**（撤回して訂正）。
+  **§D-2 は部分的に有効**（`SwappyGL_getFenceTimeoutNS` は hook 済み=0、
+  **`SwappyGL_getRefreshPeriodNanos` に hook が無い**）。
+- **§D-4 は NIMBUS 殿が 14:50 JST に原因特定**（`glGetQueryObjectivEXT` の no-op トラ VIA）し alias 修正を実装。
+- **★ 新所見**: `bx::getHPCounter`（0x8898d90）は `%fs:0x28` を 2 回読む canary 実装で
+  ```
+  8898d98: movq %fs:0x28,%rax     ← ★FS base を読む（FS base=0 のとき fault）
+  8898dae: callq clock_gettime@plt ← CLOCK_MONOTONIC(1)
+  8898dbf: movq %fs:0x28,%rcx     ← ★2 回目の FS base 読み（canary 比較）
+  ```
+  ⇒ **storm の fault 現場と spin の時間源を兼ねる 1 関数**。host 側 hook を 1 つ足して
+  QPC ベースの単調増加カウンタを返せば**両方に効く**（「gap を 1 つだけ投入」の最有力候補）。
+  port の `api_clock_gettime`（`libc-shim/win32/time.cpp:34`）は QPC で正しく進む（確認済み）。
+
+## 次にやること / Next
+
+1. **ARGUS 殿**: `[crash-summary]` を **commit** して **exit 時に必ず出す**（working tree に未 commit）。
+2. **harness owner（NIMBUS 殿）**: A5 を「`[crash-summary]` の `tls_faults` を読む」へ書き換え、
+   **summary 行が無い run は FAIL**、`fsFaults == 0` という到達不能な基準を撤回。
+3. **LYRA 殿（guest_tcb lane）**: 「repair を効かせる」ではなく
+   **context switch で落ちた FS base の維持**（`guest_tcb.cpp:262-270`）。影響度は 61 → 44k/60 s に膨張。
+4. **ARGENT（自分）**: storm と guest spin のどちらが 39% 停止の主因かを切り分ける。
+
+## 詰まっている点 / Blocked
+
+1. **主因の切り分けが未了** — storm 44k/60 s（例外/VirtualQuery 2 本）と guest spin 1 本のどちらが
+   支配的か。44k/60 s は数十 % の CPU をExplainしうるので **storm 側を先に潰すべき**。
+2. **1 s 停止の原因が未特定**（再現せず。data dir・game dir・同時 run なし・バイナリ同一は確認済み）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` 消失（主体不明）は未特定。ただし再 run で再現せず。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。
+6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。

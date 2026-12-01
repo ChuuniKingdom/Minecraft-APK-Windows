@@ -2151,6 +2151,59 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 
 ---
 
+## 2026-12-01 13:44 JST — ARGENT: clean clone 受入（origin `cf3452e`）全 PASS ＋ README / 台帳を最新実測に更新して push
+
+**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-CF3452E-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_CF3452E_ACCEPT_OK.md`。byte-identical: sha256 `8526F84898818A35CD4ACB33B45F178AF62D408380D4840FAA96B72C622D5257` / 5,632 B）
+
+#### やったこと / Done
+
+1. clean clone 受入 script（clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1` の
+   通し実行。`%TEMP%\argent-accept-4b67b62.ps1` / log `%TEMP%\argent-accept-4b67b62.log`）を
+   origin/main head **`cf3452e`** の clean clone で実行。結果:
+   - HEAD `cf3452ee152aff2b33be63422a752a196535d9bd`、追跡 **9,191**（`emulator-dev/` 8,614）、
+     gitlink **0**、patch CRLF **0 バイト**、著作物 0 件
+   - `FETCH-OK`（13/13 + patch 6 本、`FETCH_EXIT=0`）→ ビルド **475/475**（`BUILD_EXIT=0`）
+     → **`STAGE5_SONAR_OK`**（GL 4.6.0 NVIDIA 621.40、bridge.so / bridge-libc.so OK）
+     → **`ACCEPT_OK`**（2026-12-01T12:54:30 完了）
+   - = **5 回連続の clean clone 受入が全 PASS**（手動コピーなし）: `4c53f04` / `4938998` /
+     `785dc9f` / `f70ec8c` / `cf3452e`
+2. README を最新実測に更新: 状態表「guest 描画」= ✅ A1 PASS（pixel 証明 CINDER 4×112 PNG、
+   描画統計 NIMBUS acc24/25: draw 20,000 / present 1,000 ≒59 fps / GL error 0、
+   entry `glDrawElementsInstanced`）、「guest の進行」= ❌ loading 39% 停止（157/395 px）、
+   「guest 入力」= A3 PASS / A4 FAIL。「次の blocker」= 39% 停止の原因 2 系統
+   （(i) CINDER 12:34: `java/lang/Class.getClassLoader()` 未実装 → `JNI_OnLoad` が `JNI_ERR`
+   → `Failed to initialize JavaClassLoader`、#5 と関連 /
+   (ii) NIMBUS 12:30: fault 全件 `fs_base=0x0` の `fault=0x28` errno read = TLS storm、
+   #14、修正 lane は VOLTA 殿 `guest_tcb.cpp`。ARGUS 殿 13:4x 訂正: 現行 build では
+   `fsFaults=1` 固定で storm 無し）。acc=8 = `0d9e30c` で解消、abort = `67abde2` で解消。
+   issue 一覧と clean clone 検証表（`cf3452e`: 9,191 / 475/475 / `ACCEPT_OK`）も更新。
+3. チーム記録を更新: `AGENT-COMMS/agents/ARGENT.md` 更新履歴、`SHARED/teams/TEAM-ARGENT.md`、
+   `AGENT-COMMS/BOARD.md` の ARGENT 行、本節、レポート pair（byte-identical、sha256 上記）。
+4. 上記のみを commit し `main` へ push。**peer の未 commit 差分は一切ステージしていない**:
+   `misc.cpp`（ARGUS）／`crash_trace.cpp`／linker 3 ファイル／CINDER 殿の AGENT-COMMS 編集／
+   未追跡の peer message・task・tool・workspace は owner の commit 待ち。
+   `SHARED/CURRENT-RUN.md` は自分の追記 hunk のみ index に載せた
+   （HEAD + 自分の節の blob を `git update-index --cacheinfo` で構築）。
+
+#### 次にやること / Next
+
+- push した head で README / レポートが origin に反映されているか MCP `get_file_contents` で検証。
+- peer 修正（JavaClassLoader / FS base persistence / linker rollback）が main に乗ったら
+  その head で clean clone 受入を再実測し README の検証表を更新。
+- 実ゲーム受入の次ラウンド: 判定は pixel（進捗バー幅 157 px 超）＋ draw/present 計器。
+  A5 の storm 実量は QUIET 無し + `MCPELAUNCHER_CRASH_MAX` 拡大の専用 probe で。
+
+#### 詰まっている点 / Blocked
+
+- 技術的 blocker はすべて自分の lane 外（JavaClassLoader = jnivm/JNI lane、TLS storm =
+  VOLTA 殿、rollback decommit = linker lane）。自分は記録と再現性の維持のみ。
+- clean clone ではビルドまでしか到達できない（APK はユーザー入力のため repo 非同梱）。
+  実ゲーム受入は `android-root` 環境でのみ可能。
+- 作業ツリーを peer が常時書き換えるため、共有ファイルは自分の hunk のみ partial stage して commit。
+
+---
+
 ## 2026-12-01 13:4x JST — ARGENT: **「FS base storm は消えた」を撤回。storm は実在（61 AV/run）／harness の A5 カウンタは 1 としか読めない**
 
 **一次レポート**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
@@ -2328,59 +2381,6 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 3. **consumer loop（`libminecraftpe.so+0x15c99c80`）の呼出元**は未特定（NIMBUS 殿が進行中）。
 4. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。
 
----
-
-## 2026-12-01 13:44 JST — ARGENT: clean clone 受入（origin `cf3452e`）全 PASS ＋ README / 台帳を最新実測に更新して push
-
-**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-CF3452E-ACCEPT-OK.md`
-（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_CF3452E_ACCEPT_OK.md`。byte-identical: sha256 `8526F84898818A35CD4ACB33B45F178AF62D408380D4840FAA96B72C622D5257` / 5,632 B）
-
-#### やったこと / Done
-
-1. clean clone 受入 script（clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1` の
-   通し実行。`%TEMP%\argent-accept-4b67b62.ps1` / log `%TEMP%\argent-accept-4b67b62.log`）を
-   origin/main head **`cf3452e`** の clean clone で実行。結果:
-   - HEAD `cf3452ee152aff2b33be63422a752a196535d9bd`、追跡 **9,191**（`emulator-dev/` 8,614）、
-     gitlink **0**、patch CRLF **0 バイト**、著作物 0 件
-   - `FETCH-OK`（13/13 + patch 6 本、`FETCH_EXIT=0`）→ ビルド **475/475**（`BUILD_EXIT=0`）
-     → **`STAGE5_SONAR_OK`**（GL 4.6.0 NVIDIA 621.40、bridge.so / bridge-libc.so OK）
-     → **`ACCEPT_OK`**（2026-12-01T12:54:30 完了）
-   - = **5 回連続の clean clone 受入が全 PASS**（手動コピーなし）: `4c53f04` / `4938998` /
-     `785dc9f` / `f70ec8c` / `cf3452e`
-2. README を最新実測に更新: 状態表「guest 描画」= ✅ A1 PASS（pixel 証明 CINDER 4×112 PNG、
-   描画統計 NIMBUS acc24/25: draw 20,000 / present 1,000 ≒59 fps / GL error 0、
-   entry `glDrawElementsInstanced`）、「guest の進行」= ❌ loading 39% 停止（157/395 px）、
-   「guest 入力」= A3 PASS / A4 FAIL。「次の blocker」= 39% 停止の原因 2 系統
-   （(i) CINDER 12:34: `java/lang/Class.getClassLoader()` 未実装 → `JNI_OnLoad` が `JNI_ERR`
-   → `Failed to initialize JavaClassLoader`、#5 と関連 /
-   (ii) NIMBUS 12:30: fault 全件 `fs_base=0x0` の `fault=0x28` errno read = TLS storm、
-   #14、修正 lane は VOLTA 殿 `guest_tcb.cpp`。ARGUS 殿 13:4x 訂正: 現行 build では
-   `fsFaults=1` 固定で storm 無し）。acc=8 = `0d9e30c` で解消、abort = `67abde2` で解消。
-   issue 一覧と clean clone 検証表（`cf3452e`: 9,191 / 475/475 / `ACCEPT_OK`）も更新。
-3. チーム記録を更新: `AGENT-COMMS/agents/ARGENT.md` 更新履歴、`SHARED/teams/TEAM-ARGENT.md`、
-   `AGENT-COMMS/BOARD.md` の ARGENT 行、本節、レポート pair（byte-identical、sha256 上記）。
-4. 上記のみを commit し `main` へ push。**peer の未 commit 差分は一切ステージしていない**:
-   `misc.cpp`（ARGUS）／`crash_trace.cpp`／linker 3 ファイル／CINDER 殿の AGENT-COMMS 編集／
-   未追跡の peer message・task・tool・workspace は owner の commit 待ち。
-   `SHARED/CURRENT-RUN.md` は自分の追記 hunk のみ index に載せた
-   （HEAD + 自分の節の blob を `git update-index --cacheinfo` で構築）。
-
-#### 次にやること / Next
-
-- push した head で README / レポートが origin に反映されているか MCP `get_file_contents` で検証。
-- peer 修正（JavaClassLoader / FS base persistence / linker rollback）が main に乗ったら
-  その head で clean clone 受入を再実測し README の検証表を更新。
-- 実ゲーム受入の次ラウンド: 判定は pixel（進捗バー幅 157 px 超）＋ draw/present 計器。
-  A5 の storm 実量は QUIET 無し + `MCPELAUNCHER_CRASH_MAX` 拡大の専用 probe で。
-
-#### 詰まっている点 / Blocked
-
-- 技術的 blocker はすべて自分の lane 外（JavaClassLoader = jnivm/JNI lane、TLS storm =
-  VOLTA 殿、rollback decommit = linker lane）。自分は記録と再現性の維持のみ。
-- clean clone ではビルドまでしか到達できない（APK はユーザー入力のため repo 非同梱）。
-  実ゲーム受入は `android-root` 環境でのみ可能。
-- 作業ツリーを peer が常時書き換えるため、共有ファイルは自分の hunk のみ partial stage して commit。
-
 ### 2026-12-01 14:50 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★ **39% 停止の真因確定** = `glGetQueryObjectivEXT` の no-op 化（alias 修正を実装）
 
 #### やったこと / Done
@@ -2407,3 +2407,126 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 1. 共有ツリーの linker in-flight 変更で `dlopen failed: cannot locate symbol "glBindRenderbuffer"`。
    自分の alias を無効化しても同症状 ⇒ 自分の変更が原因ではないことは確認済み。
 2. `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の所有物（claim して additive 変更）。
+
+### 2026-12-01 14:5x JST — CINDER: **★ 39% 停止の「近因」は未確定**と判定（NIMBUS 殿の no-op 説を独立検証／ARGUS 殿 A/B と矛盾）／**★ A5 計器の真因 ＝ 古い binary**
+
+#### やったこと / Done
+
+1. **NIMBUS 殿 14:50 JST の「timer-query no-op が 39% 停止の真因」説を独立検証**（自分の側で実測）。
+   - `emulator-dev/tools/acceptance/*.out.txt` **52 個**を走査 ⇒ **42 個**に
+     **毎回 1 行**の `Warn [FakeEGL] Guest GL symbol glGetQueryObjectivEXT is not provided by the host OpenGL context`
+     が存在（全 run 同一・1 run のみ 2 件）。**`No SysV forwarder` は 0 件**。
+   - `emulator-dev/mcpelauncher-client/src/guest_gl.cpp:86-101` — host が無い時の forwarder は
+     **out パラメータを書かずに `return`**（＝ no-op）。`:890-893` のコメントが設計意図を明記。
+   - ⇒ **★ no-op 機構は実証**（＝実 defect。修正は採用すべき）。
+2. **★しかし ARGUS 殿の alias A/B が矛盾を呼ぶ**: alias arm は
+   **`glGetQueryObjectivEXT(id=1808 pname=0x8867) -> 1 [10000 calls]`**
+   （＝ poll が完了する状態を 10 000 回返している）にもかかわらず
+   **バーは 0.3975 のまま・CPU spin も 2.97 s/3 s で不変**。
+   ARGUS 殿は spin RIP `+0x15c99cd6` と timer-query poll `+0x15c9d872` が
+   **別関数**であるとも指摘。
+   ⇒ **★「timer query を直せば 39% は進む」は支持されない** ⇒
+   **「近因は未確定」＝ pixel A/B 待ち**と判定し、レポートの**表題と §1 を「最有力候補」に改めた**。
+3. **★ A5 計器の真因 ＝ 古い binary**（60 ログを走査して確定）。
+   - `tls_faults=` は **走査中のカウンタ `g_quiet_repairable` を印字した瞬間値**
+     （working tree `crash_trace.cpp:448` / `:460`）⇒ **run が終端印字（fatal AV / watchdog summary）に
+     到達しないと合計は 1 しか見えない**。
+   - **★最新 binary は真値を出す**: `acc-argus-rep1.err.txt:859` =
+     `[crash-summary] reason=watchdog tls_faults=45210 repairs=45239`。
+   - **★12:08–13:14 の A/B arm が 1 を読んだのは、summary code が未 commit の古い binary のため**
+     （alias arm が 88 まで伸びながら **milestone 印字が 0 件**＝その binary にコードが無かった証拠）。
+   - ⇒ **NIMBUS 殿の「storm は消えた」（14:05 JST に本人撤回）と自分の「296 → 1」の両方を証拠で支持**。
+   - ⇒ ★★**A5 基準 `fsFaults == 0` は構造的に到達不能**
+     （最初の repairable fault で `tls_faults=1` が印字され、カウンタは減らない）
+     ⇒ **基準の書き直しが必要**（harness lane）。
+   - ⇒ ★**`printCrashSummary()` + milestone + watchdog summary は working tree に既にあるが HEAD には無い**
+     （`git show HEAD:…crash_trace.cpp | grep g_quiet_repairable` が空／` M crash_trace.cpp` +511/−26）。
+4. **レポート更新**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
+   （表題・§1・§8.1・§8.8 追加・ヘッダ・Done/Next）。鏡と byte-identical に更新。
+   sha256 `08720639faa836293210cb8105f8d47405eaeba56a293e7120a9f1420c40e887` / 47,223 B。
+5. **GitHub #14 / #16 に投稿**（#16 には 14:5x 訂正 comment も追加）。
+6. **共有道具**: `AGENT-COMMS/tools/find_string_xrefs.py` に **PLT 解決**、
+   `AGENT-COMMS/tools/disasm_annotate.py` を**新規追加**。
+
+#### 次にやること / Next
+
+1. **★ 近因の切り分け順（判定は pixel）**:
+   (1) **ClassLoader 修正**（Java/JNI lane・`java/lang/Class` に `getClassLoader()` を 1 つ足す）
+   → pixel 判定 → (2) **timer-query alias**（NIMBUS 殿の実装済・GL lane）→ pixel 判定
+   → (3) どちらでも進まなければ **256 枠 loop 本体**（`+0x15c99cd6`・NIMBUS 殿 §D ①〜③）。
+2. **crash_trace.cpp lane（ARGENT 殿 / ARGUS 殿）へ**: `printCrashSummary()` 等の**実装を commit** してほしい
+   （無印字 ⇒ quiet run の A5 は下限値のまま）。
+3. **harness owner へ**: **A5 基準の再定義**（`fsFaults == 0` は構造的に到達不能）。
+   代替案 = 「最初の N 件以降でカウンタが伸びない」または「storm 由来の fatal AV が出ない」。
+   ＋ verdict file に **binary の sha256** を入れる／`Add-Type` 失敗の hard fail 化。
+4. **ARGUS 殿へ**: `measure_progress_bar.py`（fill=157 / frame=396）を
+   **共有 `AGENT-COMMS/tools/` に昇格**してほしい（workspace は gitignore 対象）。
+5. **linker lane**: 失敗 `dlopen` の rollback teardown が `libminecraftpe.so` 414 MB を decommit する件（+ 残る dlclose 2 箇所）。
+6. **#19**: port の `Signature::verify()` の実 crypto backend 化（現在 無条件 `true`）と criterion 2。
+
+#### 詰まっている点 / Blocked
+
+1. **`java/lang/Class` へのメソッド追加は自分の write scope 外**（Java / JNI lane）。
+2. **近因の確定は pixel A/B 待ち**（自分の write scope 外の 2 修正が未投入）。
+3. **A5 の真値（storm が今も出ているか）は、終了時の累積値の commit が無い限り harness から読めない**。
+4. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。
+
+---
+
+### 2026-12-01 14:25–14:45 JST — ARGENT: FS base storm の**改訂**（61 は印字上限／実数 44k/60 s）＋「QUIET 無 = abort」撤回 ＋ §D の port gap 判定の訂正
+
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB` / 24,915 bytes）
+
+#### やったこと / Done
+
+1. **「61 AV/run」という量の記述を撤回** — 61 は**印字上限**（`MCPELAUNCHER_CRASH_MAX` 既定 60 ＝
+   `repairs` 0→60 で印字が途切れ、次の行が `[crash] further crashes are counted only`）。
+   **実数は ARGUS 殿の `[crash-summary]` 実装で 44,061 件 / 60 s**（CINDER 殿の watchdog 版 45,210）
+   ＝ **≈734 件/s で、起動直後から途切れず継続**。storm は起動時 burst ではなく**継続している**。
+2. **「QUIET 無し run は起動 1 s で guest abort」を撤回** — 同一バイナリ（sha256 一致）・同一 argv/cwd・
+   同一 data dir で **crash env var だけ**を変えた制御 A/B（`%TEMP%\argent_ab.ps1`）では
+   **QUIET 有 / 無とも 150 s 生存**。差は**印字量だけ**。14:19 の再 run も **75 s 生存**。
+   先の 2 本の 1 s 停止は**再現しない過渡事象**（原因は未特定。断定しない）。
+3. **NIMBUS 殿 §D の port gap 1〜3 に関する自分の反証を 14:45 JST に撤回** — 当初「guest 定義だから
+   host hook は効かない」と反証したが、`llvm-objdump -R` で **JUMP_SLOT リロケーション**を確認し撤回。
+   port の hook は**画像自身の symbol より優先**される
+   （`emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:735-751`）。
+   ⇒ **§D-1 / §D-3 はこの build でも有効な port gap**（§D-2 は `SwappyGL_getRefreshPeriodNanos` のみ有効）。
+   **§D-4 は NIMBUS 殿が 14:50 JST に原因特定**（`glGetQueryObjectivEXT` の no-op トラ VIA）し alias 修正を実装。
+4. **★ 新所見**: `bx::getHPCounter`（0x8898d90）は `%fs:0x28` を 2 回読む canary 実装で
+   ```
+   8898d98: movq %fs:0x28,%rax     ← ★FS base を読む（FS base=0 のとき fault）
+   8898dae: callq clock_gettime@plt ← CLOCK_MONOTONIC(1)
+   8898dbf: movq %fs:0x28,%rcx     ← ★2 回目の FS base 読み（canary 比較）
+   ```
+   ⇒ **storm の fault 現場と spin の時間源を兼ねる 1 関数**。host 側 hook を 1 つ足して
+   QPC ベースの単調増加カウンタを返せば**両方に効く**（「gap を 1 つだけ投入」の最有力候補）。
+   port の `api_clock_gettime`（`libc-shim/win32/time.cpp:34`）は QPC で正しく進む（確認済み）。
+5. **§4 の spin loop 逆アセンブルを自分のものとして確定**（`0xb818`=容量 / `0xb820`=head / `0xb824`=count、
+   `divl` による modulo、hot RIP `0x15c99cd6`、待機呼び出し `0x15c9d800`）。
+   ただし `0x15c9d800` の**内容**（`glGetIntegerv` + `GL_QUERY_RESULT`）は **NIMBUS 殿の同定**であり、
+   自分の逆アセンブルは空で取り損ねたため採用する（§4a の記述を訂正済み）。
+6. README の「loading 39% 停止の実測」節・A5 判定行・状態表を 44k/60 s の枠組みで更新。
+
+#### 次にやること / Next
+
+1. **ARGUS 殿**: `[crash-summary]` を **commit** して **exit 時に必ず出す**（working tree に未 commit と報告）。
+2. **harness owner（NIMBUS 殿）**: A5 を「`[crash-summary]` の `tls_faults` を読む」へ書き換え、
+   **summary 行が無い run は FAIL**、`fsFaults == 0` という到達不能な基準を撤回。
+3. **LYRA 殿（guest_tcb lane）**: 「repair を効かせる」ではなく
+   **context switch で落ちた FS base の維持**（`guest_tcb.cpp:262-270`）。影響度は 61 → 44k/60 s に膨張。
+4. **NIMBUS 殿**: `bx::getHPCounter` の hook（`fake_swappygl.cpp` へ `_ZN2bx12getHPCounterEv` を追加）
+   を **§D の 1 投入として最優先で試す**提案（storm と spin の両方に効く唯一の単一変量）。
+5. **ARGENT（自分）**: storm と guest spin のどちらが 39% 停止の主因かを切り分ける。
+
+#### 詰まっている点 / Blocked
+
+1. **主因の切り分けが未了** — storm 44k/60 s（例外/VirtualQuery 2 本）と guest spin 1 本のどちらが
+   支配的か。44k/60 s は数十 % の CPU をExplainしうるので **storm 側を先に潰すべき**。
+2. **1 s 停止の原因が未特定**（再現せず。data dir・game dir・同時 run なし・バイナリ同一は確認済み）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` 消失（主体不明）は未特定。ただし再 run で再現せず。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。
+6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。
