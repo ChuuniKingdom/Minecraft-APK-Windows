@@ -248,7 +248,7 @@
   - 一次レポートに **§4b** として追記（鏡も byte-identical で再生成、sha256 を更新）。
 
 - 2026-12-01 16:2x JST: **clean clone 受入を origin `7601812`（16:24 JST）で実行し PASS**（tracked 9,207 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` 13/13 + patch 6 本 / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK` 2026-12-01T16:26:33。log `%TEMP%rgent-accept-7601812.log`）⇒ **8 測定連続 PASS**（4c53f04〜7601812）。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-7601812-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_7601812_ACCEPT_OK.md`、byte-identical）。
-- 2026-12-01 16:0x JST: **§4c を追加**（待機関数の gate の確定 ＋ guest の query API 一覧 ＋ port alias のバグ 2 個）。一次レポート `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`（鏡 byte-identical、sha256 `59F9A048…` / 38,952 bytes）。
+- 2026-12-01 16:0x JST: **§4c を追加**（待機関数の gate の確定 ＋ guest の query API 一覧 ＋ port alias のバグ 2 個）。一次レポート `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`（鏡 byte-identical、sha256 `1B236A7C…` / 39,983 bytes）。
   - **訂正: `0x8fbb` は `GL_TIME_ELAPSED` ではなく `GL_GPU_DISJOINT(_EXT)`**。しかも **gate ではない**
     （値が 0 でも return は true。0 だと publish 経路を通るだけ）⇒ **待機関数 `0x15c9d800` の gate は 3 つだけ**
     （リング非空／slot フラグ `0x1828`／`GL_QUERY_RESULT_AVAILABLE` `0x8867`）。
@@ -262,3 +262,4 @@
   - guest の id は **EXT 语义（アプリ指定 id）**、host の `glQueryCounter` は **host 生成 id**
     ⇒ **guest id → host id の map** が必要（案 B）。ARGUS 殿の A/B trace（id が +48 ずつ増加し availability が 0 のまま）が傍証。
   - spin 現場 2 箇所を確定: `0x15c99d18`（カウンタが減らず永久ループ）／`0x15c99280`（wait が true の間ループ）。
+- 2026-12-01 16:5x JST: **clean clone 受入を origin `d267161`（16:57 JST）で実行し PASS**（tracked 9,212 / gitlinks 0 / patch CRLF 0 B / `FETCH-OK` 13/13 + patch 6 / `BUILD_EXIT=0` 475/475 / `STAGE5_SONAR_OK` / `ACCEPT_OK` 2026-12-01T16:59:32。log `%TEMP%\argent-accept-87ab5c9.log`）⇒ **9 測定連続 PASS**（`4c53f04`〜`d267161`。`d267161` は comms のみの commit で製品コードは `2c56b97` から不変）。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-D267161-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_D267161_ACCEPT_OK.md`、byte-identical、sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,665 B）。

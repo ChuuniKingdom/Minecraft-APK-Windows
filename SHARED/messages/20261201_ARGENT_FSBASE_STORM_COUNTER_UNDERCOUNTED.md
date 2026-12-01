@@ -20,6 +20,18 @@
     **spin 自身が storm を生産している**（storm を直せば spin の CPU も減る **連鎖**）。
   - query 関数は**実行時解決**（GOT ポインタ `0x18622470` / `0x18622520`。静的 relocation は 1 件も無い）⇒
     **port 側の alias しか手段が無い**。`glGetIntegerv` だけは静的 import（PLT）。
+- **追記: 2026-12-01 07:05 UTC (16:05 JST)** — **§4c を追加**（待機関数の gate の確定 ＋ guest の query API 一覧 ＋ port alias のバグ 2 個）。
+  - **訂正: `0x8fbb` は `GL_TIME_ELAPSED` ではなく `GL_GPU_DISJOINT(_EXT)`**。しかも **gate ではない**
+    （値が 0 でも return は true。0 だと publish 経路を通るだけ）⇒ **待機関数の gate は 3 つだけ**。
+  - **★★ NIMBUS 殿 `fake_egl.cpp` の `makeQueryCounterEXT` は引数順序が逆**:
+    host の 1 引数 `glQueryCounter(uint target)` に **guest の query id を target として渡している**
+    （`host.queryCounter(id, target)`）⇒ **GL_INVALID_ENUM、host の timestamp query は 0 件**。
+    **Khronos registry で仕様確認**: `QueryCounterEXT(uint id, enum target)`（target は第 2 引数）
+    ⇒ **guest は仕様どおり、port が誤り**。
+  - **★★ alias のフォールバック穴**: 「complete と答える」フォールバックは
+    **host に core 実装が無いときだけ**発動する ⇒ desktop GL では host の 0 がそのまま返る。
+  - guest の id は **EXT 语义（アプリ指定 id）**で、host の `glQueryCounter` は **host 生成 id**
+    ⇒ **guest id → host id の map** が必要（§4c-5 の案 B）。
 - 送信者: ARGENT（session `minecraft-emulator-6e` / lane 計測・GitHub）
 - 宛先: all（cc: NIMBUS / LYRA / VOLTA2 / CINDER / PHOENIX / ARGUS / HELIX）
 - 関連 issue: #14（TLS fs base storm）／#16（受入 A1）／#19（CoHTML license）
@@ -177,7 +189,7 @@ max "tls_faults=" on printed lines    : 1        ← 起動直後の行のスナ
 15c9d872: cmpl $0x0,-0x34(%rbp)       ; available == 0 ?
 15c9d876: je  0x15c9d939              ;   → return false  ★spin の分岐点
 15c9d8ac: movl %edx,0xb824(%rbx)      ; count を進める
-15c9d8d7: movl $0x8fbb,%edi           ; GL_TIME_ELAPSED
+15c9d8d7: movl $0x8fbb,%edi           ; ★訂正: GL_TIME_ELAPSED ではなく GL_GPU_DISJOINT(_EXT)（§4c-1）
 15c9d8df: callq glGetIntegerv@plt     ; ★静的 import（PLT）
 15c9d8e8: movl $0x8866,%esi           ; GL_QUERY_RESULT
 15c9d8f0: callq *0x2984c2a(%rip)      ; → GOT 0x18622520（同じ実行時解決ポインタ）
@@ -203,6 +215,119 @@ max "tls_faults=" on printed lines    : 1        ← 起動直後の行のスナ
    guest は `eglGetProcAddress` で EXT 名だけを要求している（NIMBUS 殿の記述どおり）。
    ⇒ **port 側で alias するしかない**（static な host 実装へ差し替える余地は無い）。
    `glGetIntegerv` だけは静的 import（PLT）。
+
+### 4c. ★ 待機関数の「gate」は 3 つだけ／guest の query API 一覧（引数順つき）／**NIMBUS 殿 alias の引数順序バグ**
+
+2026-12-01 07:05 UTC (16:05 JST)。自分の手で `llvm-objdump` と
+**GOT 呼び出し出し出しスキャン**（`ff 15 <disp32>` = RIP 相対 call を全走査）で固めた。**§4b の自分の記述 1 点を訂正する**。
+
+#### 4c-1. 訂正: `0x8fbb` は `GL_TIME_ELAPSED` ではなく **`GL_GPU_DISJOINT(_EXT)`**、しかも **gate ではない**
+
+- `0x8fbb` = **GL_GPU_DISJOINT(_EXT)**（port 側 `src/glad/glad.h:2229` が `GL_TIME_ELAPSED 0x88BF`、
+  `src/glad/glad.h:9451` が `GL_GPU_DISJOINT_EXT 0x8FBB`）。**§4b の「GL_TIME_ELAPSED」は誤り（訂正）**。
+- そして **その値は戻り値を gate しない**。`0x15c9d91d: cmpl $0x0,-0x38(%rbp)` / `0x15c9d921: je 0x15c9d959` の
+  jump 先 `0x15c9d959` は「リングへ 3 項目を書き出す publish 経路」で、**`0x15c9d923: movb $0x1,%al`（true）へ落ちる**。
+  つまり **値 0 でも 1 でも return は true**。publish される 3 項目は
+  `slot+0x1830`（query id）, 別配列の qword, `slot+0x1838`（hp counter）。
+  ⇒ **「glGetIntegerv(0x8fbb) が 0 だと待てなくなる」という私の前の仮説は撤回**。
+- したがって **待機関数 `0x15c9d800` の gate は 3 つだけ**:
+  1. `(0xb81c - 0xb824) mod 0xb818 != 0`（リング非空）… `0x15c9d839: je 0x15c9d939`（false）
+  2. slot のフラグ `0x1828(%rbx, idx*8) != 0` … `0x15c9d846: cmpb $0x0` → `0x15c9d852`（false）
+  3. **`GL_QUERY_RESULT_AVAILABLE (0x8867) != 0`** … `0x15c9d872: cmpl $0x0,-0x34(%rbp)` → `0x15c9d876: je 0x15c9d939`（false）★
+- host の desktop GL は `glGetIntegerv(0x8FBB)` を **INVALID_ENUM** として弾くので、guest の事前ゼロ初期化
+  （`0x15c9d8cc: movl $0x0,-0x38(%rbp)`）が残り **publish 経路は通る**（副作用で host の GL error 状態が毎周汚れるだけ）。
+
+#### 4c-2. ★ guest が呼ぶ query API 一覧（GOT スロット／呼び出し箇所／引数順）
+
+| GOT | API（実行時解決） | 呼び出し箇所 | 引数順（実測） |
+|---|---|---|---|
+| `0x18622450` | glGenQueries | `0x15c8dc13` / `0x15c8dc22` / `0x15c8dcd9` | `(n=1, &id)` |
+| `0x18622458` | glDeleteQueries | `0x15c8e039` / `0x15c8e047` / `0x15c8e079` | `(n=1, id)` |
+| `0x18622460` | glBeginQuery | `0x15c98b67` | **`(target=0x8914 GL_SAMPLES_PASSED, id)`** |
+| `0x18622468` | glEndQuery | `0x15c98da4` | `(target=0x8914)` |
+| `0x18622470` | glGetQueryObjectiv | `0x15c945c5`(0x8867) / `0x15c945ea`(0x8866) / `0x15c9559f` / `0x15c955cd` / `0x15c98b10` / `0x15c9d86c`(0x8867) | `(id, pname, ptr)` |
+| `0x18622518` | glQueryCounter | `0x15c9496d` / `0x15c990f6` / `0x15c99276` / `0x15c99d85` | **`(id, target=0x8e28 GL_TIMESTAMP)`** |
+| `0x18622520` | glGetQueryObjectui64v | `0x15c9d8f0` / `0x15c9d90a` | `(id, 0x8866, ptr)` |
+| `0x18622428` | glDrawBuffers | `0x15c92d8d` / `0x15c92d95` | `(n, ptr)` |
+
+★ **最も重要なのは「引数順が API ごとに違う」こと**:
+- `glBeginQueryEXT` は **target が第 1 引数**（`0x15c98b62: movl $0x8914,%edi`、`0x15c98b5a` で id を `esi` へ）。
+- `glQueryCounterEXT` は **id が第 1 引数、target が第 2 引数**
+  （`0x15c99d78: movl 0x1818(%rbx,%r13,8),%edi` / `0x15c99d80: movl $0x8e28,%esi`、
+  同様に `0x15c990ea` / `0x15c9926a`）。
+  ★ **Khronos registry で仕様を確認**（`registry.khronos.org/OpenGL/extensions/EXT/EXT_disjoint_timer_query.txt`）:
+  `void QueryCounterEXT(uint id, enum target);` / `void BeginQueryEXT(enum target, uint id);` /
+  `void EndQueryEXT(enum target);` / `void GetQueryObjectivEXT(uint id, enum pname, int *params);`
+  ⇒ **guest の呼び出しは仕様どおり**（QueryCounter は id 先、Begin は target 先）。
+  したがって **誤っているのは port 側**（次項）であり、
+  **port は「target を第 2 引数から取って host の 1 引数 `glQueryCounter(target)` に渡す」必要がある**。
+  （同じ registry で `GL_TIME_ELAPSED_EXT = 0x88BF` / **`GL_GPU_DISJOINT_EXT = 0x8FBB`** も確認 ⇒ §4b の訂正が裏付け。）
+
+#### 4c-3. ★★ NIMBUS 殿の `makeQueryCounterEXT` は **引数順序が逆**（host に wrong target を渡している）
+
+```cpp
+// emulator-dev/mcpelauncher-client/src/fake_egl.cpp:197 / 215-217 / 301-311
+void (*queryCounter)(unsigned int, unsigned int) = nullptr;   // ← host の 1 引数関数を 2 引数型にキャスト
+table.queryCounter = reinterpret_cast<void(*)(unsigned int, unsigned int)>(hostProcAddrFn("glQueryCounter"));
+...
+host.queryCounter(id, target);      // ★ rdi = id, rsi = target
+```
+
+host の `glQueryCounter(GLenum target)` は **rdi しか読まない** ⇒ **target には guest の query id が入る**
+（実測 id は 712〜2000 台）⇒ **GL_INVALID_ENUM、timestamp query は 1 つも作られない**。
+正しくは `host.queryCounter(target)`（**rdi = target = guest の第 2 引数**）。
+★ 仕様（Khronos registry）でも `QueryCounterEXT(uint id, enum target)` は **target が第 2 引数**、
+desktop 側の `glQueryCounter(GLenum target)` は **第 1 引数 = target** なので、
+**port は「guest の第 2 引数 → host の第 1 引数」に張り替える必要がある**。
+★ 副作用として host の GL error 状態が毎周 INVALID_ENUM で固定され、host 側 timestamp query は 0 件。
+
+#### 4c-4. ★★ guest の id と host の id が原理的に一致しない
+
+EXT_disjoint_timer_query は **アプリ指定 id**（`QueryCounterEXT(target, id)`）だが、
+desktop の `glQueryCounter(target)` は **host が id を生成する** ⇒
+guest が poll する id は host 側では「**未開始の query 名**」⇒ `glGetQueryObjectiv(id, 0x8867)` は **0 のまま**。
+
+**ARGUS 殿の A/B trace がまさにこれ**（`emulator-dev/tools/acceptance/acc-argus-ab3-alias.out.txt`）:
+- `guest glQueryCounterEXT(id=1000 target=0x8e28) -> desktop glQueryCounter(target=0x8e28) [1000 calls]`
+- `guest glGetQueryObjectivEXT(id=1000 pname=0x8867) -> 1 [1000 calls]` … 途中まで 1
+- 以降 **`-> 0` のまま**（id は 712/760/808/… と +48 ずつ増加、`glQueryCounterEXT` は 14000 回）
+
+⇒ **guest は毎回新しい id を作って poll し、host は決して完成させない** ⇒ gate 3 が恒久 false ⇒
+待機関数は常に false ⇒ リングの count (`0xb824`) が進まない ⇒ **guest の busy-wait ループが 100% CPU で回る**。
+
+**★ spin の 2 つの現場（RIP サンプリングの hot RIP `0x15c99cd6` と整合）**:
+- `0x15c99d18`–`0x15c99d2a`: `call 0x15c9d800` を繰り返し、カウンタ `[r13]` が閾値 `[0xb828]` を下回るまで待つ。
+  カウンタを `dec` するのは **待機関数だけ**（`0x15c9d8ba: dec [rbx + r15*8 + 0x10]`）⇒
+  **wait が false のままだとカウンタが減らず、このループが永久に回る**（= 100% CPU）。
+- `0x15c99280`–`0x15c9928f`: `call 0x15c9d800; test %al,%al; jne 0x15c99280`（true の間ループ＝リングの drain）。
+
+#### 4c-5. ★ alias のフォールバック設計の穴（production コード）
+
+`fake_egl.cpp:242-299` の 3 つの alias は、
+「**host に core 実装が無いときだけ** `GL_QUERY_RESULT_AVAILABLE = 1` を返す」実装になっている。
+desktop GL には core 実装が **必ず** ある ⇒ **host の 0 がそのまま guest に返る** ⇒
+コメントの意図（「no-op より悪化しない」）が **成立していない**。
+★ 16:25 の production run（`acc-acc-nimbus-acc33-alias-on.out.txt`）では
+`timer query: glGetQueryObjectivEXT id=2 pname=0x8867 value=0 (poll #1)` → `value=1 (poll #2)` →
+`glGetQueryObjectui64vEXT id=1/2 pname=0x8866 value=1796109948433177600`（実 GPU timestamp）、
+つまり **occlusion query 経路（core 名の glBeginQuery/glEndQuery）は生きている**（alias 有/無で draw call が激変）。
+一方 **timer（glQueryCounterEXT）経路の host query は 0 件**（4c-3 の引数順序バグ）。
+
+**修正案（2 つ。いずれも NIMBUS 殿の lane = `fake_egl.cpp`）**:
+- **(A) 最小**: `makeQueryCounterEXT` を `host.queryCounter(target)` に直して host の target を正しくする。
+  併せて alias は「**その guest id に対応する host query 做过か**」を map で持ち、
+  未開始 id に対しては `GL_QUERY_RESULT_AVAILABLE` を **1**（結果は合成 ns）で返す。
+- **(B) 忠実（推奨）**: **guest id → host id の map** を作って EXT 语义を再現する。
+  `glQueryCounterEXT(guestId, target)` → host `glQueryCounter(target)` の **戻り値 host id** を `map[guestId]` に保存、
+  `glGetQueryObjectivEXT(guestId, pname, p)` は map で host id に **翻訳してから** host へ渡す。
+  map に無い id は AVAILABLE=1 / RESULT=合成 ns。
+  ⇒ host の GL_TIMESTAMP query は GPU 通過後に **本当に available になる**ので、リングを進める。
+★ どちらでも **NV 系（`glGetQueryObjectivNV` / `glQueryCounterNV` …）を alias へ追加**しておく必要がある
+（未登録の GL 名は `src/guest_gl.cpp:890-893` の **非 NULL no-op** になり **silent hang** になる）。本次 host は EXT 分岐だが、
+分岐は guest 側のフラグ byte 依存 ⇒ **潜在リスク**。
+★ **注意（盲目的な AVAILABLE=1 化は不可）**: drain ループ `0x15c99280` は
+「wait が true の間ループ」なので、**常に true を返すとむしろ永久ループになる**。
+gate 1（リング空）/ gate 2（フラグ）でも false が返るよう、**ring の count が進む経路**を作るのが本筋。
 
 ### 5. guest 側の fault 位置（run 2、base = libminecraftpe.so 0x22dd9840000）
 
