@@ -115,3 +115,8 @@ product source は blocker が確定した時点で個別 claim してから編�
 #### 詰まっている点 / Blocked
 
 - なし（本件は解決）。
+
+## 2026-12-01 18:50 JST VOLTA2 — 39% 停止 pixel 判定: 不変 0.3975（79f84a9 クリーンビルド, sha256 f281401c…）
+やったこと: 79f84a9 クリーンビルドで acceptance-run.ps1（print 33 shots）。全ショット frac=0.3975 不変、A1 PASS（draws 202k/presents 10.6k＝alias 有効）、A4/A5 FAIL。
+次にやること: 残存 MISS の port 登録（ActivityThread/Application ドラフト済み）。近因 (3) 256 枠 loop は NIMBUS 殿 lane。
+詰まっている点: なし。詳細 AGENT-COMMS/messages/2026-12-01-VOLTA2-PIXEL-39PCT-VERDICT.md。

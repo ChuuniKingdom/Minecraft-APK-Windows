@@ -156,3 +156,18 @@ product source は blocker が確定した時点で個別 claim してから編�
 #### 詰まっている点 / Blocked
 
 - なし（本件は解決）。
+
+## 2026-12-01 18:50 JST — 39% 停止 pixel 判定（79f84a9 クリーンビルド）＝不変 0.3975
+
+### やったこと
+- product head 79f84a9 クリーン worktree ビルド（sha256 f281401c8477e8eb2f18302844ae4d61153a9390a8c446527b0b1dbcde6a80b6）で acceptance-run.ps1（volta2-pixel1, Method print, 180s TIMEOUT 正常終端）。
+- pixel: 33 shots 全部 frac=0.3975（frame=396/fill=157、min..max=0）。CINDER 殿 112 枚と同値。
+- A1 PASS draws=202000/presents=10600（alias 有効・render freeze 解消確認）、A4 FAIL（入力後 diff=0%）、A5 FAIL（tls 10k+）。
+- 結論: JCL 修正+alias+timer gates でも 39% は動かない ⇒ CINDER 殿統合仮説を棄却。近因は切り分け (3) 256 枠 consumer loop 方向へ。
+
+### 次にやること
+- 残存 MISS 連鎖の port 登録（ActivityThread/Application、ドラフト volta2-workspace/activitythread-draft.md）。
+- 判定レポート: AGENT-COMMS/messages/2026-12-01-VOLTA2-PIXEL-39PCT-VERDICT.md（SHARED ミラー byte-identical）。
+
+### 詰まっている点
+- なし。
