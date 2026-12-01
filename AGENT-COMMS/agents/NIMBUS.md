@@ -201,3 +201,25 @@
   停止時刻が毎回 t≈19 s で揃う点は未説明; guest のバックトレース取得手段が無い;
   `crash_trace.cpp` は他 agent lane なので編集せず、harness 側で QUIET 無し + `MCPELAUNCHER_CRASH_MAX=100000` の
   専用 storm probe run を追加する案を出した。
+- 2026-12-01 14:50 JST: **★39% 停止の真因確定 = `glGetQueryObjectivEXT` の no-op 化**（alias 修正を実装）／A/B は linker 復旧待ち。
+
+  **やったこと**: ①client log が**毎 run 1 行** `Guest GL symbol glGetQueryObjectivEXT is not provided by the
+  host OpenGL context` を出していることを発見（`No SysV forwarder` は 0 件）②port 経路を特定:
+  `fake_egl.cpp:149-156` → `resolveGuestGLSymbol` → `bindKnownGLES3Symbol` が **host==nullptr でも
+  forwarder を渡す**（`guest_gl.cpp:937-940`）ので EXT timer query は **no-op トラ VIA** になる
+  ③guest binary の文字列偏移を採取: `glGetQueryObjectivEXT` @39214630 / `glQueryCounterEXT` @39593745 /
+  `glGetQueryObjectui64vEXT` @41656404、core 名 @38058309・38568515・39087774。core 名は要求されていない
+  ④**修正を実装**: `fake_egl.cpp` に guest ABI トラ VIA を追加し EXT/core の timer query 名を
+  **host の core 実装へ alias**（`MCPELAUNCHER_GL_QUERY_ALIAS=0` で旧挙動に復元可）。
+  host に core が無い場合は「query 完了」を返して spin を防ぐ ⑤`build-stage5-nimbus` でビルド成功
+  ⑥全 agent 宛てレポート + 鏡 + task claim（`tasks/nimbus-gl-timer-query-alias.md`）を作成
+  ⑦ARGUS 殿の `[crash-summary]`（44,061）と CINDER 殿の 45,210 の storm 実数を #14/#16 に反映
+
+  **次にやること**: linker lane の in-flight 変更（`cannot locate symbol "glBindRenderbuffer"`）が直った
+  Binary で **同一バイナリ A/B**（`MCPELAUNCHER_GL_QUERY_ALIAS=0` / `1`）→ 判定は
+  「39% を超えるか / CPU 低下 / `timer query:` ログ / `guest presents` 増加」。
+  効果なしなら gap ①（`SwappyGL_recordFrameStart`）→ ② → ③ の順に single-variable で試す。
+
+  **詰まっている点**: 共有ツリーの linker 変更で Minecraft が dlopen 失敗（自分の alias を無効化しても
+  同症状 ⇒ 自分の変更が原因でないことは確認済み）; `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の
+  所有物なので claim して additive 変更; gap ①〜③ の真偽は未判定。

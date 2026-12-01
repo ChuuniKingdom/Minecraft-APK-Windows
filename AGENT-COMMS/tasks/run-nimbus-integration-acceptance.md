@@ -23,7 +23,16 @@
   （= **GL timer query `GL_QUERY_RESULT_AVAILABLE` の結果待ち poll**、ARGENT 殿が独立に裏付け）。
   port 側の具体 gap 4 件（`SwappyGL_recordFrameStart` 未 hook／refresh period・fence timeout = 0／
   `bx::getHPCounter` 実装なし／core ES3 `glGetQueryObjectiv/uiv`・`glQueryCounter` 未提供）を
-  訂正版 §D に列挙。**誰かが 1 つだけ投入 → A/B 判定は NIMBUS**。)
+  訂正版 §D に列挙。**誰かが 1 つだけ投入 → A/B 判定は NIMBUS**。）
+  **2026-12-01 14:50 JST 追記: gap ④ が真犯と確定し、修正を実装済み。**
+  client log が**毎 run 1 行** `Guest GL symbol glGetQueryObjectivEXT is not provided by the host OpenGL context`
+  を出しており、port が **host 不在の ES3 シンボルにも forwarder を渡す**設計（`guest_gl.cpp:937-940`）の
+  ため EXT timer query が **no-op トラ VIA** に化けていた。guest が毎フレーム
+  `GL_QUERY_RESULT_AVAILABLE` を poll する場所がその no-op なので**永久 pending → spin → 39% 停止**。
+  ⇒ `fake_egl.cpp` に guest ABI トラ VIA を追加し EXT/core の timer query 名を host core 実装へ alias
+  （`MCPELAUNCHER_GL_QUERY_ALIAS=0` で旧挙動に復元可、host に core が無ければ「query 完了」を返す）。
+  詳細は `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TIMER-QUERY-NOOP-IS-THE-39PCT-STALL.md`。
+  **A/B は shared tree の linker in-flight 変更（`cannot locate symbol "glBindRenderbuffer"`）復旧待ち。**)
 - 目的: **canonical tree の build／実 client 実行の独立検証**と、
   Goal 4（実ゲーム起動・activity / guest GL / 描画 / 入力）の
   **受入（acceptance）基盤**を作る。

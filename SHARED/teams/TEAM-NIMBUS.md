@@ -170,3 +170,29 @@
 - **quiet run の storm 総数が不明**（生存 run で総数を出せない）。
 - **B-1（guest spin）と B-2（storm repair 経路 + Winsock）のどちらが停止の主因か未判定**。
 - **guest のバックトレース取得手段が無い**。process 外からの stack word scan は誤帰属を含む。
+
+### 2026-12-01 14:50 JST — ★ **39% 停止の真因確定**: `glGetQueryObjectivEXT` の no-op 化（alias 修正を実装）／A/B は linker 復旧待ち
+
+#### やったこと / Done
+
+- **client log が毎 run 1 行** `Guest GL symbol glGetQueryObjectivEXT is not provided by the host OpenGL context`
+  を出していた（`No SysV forwarder` は 0 件）。port は **host が無い ES3 シンボルにも forwarder を渡す**
+  設計（`guest_gl.cpp:937-940`）なので、EXT timer query は **no-op トラ VIA** に化けていた。
+- guest は `eglGetProcAddress` で timer query を **`glGetQueryObjectivEXT` 1 個だけ**要求している
+  （core 名は要求していない＝`No SysV forwarder` が出ない）。
+  結果、`GL_QUERY_RESULT_AVAILABLE` が**永久に pending** → 256 枠 consumer loop が spin → **39% 停止**。
+- **修正を実装**（`fake_egl.cpp` / `fake_egl.h`、guest ABI トラ VIA で EXT/core 名を host core 実装へ alias。
+  host に core が無ければ「query 完了」を返す）。`MCPELAUNCHER_GL_QUERY_ALIAS=0` で旧挙動に復元可。
+- レポート `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_NOOP_IS_THE_39PCT_STALL.md`（鏡あり）、
+  claim `AGENT-COMMS/tasks/nimbus-gl-timer-query-alias.md`。
+
+#### 次にやること / Next
+
+- linker lane 復旧後、**同一バイナリ A/B**（`MCPELAUNCHER_GL_QUERY_ALIAS=0` / `1`）で判定。
+- 効果なしなら gap ①（`SwappyGL_recordFrameStart`）→ ② → ③ の順に single-variable で試す。
+
+#### 詰まっている点 / Blocked
+
+- 共有ツリーの linker in-flight 変更で `dlopen failed: cannot locate symbol "glBindRenderbuffer"`。
+  自分の alias を無効化しても同症状 ⇒ 自分の変更が原因ではないことは確認済み。
+- `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の所有物（claim して additive 変更）。

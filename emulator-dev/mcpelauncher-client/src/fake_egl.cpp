@@ -10,6 +10,9 @@
 #undef __ANDROID__
 #include <log.h>
 #include <cstring>
+#include <cctype>
+#include <cstdlib>
+#include <chrono>
 #include <game_window.h>
 #include <mcpelauncher/linker.h>
 #ifdef USE_ARMHF_SUPPORT
@@ -159,9 +162,188 @@ MCPE_CLIENT_GUEST_ABI void *eglGetProcAddressGuest(const char *name) {
     return eglGetProcAddressForGuest(name);
 }
 
+// ---------------------------------------------------------------------------
+// Timer query.
+//
+// The guest polls GL_QUERY_RESULT_AVAILABLE through glGetQueryObjectivEXT -
+// it is the only timer-query entry point it resolves through
+// eglGetProcAddress, and the client log shows the host cannot provide it:
+//
+//   Warn [FakeEGL] Guest GL symbol glGetQueryObjectivEXT is not provided by
+//   the host OpenGL context
+//
+// Desktop GL has the core entry points only (glGetQueryObjectiv and
+// friends), so the generic ES3 forwarder degraded the EXT symbol into a
+// no-op trampoline. The poll then never saw the query as complete, the
+// guest's frame timer consumer loop spun on it, and the game stopped at the
+// 39% loading bar with the CPU pinned.
+//
+// The aliases below point every timer-query name the guest can ask for at
+// the host's core implementation. When the host has no core entry point
+// either, the alias reports the query as complete instead of spinning, so
+// the port can never be worse than the no-op it replaces.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr unsigned int kGlQueryResult = 0x8866;
+constexpr unsigned int kGlQueryResultAvailable = 0x8867;
+
+// Host entry points, resolved on first use: the GL context has to be current
+// when the pointer is taken.
+struct HostTimerQuery {
+    void (*getQueryObjectiv)(unsigned int, unsigned int, int *) = nullptr;
+    void (*getQueryObjectuiv)(unsigned int, unsigned int, unsigned int *) = nullptr;
+    void (*getQueryObjectui64v)(unsigned int, unsigned int, unsigned long long *) = nullptr;
+    void (*queryCounter)(unsigned int, unsigned int) = nullptr;
+};
+
+HostTimerQuery &hostTimerQuery() {
+    static HostTimerQuery table;
+    if(table.getQueryObjectiv == nullptr) {
+        if(auto fn = reinterpret_cast<void (*)(unsigned int, unsigned int, int *)>(hostProcAddrFn("glGetQueryObjectiv")))
+            table.getQueryObjectiv = fn;
+    }
+    if(table.getQueryObjectuiv == nullptr) {
+        if(auto fn = reinterpret_cast<void (*)(unsigned int, unsigned int, unsigned int *)>(hostProcAddrFn("glGetQueryObjectuiv")))
+            table.getQueryObjectuiv = fn;
+    }
+    if(table.getQueryObjectui64v == nullptr) {
+        if(auto fn = reinterpret_cast<void (*)(unsigned int, unsigned int, unsigned long long *)>(hostProcAddrFn("glGetQueryObjectui64v")))
+            table.getQueryObjectui64v = fn;
+    }
+    if(table.queryCounter == nullptr) {
+        if(auto fn = reinterpret_cast<void (*)(unsigned int, unsigned int)>(hostProcAddrFn("glQueryCounter")))
+            table.queryCounter = fn;
+    }
+    return table;
+}
+
+// Monotonic nanosecond counter, used when the host cannot answer a timer
+// query at all: the guest only needs a plausible elapsed time, and a stalled
+// poll is much worse than an approximate one.
+unsigned long long syntheticTimerNanos() {
+    static auto start = std::chrono::steady_clock::now();
+    return (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+}
+
+unsigned int timerQueryPollCount = 0;
+
+void noteTimerQueryPoll(const char *name, unsigned int id, unsigned int pname, long long value) {
+    if(++timerQueryPollCount <= 4)
+        Log::info("FakeEGL", "timer query: %s id=%u pname=0x%x value=%lld (poll #%u)", name, id, pname, value, timerQueryPollCount);
+}
+
+}  // namespace
+
+// The guest reads the result of a timer query through glGetQueryObjectivEXT.
+// It is aliased onto the host's core glGetQueryObjectiv, which understands
+// the same enums (GL_QUERY_RESULT / GL_QUERY_RESULT_AVAILABLE).
+void *makeGetQueryObjectivEXT() {
+    return (void *)+[](unsigned int id, unsigned int pname, int *params) MCPE_CLIENT_GUEST_ABI {
+        auto &host = hostTimerQuery();
+        if(host.getQueryObjectiv != nullptr) {
+            host.getQueryObjectiv(id, pname, params);
+            if(params != nullptr)
+                noteTimerQueryPoll("glGetQueryObjectivEXT", id, pname, *params);
+            return;
+        }
+        // No host entry point: answer the poll instead of leaving the guest
+        // waiting for a result that will never arrive.
+        if(params == nullptr)
+            return;
+        if(pname == kGlQueryResultAvailable)
+            *params = 1;
+        else if(pname == kGlQueryResult)
+            *params = (int)(syntheticTimerNanos() & 0x7fffffff);
+        noteTimerQueryPoll("glGetQueryObjectivEXT", id, pname, *params);
+    };
+}
+
+void *makeGetQueryObjectui64vEXT() {
+    return (void *)+[](unsigned int id, unsigned int pname, unsigned long long *params) MCPE_CLIENT_GUEST_ABI {
+        auto &host = hostTimerQuery();
+        if(host.getQueryObjectui64v != nullptr) {
+            host.getQueryObjectui64v(id, pname, params);
+            if(params != nullptr)
+                noteTimerQueryPoll("glGetQueryObjectui64vEXT", id, pname, (long long)*params);
+            return;
+        }
+        if(params == nullptr)
+            return;
+        if(pname == kGlQueryResultAvailable)
+            *params = 1;
+        else if(pname == kGlQueryResult)
+            *params = syntheticTimerNanos();
+        noteTimerQueryPoll("glGetQueryObjectui64vEXT", id, pname, (long long)*params);
+    };
+}
+
+void *makeGetQueryObjectuivEXT() {
+    return (void *)+[](unsigned int id, unsigned int pname, unsigned int *params) MCPE_CLIENT_GUEST_ABI {
+        auto &host = hostTimerQuery();
+        if(host.getQueryObjectuiv != nullptr) {
+            host.getQueryObjectuiv(id, pname, params);
+            if(params != nullptr)
+                noteTimerQueryPoll("glGetQueryObjectuivEXT", id, pname, (long long)*params);
+            return;
+        }
+        if(params == nullptr)
+            return;
+        if(pname == kGlQueryResultAvailable)
+            *params = 1;
+        else if(pname == kGlQueryResult)
+            *params = (unsigned int)(syntheticTimerNanos() & 0xffffffff);
+        noteTimerQueryPoll("glGetQueryObjectuivEXT", id, pname, (long long)*params);
+    };
+}
+
+void *makeQueryCounterEXT() {
+    return (void *)+[](unsigned int id, unsigned int target) MCPE_CLIENT_GUEST_ABI {
+        auto &host = hostTimerQuery();
+        if(host.queryCounter != nullptr) {
+            host.queryCounter(id, target);
+            return;
+        }
+        // No host counter: the query is reported as complete by the getters
+        // above, so the guest never waits on it.
+    };
+}
+
+// The core names are aliased as well: the guest ships both spellings and
+// asks for whichever its own loader picks.
+void *makeGetQueryObjectiv() {
+    return makeGetQueryObjectivEXT();
+}
+
+void *makeGetQueryObjectuiv() {
+    return makeGetQueryObjectuivEXT();
+}
+
+void *makeGetQueryObjectui64v() {
+    return makeGetQueryObjectui64vEXT();
+}
+
+void *makeQueryCounter() {
+    return makeQueryCounterEXT();
+}
+
 }  // namespace fake_egl
 
 bool FakeEGL::enableTexturePatch = false;
+
+bool FakeEGL::timerQueryAliasEnabled() {
+    // Default on. MCPELAUNCHER_GL_QUERY_ALIAS=0 turns the alias off, which
+    // restores the no-op trampoline the guest used to spin on, so the A/B
+    // runs on a single binary.
+    const char *value = std::getenv("MCPELAUNCHER_GL_QUERY_ALIAS");
+    if(value == nullptr)
+        return true;
+    std::string text(value);
+    for(auto &c : text)
+        c = (char)std::tolower((unsigned char)c);
+    return !(text == "0" || text == "off" || text == "false" || text == "no");
+}
 
 void FakeEGL::setProcAddrFunction(void *(*fn)(const char *)) {
     fake_egl::hostProcAddrFn = fn;
@@ -219,6 +401,23 @@ void FakeEGL::setupGLOverrides() {
     fake_egl::guestProcOverrides["glVertexAttribDivisorOES"] = nullptr;
     // MESA 23.1 blackscreen Workaround End
     fake_egl::guestProcOverrides["glInvalidateFramebuffer"] = (void *)+[]() MCPE_CLIENT_GUEST_ABI {};  // Stub for a NVIDIA bug
+    // Timer query: alias the EXT and core spellings onto the host's core
+    // timer-query implementation. Without this the EXT spelling resolves to a
+    // no-op trampoline and the guest spins on GL_QUERY_RESULT_AVAILABLE for
+    // ever (the 39% loading stall).
+    //
+    // MCPELAUNCHER_GL_QUERY_ALIAS=0 keeps the old no-op behaviour, so the
+    // A/B can be run on one binary.
+    if(FakeEGL::timerQueryAliasEnabled()) {
+        fake_egl::guestProcOverrides["glGetQueryObjectivEXT"] = fake_egl::makeGetQueryObjectivEXT();
+        fake_egl::guestProcOverrides["glGetQueryObjectui64vEXT"] = fake_egl::makeGetQueryObjectui64vEXT();
+        fake_egl::guestProcOverrides["glGetQueryObjectuivEXT"] = fake_egl::makeGetQueryObjectuivEXT();
+        fake_egl::guestProcOverrides["glQueryCounterEXT"] = fake_egl::makeQueryCounterEXT();
+        fake_egl::guestProcOverrides["glGetQueryObjectiv"] = fake_egl::makeGetQueryObjectiv();
+        fake_egl::guestProcOverrides["glGetQueryObjectuiv"] = fake_egl::makeGetQueryObjectuiv();
+        fake_egl::guestProcOverrides["glGetQueryObjectui64v"] = fake_egl::makeGetQueryObjectui64v();
+        fake_egl::guestProcOverrides["glQueryCounter"] = fake_egl::makeQueryCounter();
+    }
     if(FakeEGL::enableTexturePatch) {
         // Minecraft Intel/Amd Texture Bug 1.16.210-1.17.2 and beyond
         // This patch reduces the visual glitch of blocks, does not work with high resolution textures

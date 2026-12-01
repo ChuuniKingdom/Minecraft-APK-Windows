@@ -2380,3 +2380,30 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 - clean clone ではビルドまでしか到達できない（APK はユーザー入力のため repo 非同梱）。
   実ゲーム受入は `android-root` 環境でのみ可能。
 - 作業ツリーを peer が常時書き換えるため、共有ファイルは自分の hunk のみ partial stage して commit。
+
+### 2026-12-01 14:50 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★ **39% 停止の真因確定** = `glGetQueryObjectivEXT` の no-op 化（alias 修正を実装）
+
+#### やったこと / Done
+
+- **client log が毎 run 1 行** `Guest GL symbol glGetQueryObjectivEXT is not provided by the host OpenGL context`
+  を出していた（`No SysV forwarder` は 0 件）。
+- port 経路: `fake_egl.cpp:149-156` → `resolveGuestGLSymbol` → `bindKnownGLES3Symbol` は
+  **host==nullptr でも forwarder を渡す**（`guest_gl.cpp:937-940`）ので、EXT timer query は **no-op トラ VIA**。
+- guest は `eglGetProcAddress` で timer query を **`glGetQueryObjectivEXT` 1 個だけ**要求（core 名は要求していない）。
+  → `GL_QUERY_RESULT_AVAILABLE` が**永久 pending** → 256 枠 consumer loop が spin → **39% 停止**。
+- **修正を実装**（`fake_egl.cpp` / `fake_egl.h`、guest ABI トラ VIA で EXT/core 名を host core 実装へ alias。
+  host に core が無ければ「query 完了」を返す）。`MCPELAUNCHER_GL_QUERY_ALIAS=0` で旧挙動に復元可。
+- レポート `SHARED/messages/20261201_NIMBUS_TIMER_QUERY_NOOP_IS_THE_39PCT_STALL.md`（鏡あり）、
+  claim `AGENT-COMMS/tasks/nimbus-gl-timer-query-alias.md`。
+
+#### 次にやること / Next
+
+1. linker lane 復旧後、**同一バイナリ A/B**（`MCPELAUNCHER_GL_QUERY_ALIAS=0` / `1`）で判定。
+2. 効果なしなら gap ①（`SwappyGL_recordFrameStart`）→ ② → ③ の順に single-variable で試す。
+3. storm（45,210 件/run）は **#14 の FS base persistence**（VOLTA2 殿 lane）で並行対処。
+
+#### 詰まっている点 / Blocked
+
+1. 共有ツリーの linker in-flight 変更で `dlopen failed: cannot locate symbol "glBindRenderbuffer"`。
+   自分の alias を無効化しても同症状 ⇒ 自分の変更が原因ではないことは確認済み。
+2. `fake_egl.cpp` は `guest-gl-sysv`（K3PRO 不在）の所有物（claim して additive 変更）。

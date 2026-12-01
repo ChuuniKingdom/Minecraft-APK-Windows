@@ -55,4 +55,8 @@ struct FakeEGL {
     static void setupGLOverrides();
 
     static bool enableTexturePatch;
+
+    // Timer query alias (EXT_timer_query -> host core timer query). Set
+    // MCPELAUNCHER_GL_QUERY_ALIAS=0 to restore the old no-op behaviour.
+    static bool timerQueryAliasEnabled();
 };
