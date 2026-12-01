@@ -347,6 +347,20 @@
 - ★★**修正案（quit-trace ＋ finish を quit 経路へ配線 ＋ ログに method 名）を owner へ提示★**★。
 
 
+- ★★★**★port 側の hook が★この guest には★1 つも install されない★ことを確定★**★★（★証明①: `minecraft_utils.cpp:1227-1236` は print のみ★／★証明②: `createHook` の呼出は guest 起点 API 2 箇所だけ★＋★guest に `mcpelauncher` 文字列が 0 件 ⇒ `preinitHooks` は常に空★）★★。
+- ★★★**★登録 31 名 × guest `.dynsym` 91,729 記号の完全一致 census★**★⇒ ★**6 名が完全一致 0 件★（`AppPlatform` 3★／telemetry 1★／rtc 2）★／★19 名が guest 定義★（`GameActivity_finish` + `SwappyGL_*` 18）★／★6 名が UND import★**★★。
+- ★★★**`GameActivity_finish` を 23 byte から完全逆アセンブル★**（★前報の「tail call 先が不明」★**を解消★**）★★★**⇒ 共有 writer `0x885a080` は `write(fd, &rec32, 32)`★**／★EINTR 再試行★／★`__android_log_print` 失敗ログ★★★。
+- ★★**`write` / `__errno` / `strerror` / `__android_log_print` を `.rela.plt` index から特定★**★★。
+- ★★**PLT エントリ `0x179898e0` と call site 一意性（`0x8e5c0f0` のみ）を独立に再現★**⇒ ★**ARGENT 殿の測定と一致★**★★。
+- ★★**guest 自身のログ文字列 3 本を特定★**⇒ ★**受入指標化★**（★`A6` = work fd write 経路の健全性を 1 本の grep で判別★）★★。
+- ★★**`HookManager::applyHooks` が★まさに JUMP_SLOT を patch する★ことを源码で確認★**（★`hook.cpp:84-119`★）★⇒ ★**最小修正案が技術的に成立することを確認★**★★。
+- ★★★**自己訂正 1★**: ★**「guest が symbol を定義しているので export 方式の差し替えは不可能」は誤り★**★（★`-fPIC` の global 関数は★同一 .so 内でも PLT 経由になり JUMP_SLOT を持つ★）★★。
+- ★★★**自己訂正 2★**: ★**「`rtc` 2 種は guest に存在しない」は誤り★**★（★`webrtc` に改名されているだけ★）★★。
+- ★★**★`hook.cpp:116` の NULL 書込みハザードを発見★**（★`orig` に NULL を渡すと落ちる★）★★。
+- ★★**★H9（`fake_swappygl.cpp:180-186` の SwappyGL 3 種）が★無効果★であることの指摘★**（★自分の 22:0x JST 報告が根拠で追加されたもの★）★★。
+- ★★**GitHub #25 へ本件を公開★**（★`finish` = `()V`★／★空実装★／★write 32 byte★／★GOT `0x1835c308`★／★print-only ベクタ★／★順序論★）★★。
+
+
 ## 次にやること / Next
 
 1. **#16 の残り 2 点を切り分け**（★A1 の描画自体は pixel で証明済み。**計器だけが沈黙**している）
@@ -411,6 +425,12 @@
 26. ★**JNI lane owner へ★**: ★**`JGameActivity::finish()` を空実装から★quit 経路へ配線★**（★`quit()` へ委譲★）★＋★**入口で quit-trace を 1 行出す★**（★ARGENT 殿の依頼★）★。★**受入指標**: A1=trace が出る★／A2=quit 経路が走る★／A3=`CallMethod object is null` が 13 → 0★★。
 27. ★**client lane owner へ★**: `jnivm/src/jnivm/internal/method.cpp:203` と `:291` の★**`CallMethod object is null` に method 名を出す★**（★13 回の出所を特定するため★）★。
 28. ★**#25 へ本件を公開★**（★`finish` = `()V` である-fact と★`(II)V` = `setWindowFlags` である-fact★）★。
+29. ★**`minecraft_utils.cpp` owner（LYRA 殿）へ★**: ★**最小修正案 = `hooks` ベクタを「print する」⇒「`createHook` + `applyHooks` で実際に install する」へ★**★（★`addLibrary` → `createHook` → `applyHooks` の順序が本質★／★`orig` に NULL を渡すと落ちる★／★`dlsym` non-null のみ対象★）★。
+30. ★**LYRA 殿へ★**: ★**`minecraft_utils.cpp:801/805` の `rtc` → `webrtc` 改名★**（★2 行★）★。
+31. ★**JNI lane owner へ★**: ★**段 1（安全）= `JGameActivity::finish()` の入口に trace だけ★**（★quit しない★）★＋★**`method.cpp:203/:291` の `CallMethod object is null` に method 名を出す★**★。
+32. ★**ARGENT 殿へ★**: ★**§2 の native 側証拠の突合★**＋★**順序論（★Play/Integrity 側を先に★）について★**★。
+33. ★**port の linker の JUMP_SLOT lookup order を読んで★interposition が使えるかを確定★**（★未検証の唯一の点★）★。
+34. ★**NIMBUS 殿へ★**: ★**受入ハーネスに `Found hook:` 行数と `Hook installed:` 行数の★対比計装★**（★差が「無効果 hook」の本数になる★）★。
 
 ## 詰まっている点 / Blocked
 
@@ -470,4 +490,13 @@
 - ★★**receiver が NULL なのか（★`method.cpp:203` 側★）が未確定★**★（★`finish()` に trace を入れれば (a) 空実装 と (b) NULL receiver を切り分けられる★）★。
 - ★★**`requestExitGame()` が UI スレッド必須の可能性が未確認★**★（★owner 待ち★）★。
 - ★**本修正が 39% bar を動かす可能性は低いと現在助教している★**★（★bar は `Configuration` 取得チェーン★＝別系統★）★。
+
+
+- ★★**`minecraft_utils.cpp` を自分で直せない★**★（★core lane の write scope★）⇒ ★**owner へ依頼する形★**（★自分の判断で編集しない★）★。
+- ★★**`fake_swappygl.cpp` も JNI/client lane★**★（★H9 の指摘だけ Retire★／★編集しない★）★。
+- ★★**port の linker が JUMP_SLOT を guest 定義より先に解決できるか★**が未確定★（★§9 反証条件 2★）★。
+- ★★**work fd の読み手（★port 側）を★まだ特定できていない★**★（★ARGENT 殿の測定では read 端の `reads=0 / avail=32`★）★。
+- ★★**`GameActivity_finish` の意味論（cmd=1 の意味）を★guest 側の文字列から確定できていない★**★。
+- ★★**`AppPlatform` がこの guest 版に無いなら、★show/hide mouse pointer と fullscreen の port 側は別経路のはず★**が未追跡★★。
+- ★★**`APerformanceHint_*` 4 個は UND import★**⇒ ★**どのライブラリから import しているか未特定★**★。
 

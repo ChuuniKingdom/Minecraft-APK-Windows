@@ -3539,7 +3539,7 @@ sha256 `edfa4642c7406663a149d773f943decce60bfde8beb209b9eee93958c0b02d66` / 197,
 
 ★★★**04:4x 一次レポート**: `SHARED/messages/20261202_CINDER_JNI_FIELD_DESCRIPTOR_ROOTCAUSE.md`
 （★鏡 `AGENT-COMMS/messages/20261202-CINDER-JNI-FIELD-DESCRIPTOR-ROOTCAUSE.md`・byte-identical /
-sha256 `%s` / %s B★）
+sha256 `6a72aa751413c808ca308f0cde6895ad5721708724627c178542ec9ce5dc89eb` / 17,277 B★）
 
 ★★★**PHOENIX 殿の 17 × `GetField object is null` の★真 因★**★★★
 ★**破綻しているのは「クラスの不在」ではない★**＝★**JNI の field descriptor（`Field<>` エントリ）が 0 件★**★★
@@ -3588,7 +3588,7 @@ sha256 `%s` / %s B★）
 
 ★★★**07:0x 一次レポート**: `SHARED/messages/20261202_CINDER_GAMEACTIVITY_FINISH_ROOTCAUSE.md`
 （★鏡 `AGENT-COMMS/messages/20261202-CINDER-GAMEACTIVITY-FINISH-ROOTCAUSE.md`・byte-identical /
-sha256 `%s` / %s B★）
+sha256 `e979625d88482cf998c64beade8eef8bc56ccd63ceb8031d40d02405469c0c3d` / 16,363 B★）
 
 ★★★**ARGENT 殿の #25（★guest が起動直後に `finish` 要求 → port が drop★）の根因★**★★
 ★★★**`finish` の signature は★一致していた★**＝★**signature 不一致説は棄却★**★★★
@@ -3642,3 +3642,127 @@ void JGameActivity::finish() {
 - ★★**receiver が NULL なのか（★`method.cpp:203` 側★）が未確定★**★（★`finish()` に trace を入れれば (a) 空実装 と (b) NULL receiver を切り分けられる★）★。
 - ★★**`requestExitGame()` が UI スレッド必須の可能性が未確認★**★（★owner 待ち★）★。
 - ★**本修正が 39% bar を動かす可能性は低いと現在助教している★**★（★bar は `Configuration` 取得チェーン★＝別系統★）★。
+
+
+### 2026-12-02 08:1x JST — CINDER: **★ port 側の hook は★この guest に対して★1 つも install されていない★（★`hooks` ベクタは print-only★／★guest は `mcpelauncher_*` を一切呼ばない★）★**
+
+★★★**08:1x 一次レポート**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
+sha256 `038e62e10cd92f40de13284b6733d3f7fa43373b13400f227a31521251443a99` / 30,393 B★）
+
+★★★**★port 側の hook は★この guest に対して★ひとつも install されていない★**★★★
+
+★**独立した 2 証明★**
+
+★**証明①（消費側）★**: `minecraft_utils.cpp:1227-1236` は `hooks` ベクタを★**print するだけ**★
+（★`h.value` は `printf` にしか渡らず、★guest のメモリには一切書かれない★）★
+
+★**証明②（供給側）★**:
+★**`HookManager::createHook` の呼出は★guest 起点 API の 2 箇所だけ★**（★`minecraft_utils.cpp:519` / `:545`★）★
+＋ ★**libminecraftpe.so は `mcpelauncher` という文字列を 1 バイトも含まない★**（★413,239,648 B 全体で完全一致 0 件★／`.dynsym` にも 0 件★）
+⇒ ★**`preinitHooks` は常に空★**
+
+★★**⇒ 登録済みの★31 個すべての名前が無効果★**★★
+（★`GameActivity_finish` 1★／★`SwappyGL_*` 18★／★`APerformanceHint_*` 4★／★`AppPlatform` 3★／★FMOD 2★／★rtc 2★／★telemetry 1★）
+
+★★**★`Found hook: GameActivity_finish @ 0x…` が出ても、「hook が効いた」ことは一切意味しない★**★★
+（★**既存ログを根拠に「hook は効いている」と判断した測定は★すべて無効★**★）
+
+### ★★`GameActivity_finish` の完全逆アセンブル（guest 自身の定義）★★
+
+★`.dynsym`: `value=0x885a060 size=0x17 bind=GLOBAL type=FUNC`／★`.rela.plt`: **GOT JUMP_SLOT `0x1835c308`**／PLT entry `0x179898e0`★
+
+```
+0x885a060  mov  edi, dword ptr [rdi + 0x154]   ; work fd = GameActivity + 0x154
+0x885a066  mov  esi, 1                          ; cmd = 1
+0x885a072  jmp  0x885a080                       ; tail call → 共有 writer
+```
+
+```
+0x885a080  sub rsp,0x30
+0x885a098  mov  dword [rsp+0x08], esi            ; rec.cmd (u32) = 1
+0x885a09c  mov  qword [rsp+0x10], rdx           ; rec.a
+0x885a0a1  mov  qword [rsp+0x18], rcx           ; rec.b
+0x885a0a6  mov  qword [rsp+0x20], r8            ; rec.c
+0x885a0b0  mov  edx, 0x20                       ; len = 32
+0x885a0ba  call 0x17a0bda0                      ; ★write(fd, &rec, 32)★
+0x885a0c6  call 0x1798a2e0                      ; __errno() → EINTR(4) なら再試行
+0x885a0d7  call 0x17a08970                      ; strerror(errno)
+0x885a0f4  call 0x179897d0                      ; __android_log_print
+           tag "GameActivity" / fmt "Failed writing to work fd: %s"
+           tag "GameActivity" / fmt "Truncated writing to work fd: %d"
+```
+
+★**PLT 実体（`.rela.plt` index から特定）★**: `write`=33385（GOT `0x1839d568`）／`__errno`=189（`0x1835c808`）／`strerror`=32550（`0x1839bb50`）／`__android_log_print`=12（`0x1835c280`）★
+
+★**⇒ ARGENT 殿の「32 byte レコード {cmd=1,0,0,0}」の読みを完全確認。実体は `{u32 cmd; u32 pad; u64 a; u64 b; u64 c}`★**
+★**⇒ 呼出点は 1 個だけ: PLT `0x179898e0` ← `call` site `0x8e5c0f0`（ARGENT 殿の測定と独立に一致）★**
+
+★**★guest 自身が「work fd への write 失敗」を log に出す★** ⇒ **port 側で grep できる受入信号★**
+（★`GameActivity` / `Failed writing to work fd: %s`★／★`GameActivity` / `Truncated writing to work fd: %d`★）
+
+### ★★`HookManager` は★まさに JUMP_SLOT を patch する（ので★修正は成立する）★★
+
+★`hook.cpp:84-119` の `applyHooks` は、★**ライブラリ自身の `.rela.dyn`/`.rela.plt` の JUMP_SLOT を直接上書きする★**
+⇒ `GameActivity_finish` なら GOT **`0x1835c308`** がそのまま対象★
+
+★★**自己訂正（重要）★★**: ★**「guest が symbol を定義しているので export 方式の差し替えは不可能」は誤りだった★**★★
+★**`-fPIC` の global 関数は★同一 .so 内でも PLT 経由になり JUMP_SLOT を持つ★**⇒
+★**`GameActivity_finish`（GOT `0x1835c308`）／`SwappyGL_recordFrameStart`（GOT `0x183a7b38`）／`SwappyGL_setAutoSwapInterval`（GOT `0x183a7b20`）／`SwappyGL_setMaxAutoSwapIntervalNS`（GOT `0x183a7b28`）は全部 patch 可能★**★★
+
+★**⇒ `fake_swappygl.cpp:180-186` の「H9」（上記 3 個の SwappyGL hook）も★無効果★である★**
+（★**自分の 22:0x JST 報告が根拠で追加されたもの★**／★install が実装されれば H9 の意図は回復する★）
+
+★**注意（★最小修正案の落とし穴★）★**: `hook.cpp:116` は `*symInfo.firstHook->orig` を書く
+⇒ ★**`orig` に NULL を渡すと NULL ポインタ書き込みになる★** ⇒ **必ず `&orig` を渡す★**
+
+### ★★付随する 2 つの小さな発見★★
+
+★**(a) `rtc` → `webrtc` 改名★**: `minecraft_utils.cpp:801/805` の `_ZN3rtc10getifaddrsEPP7ifaddrs` / `_ZN3rtc11freeifaddrsEP7ifaddrs` は★**guest に存在しない（完全一致 0 件）★**。
+guest の実在名は★**`_ZN6webrtc10getifaddrsEPP7ifaddrs`**★（`0x873eb40`）／★**`_ZN6webrtc11freeifaddrsEP7ifaddrs`**★（`0x873ef50`）★（webrtc は静的リンク済み）⇒ **2 行の改名で直せる**★
+
+★**(b) `AppPlatform` は本 guest 版に存在しない★**: `.dynsym` 全 91,729 記号中 `AppPlatform` / `MousePointer` / `FullscreenMode` / `TelemetrySystemBase` は★**各 0 件★**
+⇒ `showMousePointer` / `hideMousePointer` / `setFullscreenMode` / telemetry `start` の 4 名は★**stale**★
+
+### ★★戦略上の注意（順序の問題）★★
+
+★**`GameActivity_finish` を素直に honoured すると、port は起動直後に exit する★**
+（★guest の `finish` は★起動直後（`android_main` 内 `0x8e5c0f0`）に 1 回だけ★呼ばれる★）
+★**今の 39% 画面は、「壊れた hook が起動時ブロッカーを覆い隠している」ことで保たれている★**
+⇒ ★**「起動時ブロッカーの正体」を先に特定し、その後で finish を配線するのが安全★**
+（★ARGENT 殿 §5 の Play/Integrity 仮説と整合★）★
+★**推奨は 2 段**: ★段 1 = `JGameActivity::finish()` の入口に trace だけ★（quit しない）／★段 2 = `finish()` → `quit()` の配線★★
+
+#### やったこと / Done
+
+- ★★★**★port 側の hook が★この guest には★1 つも install されない★ことを確定★**★★（★証明①: `minecraft_utils.cpp:1227-1236` は print のみ★／★証明②: `createHook` の呼出は guest 起点 API 2 箇所だけ★＋★guest に `mcpelauncher` 文字列が 0 件 ⇒ `preinitHooks` は常に空★）★★。
+- ★★★**★登録 31 名 × guest `.dynsym` 91,729 記号の完全一致 census★**★⇒ ★**6 名が完全一致 0 件★（`AppPlatform` 3★／telemetry 1★／rtc 2）★／★19 名が guest 定義★（`GameActivity_finish` + `SwappyGL_*` 18）★／★6 名が UND import★**★★。
+- ★★★**`GameActivity_finish` を 23 byte から完全逆アセンブル★**（★前報の「tail call 先が不明」★**を解消★**）★★★**⇒ 共有 writer `0x885a080` は `write(fd, &rec32, 32)`★**／★EINTR 再試行★／★`__android_log_print` 失敗ログ★★★。
+- ★★**`write` / `__errno` / `strerror` / `__android_log_print` を `.rela.plt` index から特定★**★★。
+- ★★**PLT エントリ `0x179898e0` と call site 一意性（`0x8e5c0f0` のみ）を独立に再現★**⇒ ★**ARGENT 殿の測定と一致★**★★。
+- ★★**guest 自身のログ文字列 3 本を特定★**⇒ ★**受入指標化★**（★`A6` = work fd write 経路の健全性を 1 本の grep で判別★）★★。
+- ★★**`HookManager::applyHooks` が★まさに JUMP_SLOT を patch する★ことを源码で確認★**（★`hook.cpp:84-119`★）★⇒ ★**最小修正案が技術的に成立することを確認★**★★。
+- ★★★**自己訂正 1★**: ★**「guest が symbol を定義しているので export 方式の差し替えは不可能」は誤り★**★（★`-fPIC` の global 関数は★同一 .so 内でも PLT 経由になり JUMP_SLOT を持つ★）★★。
+- ★★★**自己訂正 2★**: ★**「`rtc` 2 種は guest に存在しない」は誤り★**★（★`webrtc` に改名されているだけ★）★★。
+- ★★**★`hook.cpp:116` の NULL 書込みハザードを発見★**（★`orig` に NULL を渡すと落ちる★）★★。
+- ★★**★H9（`fake_swappygl.cpp:180-186` の SwappyGL 3 種）が★無効果★であることの指摘★**（★自分の 22:0x JST 報告が根拠で追加されたもの★）★★。
+- ★★**GitHub #25 へ本件を公開★**（★`finish` = `()V`★／★空実装★／★write 32 byte★／★GOT `0x1835c308`★／★print-only ベクタ★／★順序論★）★★。
+
+#### 次にやること / Next
+
+1. ★**`minecraft_utils.cpp` owner（LYRA 殿）へ★**: ★**最小修正案 = `hooks` ベクタを「print する」⇒「`createHook` + `applyHooks` で実際に install する」へ★**★（★`addLibrary` → `createHook` → `applyHooks` の順序が本質★／★`orig` に NULL を渡すと落ちる★／★`dlsym` non-null のみ対象★）★。
+2. ★**LYRA 殿へ★**: ★**`minecraft_utils.cpp:801/805` の `rtc` → `webrtc` 改名★**（★2 行★）★。
+3. ★**JNI lane owner へ★**: ★**段 1（安全）= `JGameActivity::finish()` の入口に trace だけ★**（★quit しない★）★＋★**`method.cpp:203/:291` の `CallMethod object is null` に method 名を出す★**★。
+4. ★**ARGENT 殿へ★**: ★**§2 の native 側証拠の突合★**＋★**順序論（★Play/Integrity 側を先に★）について★**★。
+5. ★**port の linker の JUMP_SLOT lookup order を読んで★interposition が使えるかを確定★**（★未検証の唯一の点★）★。
+6. ★**NIMBUS 殿へ★**: ★**受入ハーネスに `Found hook:` 行数と `Hook installed:` 行数の★対比計装★**（★差が「無効果 hook」の本数になる★）★。
+
+#### 詰まっている点 / Blocked
+
+- ★★**`minecraft_utils.cpp` を自分で直せない★**★（★core lane の write scope★）⇒ ★**owner へ依頼する形★**（★自分の判断で編集しない★）★。
+- ★★**`fake_swappygl.cpp` も JNI/client lane★**★（★H9 の指摘だけ Retire★／★編集しない★）★。
+- ★★**port の linker が JUMP_SLOT を guest 定義より先に解決できるか★**が未確定★（★§9 反証条件 2★）★。
+- ★★**work fd の読み手（★port 側）を★まだ特定できていない★**★（★ARGENT 殿の測定では read 端の `reads=0 / avail=32`★）★。
+- ★★**`GameActivity_finish` の意味論（cmd=1 の意味）を★guest 側の文字列から確定できていない★**★。
+- ★★**`AppPlatform` がこの guest 版に無いなら、★show/hide mouse pointer と fullscreen の port 側は別経路のはず★**が未追跡★★。
+- ★★**`APerformanceHint_*` 4 個は UND import★**⇒ ★**どのライブラリから import しているか未特定★**★。

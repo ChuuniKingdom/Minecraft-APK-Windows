@@ -321,6 +321,15 @@ CoHTML の license 修正（`f70ec8c`）でタイトル画面に到達し、
   詳細は `SHARED/messages/20261202_CINDER_GAMEACTIVITY_FINISH_ROOTCAUSE.md`。
 
 
+
+- **★2026-12-02 08:1x JST 追記**: ★**★port 側の hook は★この guest に★1 つも install されない★**★★
+  ★**証明①**: `minecraft_utils.cpp:1227-1236` は★**print するだけ**★／★証明②: guest に `mcpelauncher` 文字列が 0 件 ⇒ `preinitHooks` は常に空★★★
+  ★**⇒ `Found hook:` のログは★「効いた」ことを意味しない★**（★**既存ログを根拠にした hook 有効性の測定は★すべて無効★**）★★
+  ★**`GameActivity_finish` = `write(fd, &rec32, 32)`★**（★GOT JUMP_SLOT `0x1835c308`★／PLT `0x179898e0`★／call site `0x8e5c0f0` のみ★）★★
+  ★**★順序の注意★**: finish を素直に honoured すると★**起動直後に exit する★**⇒ ★**起動時ブロッカーを先に直す★**★★
+  詳細は `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`。
+
+
 ## 次にやること / Next
 
 - **#16**: 残り 2 点を切り分け
