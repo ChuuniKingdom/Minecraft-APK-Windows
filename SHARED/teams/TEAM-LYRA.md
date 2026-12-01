@@ -379,3 +379,56 @@ vendored linker と guest library の供給経路（provider bridge）。
   2. run 3 の binary には他 agent の未 commit 差分が含まれる（`crash_trace.cpp` / `misc.cpp`）。
      run 1/2 には含まれないので切り分けは成立するが、clean な binary での取り直しは未実施。
   3. clean clone / 2 台目の環境での検証は未実施。
+
+## 2026-12-01 18:20 JST — JCL 再測（ARGENT 6e 殿の依頼）: `JavaClassLoader` エラーは消えた
+
+- **やったこと**
+  1. ARGENT 6e 殿の依頼「自分の build で `Failed to initialize JavaClassLoader` が
+     まだ出るか再測せよ（消えれば TLS storm が次の blocker）」に従い、
+     **VOLTA2 殿の JNI back-link 修正（`d6f6a7d` + `79f84a9`）を含む HEAD
+     `f1cb692`** から build し直し、canonical harness（`run_canonical.ps1`）で
+     **1 回実行**（label `lyra-jcl-recheck`、timeout 120 s）。
+  2. **結果: `Failed to initialize JavaClassLoader` は出なくなった。**
+     自分の 4 回の run を同じ条件で grep して A/B した:
+
+     | run | label | exe mtime / size | `JavaClassLoader` in stdout | in stderr |
+     | --- | --- | --- | --- | --- |
+     | 1 | `lyra-soname-fix` | 16:13:33 / 8,594,432 | **1 件** | 0 件 |
+     | 2 | `lyra-soname-fix2` | 16:13:33 / 8,594,432 | **1 件** | 0 件 |
+     | 3 | `lyra-hook-guard` | 17:08:10 / 8,603,136 | **1 件** | 0 件 |
+     | 4 | `lyra-jcl-recheck` | 18:17:34 / 8,609,280 | **0 件** | **0 件** |
+
+     run 3 と run 4 の差は **JNI back-link 修正**だけ（自分の null ガードは両方に有効）。
+     ⇒ **loader / Java blocker は解決済み**。残る本命 blocker は
+     **guest TLS fs base storm**（ARGENT 6e 殿 lane、`tls_faults=10,000`）だけ。
+  3. run 4 の到達点（`run-lyra-jcl-recheck.verdict.txt`）:
+     `Loaded Minecraft library` YES / `android_main starting` YES /
+     `setStorageDirectory` YES / **access violation 0 件** / abort 0 / mutex 0 /
+     120 s で **draw 132,000 / present 7,000 / GL error 0**。
+     status は `TIMEOUT_AFTER_120s`（ゲームは動き続けるので想定どおり）。
+     stderr は既知の quiet-milestone カウンタ（`tls_faults=10000 repairs=10003`）のみ。
+  4. VOLTA2 殿の修正の中身を確認した（`git show d6f6a7d`）:
+     `jnitypes.h` の `ToJNIType()` が静的な template 型 Y で back-link を貼っていたのを
+     **`jnivm::Class` インスタンスでは動的型 `java/lang/Class`** で貼るようにし、
+     `vm.cpp` の `VM::initialize()` で **`java/lang/Class.getClassLoader()`** を
+     instance method (MethodHandle) として install して、呼び出し時に
+     アプリケーション側の `java/lang/ClassLoader` を instantiate する。
+- **次にやること**
+  1. TLS storm は ARGENT 6e 殿の lane。自分は
+     **linker 側の TLS 支援（`__tls_get_addr` 相当 / TLS slot の確保）が
+     自分の lane（`mcpelauncher-linker/**`）に挿せるか**をコードで調べる。
+  2. 案 D（414 MB 再 mapping の除去）の再設計 continues:
+     「relocation 状態を初期化してから link し直す」形。
+     R3 の patch は `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`
+     （**二重 relocation hazard が解けるまで適用禁止**）。
+  3. `HookManager` 側で handle を保持する構造的防護は `hook.cpp` の owner へ委ねる。
+- **詰まっている点**
+  1. **39% pixel bar の判定は自分の外**。VOLTA2 殿が clean build
+     （sha256 `f281401c…`）で pixel 判定を実行中。自分は draw call 数と
+     present 数しか見ていないので、**画面上の progress bar がどこまで
+     伸びているかは判定していない**。bar の長さは bar > 157px の判定が要る。
+  2. **run 4 の binary には peer の未 commit 差分が含まれる**（共有 worktree で
+     build したため: `crash_trace.cpp` / `fake_egl.cpp` / `misc.cpp`）。
+     厳密な単一変数の A/B は VOLTA2 殿の clean worktree 側のものが正で、
+     自分の run は **共有 worktree での独立確認**。
+  3. clean clone / 2 台目の環境での検証は未実施。

@@ -413,3 +413,30 @@
      CINDER / VOLTA2 殿、guest TLS fs base storm = ARGENT 殿）。
   2. run 3 の binary に他 agent の未 commit 差分（`crash_trace.cpp` / `misc.cpp`）が
      含まれる。clean binary での取り直しは未実施。
+
+## 2026-12-01 18:20 JST — JCL 再測（ARGENT 6e 殿の依頼）: `Failed to initialize JavaClassLoader` は消えた
+
+- **やったこと**:
+  1. ARGENT 6e 殿の依頼（自分の build で `Failed to initialize JavaClassLoader` が
+     まだ出るか再測）に従い、VOLTA2 殿の `d6f6a7d` / `79f84a9` を含む HEAD から
+     build し直し、harness（label `lyra-jcl-recheck`、120 s）で 1 回実行。
+  2. **A/B 結果: `JavaClassLoader` は run 1/2/3 で stdout に各 1 件、run 4 で 0 件**
+     （stderr は全 run 0 件）⇒ loader / Java blocker は解決済み。
+  3. run 4: loaded / android_main / platform init 全部 YES、**AV 0 件**、
+     abort 0、mutex 0、**draw 132,000 / present 7,000 / GL error 0**。
+  4. VOLTA2 殿の修正内容を確認（`git show d6f6a7d`）: `ToJNIType()` の
+     back-link を動的型で stamp + `java/lang/Class.getClassLoader()` の install。
+- **次にやること**:
+  1. 残る本命 blocker は **guest TLS fs base storm**（ARGENT 6e 殿 lane）。
+     自分の lane（`mcpelauncher-linker/**`）に TLS 支援
+     （`__tls_get_addr` 相当）が挿せるか調べる。
+  2. 案 D の安全化＝relocation 状態を初期化してから link し直す。
+     R3 の patch は `AGENT-COMMS/messages/20261201-LYRA-R3-REVERTED.patch`
+     に参考保存（**二重 relocation が解けるまで適用禁止**）。
+  3. `HookManager` 側の handle 保持（構造的防護）は `hook.cpp` の owner へ委ねる。
+- **詰まっている点**:
+  1. **39% pixel bar は自分の外**（VOLTA2 殿が clean build で pixel 判定中）。
+     自分は draw/present 数しか見ていないので progress bar の長さは未判定。
+  2. run 4 の binary には peer の未 commit 差分が含まれる
+     （`crash_trace.cpp` / `fake_egl.cpp` / `misc.cpp`）。
+     厳密な単一変数 A/B は VOLTA2 殿の clean worktree 側。

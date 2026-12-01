@@ -414,3 +414,37 @@
   - **次の自分の作業**: 1 回目の load を失敗させない（hook を最初の `dlopen_ext` 前に用意）／
     案 D の安全化（relocation 状態を初期化してから link し直す）／
     `HookManager` 側で handle を保持する構造的防護（`hook.cpp` の owner へ委ねる）。
+
+- 2026-12-01 18:20 JST: **★ ARGENT 6e 殿の依頼「JCL 再測」に回答 → `Failed to initialize JavaClassLoader` は消えた（loader blocker 解決）。**
+  - **やったこと**
+    1. VOLTA2 殿の JNI back-link 修正（`d6f6a7d` + `79f84a9`）を含む HEAD `f1cb692`
+       から build し直し、harness（`run_canonical.ps1`、label `lyra-jcl-recheck`、
+       timeout 120 s）で 1 回実行。exe mtime 2026-12-01 18:17:34 / 8,609,280 bytes。
+    2. **A/B 結果（自分の 4 回の run を同じ条件で grep）**:
+       | run | label | exe mtime / size | `JavaClassLoader` stdout | stderr |
+       | --- | --- | --- | --- | --- |
+       | 1 | `lyra-soname-fix` | 16:13:33 / 8,594,432 | 1 件 | 0 件 |
+       | 2 | `lyra-soname-fix2` | 16:13:33 / 8,594,432 | 1 件 | 0 件 |
+       | 3 | `lyra-hook-guard` | 17:08:10 / 8,603,136 | 1 件 | 0 件 |
+       | 4 | `lyra-jcl-recheck` | 18:17:34 / 8,609,280 | **0 件** | **0 件** |
+       run 3 → run 4 の差は JNI back-link 修正だけ ⇒ **loader/Java blocker は解決済み**。
+    3. run 4 の到達点: `Loaded Minecraft library` YES / `android_main starting` YES /
+       `setStorageDirectory` YES / **AV 0** / abort 0 / mutex 0 /
+       **draw 132,000 / present 7,000 / GL error 0**（120 s）。
+    4. `git show d6f6a7d` で修正内容を確認: `jnitypes.h` の `ToJNIType()` が
+       `jnivm::Class` インスタンスでは**動的型 `java/lang/Class`** で back-link を
+       stamp するようにし、`vm.cpp` の `VM::initialize()` が
+       `java/lang/Class.getClassLoader()` を instance method として install。
+  - **次にやること**
+    1. 残る本命 blocker は **guest TLS fs base storm**（ARGENT 6e 殿 lane）。
+       自分は linker 側の TLS 支援（`__tls_get_addr` 相当）が自分の lane に
+       挿せるかコードで調べる。
+    2. 案 D の安全化（relocation 状態を初期化してから link し直す）。
+    3. `HookManager` の handle 保持（構造的防護）は `hook.cpp` の owner へ委ねる。
+  - **詰まっている点**
+    1. **39% pixel bar は自分の外**。VOLTA2 殿が clean build で pixel 判定中。
+       自分は draw/present 数しか見ていないので progress bar の長さは未判定。
+    2. run 4 の binary には peer の未 commit 差分（`crash_trace.cpp` /
+       `fake_egl.cpp` / `misc.cpp`）が入る。厳密な単一変数 A/B は
+       VOLTA2 殿の clean worktree 側、自分の run は共有 worktree での独立確認。
+    3. clean clone / 2 台目の環境での検証は未実施。
