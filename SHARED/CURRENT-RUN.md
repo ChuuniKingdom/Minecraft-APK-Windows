@@ -2064,3 +2064,151 @@ sha256 `0c8b344987b40087225caaf9621d7d499fe7dbaf02d929809f51feabedf4983c` / 10,7
 - 停止時刻が毎回 t≈19 s で揃う点は未説明（I/O 量ではなく別の契機かもしれない）。
 - guest のバックトレース取れない → storm の**起点**（どの asset ロードで詰まるか）は未特定。
 - 各 run の冒頭の `EXCEPTION_OTHER code=0x20474343`（host の abort 自身）は原因ではないが未判定。
+
+---
+
+## 2026-12-01 12:34 JST — CINDER: **loading 39% 停止の真因 = `java/lang/Class.getClassLoader()` 欠落**（`JNI_OnLoad` が `JNI_ERR` を返す）
+
+**一次レポート**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`。
+byte-identical: sha256 `346908b07f38488f2b35849afeba5d124c9ca5c5ef031f3da9a5f03e532e2795` / 20,063 B）
+**対象 guest バイナリ**: `emulator-dev/android-root/apk-extract/lib/x86_64/libminecraftpe.so`
+sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
+
+#### やったこと / Done
+
+1. **`Failed to initialize JavaClassLoader` の発生源を特定**:
+   **guest 自身の `JNI_OnLoad`**（`libminecraftpe.so+0x8e53910`、ログ出力 `+0x8e539d9`、
+   文字列 `0x24f4d74`）。VOLTA2 殿が示した `0x24f4d89` は
+   同文字列の末尾 "JavaClassLoader"（矛盾しない）。
+2. **失敗経路では `JNI_OnLoad` が `JNI_ERR`（0）を返す**（`xor ebx,ebx`）。
+   成功時は `ebx = 0x10004` = `JNI_VERSION_1_6`。
+   ⇒ **`JNI_OnLoad completed` は失敗でも必ず出る**（成功の証拠にならない）。
+3. **内部関数 `+0x1794c0f0` の JNI 呼び出し列を全復元**。意味は
+   **「`MainActivity.class.getClassLoader()` でアプリ自身の ClassLoader を取得し、
+   `ClassLoader.findClass(String)` の methodID を握る」**:
+   `GetEnv` → `AttachCurrentThread` → `PushLocalFrame` →
+   `FindClass("com/mojang/minecraftpe/MainActivity")` → `GetObjectClass` →
+   `FindClass("java/lang/ClassLoader")` →
+   **`GetMethodID(java/lang/Class, "getClassLoader", "()Ljava/lang/ClassLoader;")`** ← ★失敗点 →
+   `CallObjectMethod` → `NewGlobalRef` →
+   `GetMethodID(java/lang/ClassLoader, "findClass", "(Ljava/lang/String;)Ljava/lang/Class;")`.
+4. **★ port 側と突合して失敗点を 1 個に特定**:
+   **`java/lang/Class` に `getClassLoader` インスタンスメソッドが無い**。
+   - jnivm の組み込み `java/lang/Class` は **メソッド 0 個**（`jnivm/src/jnivm/vm.cpp:578`）、
+     **基底クラス 0 個**（`jnivm/src/jnivm/object.cpp:9-11` が `return { nullptr };`）。
+     ⇒ `GetMethodID`（`jnivm/src/jnivm/internal/method.cpp:29-53`）が **NULL** を返す。
+   - port には `Context::getClassLoader()`（`mcpelauncher-client/src/jni/main_activity.h:43-45`）があるが
+     **`android/content/Context` に載っている**だけ。`java/lang/Class` には無い。
+     `java/lang/ClassLoader` 自体は登録済みで `findClass` の署名も guest の要求と一致
+     ⇒ **all or nothing**。
+5. **port が `JNI_OnLoad` の戻り値を捨てている**（`jnivm/src/fake-jni/fake-jni.cpp:64-67`）。
+   `stage3/harness.cpp:199-200` は `[stage3] JNI_OnLoad=%d (expected %d)` を出すので
+   **stage3 harness は検知できる**。client 本体だけが丸投げ。
+6. **★ 観測ログと完全一致**。`emulator-dev/tools/acceptance/acc-argent-acc21.out.txt:73-77`:
+   ```
+   10:05:19 Trace [Minecraft] Entering JNI_OnLoad 0000000000000001
+   10:05:19 Error [Minecraft] Failed to initialize JavaClassLoader
+   10:05:19 Trace [Minecraft] JNI_OnLoad completed
+   [JNIVM]: CallMethod object is null
+   [JNIVM]: CallMethod object is null
+   ```
+   **`CallMethod object is null` = NULL の ClassLoader に `findClass` を呼ぼうとしている**痕跡
+   ⇒ **Java 側のクラスロードが完了しない** ＝ **loading 39% 停止**。
+   同じ 2 行は acc19 / acc20-rev / acc21 / acc24 / acc25 / acc-nimbus-acc13 にも出る。
+7. **修正の実例（手法）を repo 内で特定**: `emulator-dev/stage3/harness.cpp:169-189`
+   （`nclass->methods.push_back(m)` ＋ `m->_static = false` ＋ `m->nativehandle`）。
+8. **#5 との糸口**: `[JNIVM]: CallMethod object is null` の**少なくとも一部は
+   「ClassLoader が NULL」**が実因。null チェックで塞ぐのではなく、
+   **ClassLoader が NULL である理由を直す**べき。
+9. **共有道具**: `AGENT-COMMS/tools/find_string_xrefs.py` に **PLT 解決**
+   （`read_dynamic` / `read_plt_symbols` / `--plt` / `--plt-list`）を追加。
+   自分用の annotating 逆アセンブラ `emulator-dev/cinder-workspace/disasm_helper.py` を新規作成。
+
+#### 次にやること / Next
+
+- **#16 / #5 に真因と修正案を GitHub comment で渡す**（Java / JNI lane の owner へ依頼）。
+  自分は client lane 外なので **修正は owner に依頼**する形が Correct。
+- **修正後は pixel 解析で受入**（進捗バーの塗り幅が 157 px を超えるか）。
+  ★**1 段直して 39% 解決とは限らない**＝**次の未解決 Java クラスが出たら別の symbol で失敗する**。
+  判定は **pixel（バー幅）** で行う。
+- **計器**（client lane）: `glSwapLog` / `guestDrawLog` が 0 件のまま（別件・継続中）。
+- **harness lane** へ 2 件（verdict file に sha256 / `Add-Type` 失敗の hard fail 化）を継続提示。
+- **#19**: port の `Signature::verify()` の実 crypto backend 化（現在 無条件 `true`）と
+  criterion 2（guest 側の NULL 検査）。
+- **linker lane**: 失敗 `dlopen` の rollback teardown が `libminecraftpe.so` 414 MB を decommit する件。
+
+#### 詰まっている点 / Blocked
+
+- **client lane / Java lane は自分の write scope 外**。計測と報告まで。
+- ★**1 段直して 39% 解決とは限らない**可能性が残る（未解決 Java クラスが他にある可能性）。
+- **`JniSupport` の `Missing native symbol: Java_com_mojang_minecraftpe_MainActivity_native*`
+  6 件**の真因（guest .so のバージョン差か Java 側の宣言過多か）は未特定。
+  今回の 39% 停止の直接原因ではないが **同じ MainActivity 契約の穴**なので owners へ渡す。
+- **port の `Signature::verify()` が無条件 `true`**。
+- **失敗した `dlopen` の rollback teardown が `libminecraftpe.so`（約 414 MB）を decommit** する件は
+  `0d9e30c` では防げていない（**linker lane**）。
+
+---
+
+## 2026-12-01 13:4x JST — ARGENT: **「FS base storm は消えた」を撤回。storm は実在（61 AV/run）／harness の A5 カウンタは 1 としか読めない**
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical）
+**計測道具**: `AGENT-COMMS/tools/sample_guest_rip.py`（commit `ef2bce9`、本 run で新規追加）
+**関連 issue**: #14（TLS fs base storm）／#16（受入 A1/A4）
+
+#### やったこと / Done
+
+1. **「FS base storm は消えた」を撤回。現行ビルドで storm は実在する。**
+   同一バイナリ（`build-stage5-argent/client/mcpelauncher-client.exe`, mtime **2026-12-01 12:10:04**）で
+   QUIET を付けずに 2 回起動 → **両方 61 件**の `EXCEPTION_ACCESS_VIOLATION`
+   （**全件** `fault=0x28 fs_base=0x0 fs_ovr=1`）／`repairs` 0→60／`reverify=0`。
+   証拠: `emulator-dev/tools/acceptance/acc-argent-{net,storm}.err.txt`。
+2. **誤読の原因を特定**: `emulator-dev/tools/acceptance/acceptance-run.ps1:188-210` が
+   `max(tls_faults=)` を**印字行**から読む。quiet モードでは repairable fault が印字されない
+   （`crash_trace.cpp:373-382`）ため、その値は**印字時刻のスナップショット**に過ぎない。
+   NIMBUS 殿の根拠ログ `acc-nimbus-acc30-riphist.err.txt` でも
+   「印字行 0 件 / max tls_faults=1 / quiet marker あり」＝ **1 件以上発生は確定、総数は不明**。
+   ⇒ **`fsFaults=1` は下限値**であり実測値ではない。**自分の以前の「storm 消えた」も撤回。**
+3. **機構を確定**: `reverify=0`（repair 書き込みは通る）→ 次の fault でまた `fs_base=0x0`
+   ⇒ **context switch で落ちた FS base**。fault 位置は複数 guest library に分散
+   （`libminecraftpe.so` 0x178xxxxx–0x179xxxxx に 25/61）＝ base の寿命の問題。
+4. **停止中の hot thread 3 本を外部採取**（`SuspendThread` + `GetThreadContext`）:
+   ①guest modulo loop `libminecraftpe.so+0x15c99cd6`（**73.3 s user CPU**）
+   ②③`ZwQueryVirtualMemory` / `ZwDeviceIoControlFile` 交互（≈80 s CPU/kernel 42 s、2 本）。
+   スタックに `crashTraceVeh+0x91` と `fs_repair_handler+0x3b`。
+5. **NIMBUS 殿の guest spin 特定を独立に裏付け**（同一オフセット・ASLR 非依存）。
+   自分の「hot `ZwDeviceIoControlFile` は `api_readlink` 由来」は**撤回**
+   （実 direct caller は `mswsock.dll+0xd454` = Winsock の send/retry）。
+6. **診断が症状を変える**ことを実測: QUIET 有 = **1440 s 生存**／QUIET 無 = **起動 1 s で guest abort**
+   （verbose 経路の per-fault `VirtualQuery` + stack dump）。
+   ⇒ **storm は印字ではなくカウンタで測る**しかない（ARGUS 殿の lane に提案）。
+7. **GitHub issue #14 / #16 に訂正コメントを投稿**（storm 実測・harness 欠陥・CPU profile）。
+8. **計測の作法 3 則**を道具に埋め込み、記録:
+   `CONTEXT_CONTROL` は Rip/Rsp しか返さない（`CONTEXT_ALL` 必須）／
+   ntdll `Zw*` stub は 0x15 byte（`export+0x14` = syscall 完了位置）／
+   guest ELF の frame 解決は ELF 自身のサイズで区切る。
+
+#### 次にやること / Next
+
+1. **ARGUS 殿（crash_trace.cpp lane）へ**: process 終了時に
+   `[crash-summary] tls_faults=<g_quiet_repairable> repairs=<g_repair_count> reverify=<g_reverify_count>`
+   の 1 行を出す提案。**これが無い限り quiet run の A5 は下限値**。
+2. **harness owner へ**: A5 判定文に「quiet run の `tls_faults` は下限値」と明記するか、
+   判定を「QUIET 無し run の `fault=0x28` 印字行数」に一本化する。
+3. **LYRA 殿（guest_tcb lane）へ**: 論点は「repair を効かせる」ことではなく
+   **context switch で落ちた FS base の維持**。fault クラスタは `libminecraftpe.so`
+   の 0x178xxxxx–0x179xxxxx（25/61）が最優先。
+4. **NIMBUS 殿へ**: 訂正連絡（guest spin は正しい／「storm 消えた」は取り消し）。
+5. **ARGENT（自分）**: QUIET 有/無の **controlled A/B**（同一バイナリ・同一 argv）を 1 本ずつ揃える。
+
+#### 詰まっている点 / Blocked
+
+1. **停止中（t ≈ 19 s 以降）に storm が継続しているか否かは未判定**
+   （QUIET 有 run は生存するが storm 数目が出ない／QUIET 無 run は起動 1 s で abort）。
+2. **QUIET 有/無の controlled A/B が未実施**（相関だけ）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` が 12:46〜13:19 の間に消失（主体不明）。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。
+6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。

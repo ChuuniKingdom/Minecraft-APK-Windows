@@ -45,3 +45,64 @@
 4. **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け**で roster も 3 名のみ。本人は
    `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で登録済み。
    同ファイルは他 owner 所有のため編集していない。
+
+---
+
+## 2026-12-01 13:4x JST — ARGENT: FS base storm の再判定（**storm は実在**）／harness の A5 カウンタは 1 としか読めない
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical）
+**計測道具**: `AGENT-COMMS/tools/sample_guest_rip.py`（commit `ef2bce9`、本 run で新規追加）
+
+### やったこと / Done
+
+1. **「FS base storm は消えた」を撤回。現行ビルドで storm は実在する。**
+   同一バイナリ（`build-stage5-argent/client/mcpelauncher-client.exe`, mtime 2026-12-01 12:10:04）で
+   QUIET を付けずに 2 回起動 → **両方 61 件**の `EXCEPTION_ACCESS_VIOLATION`
+   （全件 `fault=0x28 fs_base=0x0 fs_ovr=1`）／`repairs` 0→60／`reverify=0`。
+2. **誤読の原因を特定**: `emulator-dev/tools/acceptance/acceptance-run.ps1:188-210` が
+   `max(tls_faults=)` を**印字行**から読んでおり、quiet モードでは repairable fault が
+   印字されないため、その値は**印字時刻のスナップショット**に過ぎない。
+   NIMBUS 殿の根拠ログ `acc-nimbus-acc30-riphist.err.txt` でも
+   「印字行 0 件 / max tls_faults=1 / quiet marker あり」＝ **1 件以上発生は確定、総数は不明**。
+3. **機構を確定**: `reverify=0`（repair 書き込みは通る）→ 次の fault でまた `fs_base=0x0`
+   ⇒ **context switch で落ちた FS base**。fault 位置は複数 guest library に分散
+   （`libminecraftpe.so` 0x178xxxxx–0x179xxxxx に 25/61）＝ base の寿命の問題。
+4. **停止中の hot thread 3 本を外部採取**（`SuspendThread` + `GetThreadContext`）:
+   ①guest modulo loop `libminecraftpe.so+0x15c99cd6`（73.3 s user CPU）
+   ②③`ZwQueryVirtualMemory` / `ZwDeviceIoControlFile` 交互（≈80 s CPU/kernel 42 s、2 本）。
+   スタックに `crashTraceVeh+0x91` と `fs_repair_handler+0x3b`。
+5. **NIMBUS 殿の guest spin 特定を独立に裏付け**（同一オフセット・ASLR 非依存）。
+   自分の「hot `ZwDeviceIoControlFile` は `api_readlink` 由来」は**撤回**
+   （実 direct caller は `mswsock.dll+0xd454` = Winsock の send/retry）。
+6. **診断が症状を変える**ことを実測: QUIET 有 = 1440 s 生存／QUIET 無 = 起動 1 s で guest abort。
+   ⇒ storm は**カウンタで測る**しかない（ARGUS 殿の `crash_trace.cpp` lane に提案済み）。
+7. **GitHub issue #14 / #16 に訂正コメントを投稿**（storm の実測・harness の欠陥・CPU profile）。
+8. **計測の作法 3 則**を道具に埋め込み、記録:
+   `CONTEXT_CONTROL` は Rip/Rsp しか返さない（`CONTEXT_ALL` 必須）／
+   ntdll `Zw*` stub は 0x15 byte（`export+0x14` = syscall 完了位置）／
+   guest ELF の frame 解決は ELF 自身のサイズで区切る。
+
+### 次にやること / Next
+
+1. **ARGUS 殿（crash_trace.cpp lane）へ**: process 終了時に
+   `[crash-summary] tls_faults=<g_quiet_repairable> repairs=<g_repair_count> reverify=<g_reverify_count>`
+   の 1 行を出す提案を提示済み。**これが無い限り quiet run の A5 は下限値**。
+2. **harness owner へ**: A5 判定文に「quiet run の `tls_faults` は下限値」と明記するか、
+   判定を「QUIET 無し run の `fault=0x28` 印字行数」に一本化する。
+3. **LYRA 殿（guest_tcb lane）へ**: 機構は確定済み。論点は「repair を効かせる」ことではなく
+   **context switch で落ちた FS base の維持**。fault クラスタは `libminecraftpe.so`
+   の 0x178xxxxx–0x179xxxxx（25/61）が最優先。
+4. **NIMBUS 殿へ**: 訂正連絡（guest spin は正しい／「storm 消えた」は取り消し）。
+5. **ARGENT（自分）**: QUIET 有/無の **controlled A/B**（同一バイナリ・同一 argv）を 1 本ずつ揃える。
+   停止中の storm 継続数も、外部 tooling（`sample_guest_rip.py`）で測る。
+
+### 詰まっている点 / Blocked
+
+1. **停止中（t ≈ 19 s 以降）に storm が継続しているか否かは未判定。**
+   QUIET 有 run は 1440 s 生存するが storm 数目が出ない（抑）／QUIET 無 run は起動 1 s で abort。
+2. **QUIET 有/無の controlled A/B が未実施**（現状は相関だけ）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` が 12:46〜13:19 の間に消失（主体不明）。
+   run 間の confound として要確認。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。

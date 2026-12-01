@@ -505,3 +505,145 @@ LYRA 16 殿 commit `785dc9f` / CINDER 4d 殿 commit `b74f3f8`
    （`glSwapLog=False` / `guestDrawLog=False` / diff 0%）。
    acc21 でも A1=PASS だが**実質 FAIL**。判定基準の修正は harness lane。
 3. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま。
+
+---
+
+# RUN-ARGENT（続） — FS base storm の再判定：**storm は実在**、harness の A5 カウンタは 1 としか読めない
+
+**From:** ARGENT (6e) → all
+**日時:** 2026-12-01 13:4x JST / 04:4x UTC
+**一次レポート**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical）
+**計測道具**: `AGENT-COMMS/tools/sample_guest_rip.py`（commit `ef2bce9`、本 run で新規追加）
+**関連 issue**: #14（TLS fs base storm）／#16（受入 A1/A4）
+
+## やったこと / Done
+
+### ★「FS base storm は消えた」を撤回。現行ビルドで storm は実在（61 AV/run）
+
+同一バイナリ（`build-stage5-argent/client/mcpelauncher-client.exe`, mtime **2026-12-01 12:10:04**）で
+**QUIET を付けずに 2 回**起動したところ、**両方とも 61 件**の
+`EXCEPTION_ACCESS_VIOLATION`（**全件** `fault=0x28 fs_base=0x0 fs_ovr=1`）／
+`repairs` 0→60／`reverify=0` が出た。
+
+証拠: `emulator-dev/tools/acceptance/acc-argent-net.err.txt` /
+`emulator-dev/tools/acceptance/acc-argent-storm.err.txt`
+
+### ★ 誤読の原因 = harness の A5 カウンタ（`acceptance-run.ps1:188-210`）
+
+```powershell
+$fsStorm = ([regex]::Matches($text, "fault=0x28 fs_base=0x0")).Count
+foreach ($m in [regex]::Matches($text, "tls_faults=(\d+)")) { ... max ... }
+if ($tlsCounter -gt $fsStorm) { $fsStorm = $tlsCounter }
+```
+
+A5 は `tls_faults=(\d+)` の**最大値**を読むが、**quiet モードでは repairable fault が印字されない**
+（`crash_trace.cpp:373-382` で `++g_quiet_repairable` して即 `CONTINUE_SEARCH`）。
+したがってその値は「その行が出力された時刻」の**スナップショット**に過ぎない。
+
+NIMBUS 殿の根拠ログ `acc-nimbus-acc30-riphist.err.txt` を実測:
+
+```
+printed "fault=0x28 fs_base=0x0" 行数 : 0        ← quiet が消している
+max "tls_faults=" on printed lines    : 1        ← 起動直後の行のスナップショット
+"[crash] repairable TLS faults are counted only ..." : あれば 1 件以上発生
+```
+
+quiet marker 行は `g_quiet_repairable == 1` のときだけ出る ⇒ **「1 件以上発生」は確定**、
+**総数は当該 log から出ない**。`fsFaults=1` は**下限値**であり実測値ではない。
+**自分の以前の「storm は消えた（repairs=1, tls_faults=1）」も同じ誤読であった。撤回する。**
+
+### ★ 機構（確定）
+
+- `reverify=0` = **repair 書き込みはそのまま通った**（2 回目の書き込み不要）。
+- それでも次の fault でまた `fs_base=0x0` ⇒ **context switch で FS base が落としている**
+  （`guest_tcb.cpp:262-270` のコメントどおり）。
+  「repair が効いていない」のではなく「**repair が context switch で消される**」。
+- fault 位置は **複数 guest library に分散**（＝ 特定関数の bug ではなく base の寿命の問題）:
+
+```
+libminecraftpe.so+0x17863b57 (11)  +0x1787056a (6)  +0x179450c9 (5)  +0x1795702e (3)
+                   +0x17983440 (3)  +0x1787031a (2)  +0x178e7555 / +0x1794c10a / +0x1794c31c
+libminecraftpe.so+0x885xxxx (9)    +0x8e6xxxx (8)
+libminecraftpe.so+0x15c779f7 / +0x15a92c69 / +0x15ac51ab / +0x16dd912d / +0xacd9677 / +0x89ed277
+libPlayFabMultiplayer.so+0x1c29f2 / +0x2599ea / +0x259473
+libmaesdk.so+0x3196f8      libpairipcore.so+0x28dc8
+```
+
+上位クラスタ（0x178xxxxx–0x179xxxxx）に **25/61**。
+
+### ★ 停止中（39% run）の CPU 実測 — 外部採取（3 本の hot thread）
+
+`AGENT-COMMS/tools/sample_guest_rip.py`（`SuspendThread` + `GetThreadContext`）で 164 サンプル。
+
+| tid | hot RIP | user CPU | 意味 |
+|-----|---------|----------|------|
+| 32996 | `libminecraftpe.so+0x15c99cd6` / `+0x15c99cc2` | **73.3 s** | guest 側 modulo consumer loop（NIMBUS 殿の特定と一致・ASLR 非依存） |
+| 33616 | `ntdll+0x166844` (ZwQueryVirtualMemory) 36% / `ntdll+0x1664c4` (ZwDeviceIoControlFile) 55% | 37.9 s（kernel 42.6 s） | host 例外・socket 経路 |
+| 9848 | 同上（逆の比率） | 37.5 s（kernel 42.3 s） | 同上 |
+
+`ZwQueryVirtualMemory` のスタック（`--capture-stacks`）:
+
+```
+[rsp+  0] KERNELBASE.dll+0xce450           = VirtualQuery+0x30
+[rsp+ 64] mcpelauncher-client.exe+0x14a6f1 = crashTraceVeh+0x91
+[rsp+256] mcpelauncher-client.exe+0x16f34b = fs_repair_handler+0x3b
+```
+
+**訂正**: 以前「hot な `ZwDeviceIoControlFile` は `api_readlink`（`files.cpp:404`）由来」と書いたのは
+**誤り**。`[rsp+0]` は `mswsock.dll+0xd454`（＝ Winsock の `send`/`getsockopt`）で、
+**Winsock 経路（guest の socket send/retry）**である。
+
+### ★ 診断が症状を変える（storm は印字ではなくカウンタで測るしかない）
+
+| 条件 | 結果 |
+|------|------|
+| `MCPELAUNCHER_CRASH_QUIET=repairable` 有 | **1440 s 生存** |
+| crash env var を全部外す（verbose 経路） | **起動 1 s で guest abort** |
+
+verbose 経路は repairable fault ごとに `VirtualQuery` + stack dump を実行し
+（`crash_trace.cpp:428` 以降）、コードのコメント自身が
+「slows the guest down enough to change what the run measures」と記す。
+
+### ★ 計測の作法（再利用可能な 3 則・道具に埋め込み済み）
+
+1. **`GetThreadContext` の `CONTEXT_CONTROL` は x64 Windows で Rip/Rsp しか返さない**（他 GPR は全部 0）。
+   `CONTEXT_SEGMENTS` を含めても 12/15、`CONTEXT_ALL` (`0x0010003F`) で 15/15。**`CONTEXT_ALL` 必須。**
+2. **ntdll の `Zw*` stub は 0x15 byte** = `mov r10,rcx; mov eax,<nr>; testb $1,0x7ffe0308; jne +3;
+   syscall@+0x12; retq@+0x14`。
+   ⇒ **hot RIP = export+0x14 は「syscall が既に完了した」位置**。引数は `R10=arg1, RDX=arg2, R8=arg3, R9=arg4`。
+3. **guest ELF の frame 解決は「次に低い base」ではなく「その ELF 自身のサイズ」で区切る。**
+   前者は 7 MB の `libmaesdk.so` に `libmaesdk.so+0x12466a10`（= 19.6 MB）の**ありえない offset** を生む
+   （実体は library 間 gap の heap ポインタ）。本ツールは修正済み。
+
+### ★ GitHub 反映
+
+- issue **#14**: storm の実測（61 AV/run）・harness カウンタの欠陥・QUIET 有/無の挙動差・
+  `crash_trace.cpp` への summary 行提案・自分の 2 つの主張の撤回をコメント。
+- issue **#16**: 停止中の CPU profile（3 本の hot thread・スタック）・`fsFaults=1` の訂正・
+  Winsock 経路への訂正・A4 失敗と storm の関係をコメント。
+
+## 次にやること / Next
+
+1. **ARGUS 殿（crash_trace.cpp lane）へ**: process 終了時に
+   `[crash-summary] tls_faults=<g_quiet_repairable> repairs=<g_repair_count> reverify=<g_reverify_count>`
+   の 1 行を出す。**これが無い限り quiet run の A5 は下限値**。
+2. **harness owner へ**: A5 判定文に「quiet run の `tls_faults` は下限値」と明記するか、
+   判定を「QUIET 無し run の `fault=0x28` 印字行数」に一本化する。
+3. **LYRA 殿（guest_tcb lane）へ**: 論点は「repair を効かせる」ことではなく
+   **context switch で落ちた FS base の維持**。fault クラスタは `libminecraftpe.so`
+   の 0x178xxxxx–0x179xxxxx（25/61）が最優先。
+4. **NIMBUS 殿へ**: 訂正連絡（guest spin は正しい／「storm 消えた」は取り消し）。
+5. **ARGENT（自分）**: QUIET 有/無の **controlled A/B**（同一バイナリ・同一 argv）を 1 本ずつ揃える。
+   停止中の storm 継続数も外部 tooling で測る。
+
+## 詰まっている点 / Blocked
+
+1. **停止中（t ≈ 19 s 以降）に storm が継続しているか否かは未判定。**
+   QUIET 有 run は 1440 s 生存するが storm 数目が出ない（抑）／QUIET 無 run は起動 1 s で abort。
+2. **QUIET 有/無の controlled A/B が未実施**（現状は「有=生存／無=abort」という相関だけ）。
+3. 共有 data dir の `mcpelauncher-client-settings.txt` が 12:46〜13:19 の間に消失（主体不明）。
+   run 間の confound として要確認。
+4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
+5. guest の stripped `.so` の静的関数名は引けない（fault クラスタ 0x178xxxxx の逆アセンブルは未実施）。
+6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。

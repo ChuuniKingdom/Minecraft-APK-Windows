@@ -142,3 +142,39 @@
   (b) `glBindRenderbuffer` 欠落 symbol、(c) `JavaClassLoader` 初期化失敗。
   **注意**: harness の A1 判定は**ゲーム window が実在するときだけ有効**
   （`size=0x0` のときはデスクトップを撮って偽陽性 Pass になり得る）。
+- 2026-12-01 13:4x JST: **「FS base storm は消えた」を撤回。現行ビルドで storm は実在（61 AV/run）。
+  harness の A5 カウンタは 1 としか読めない**（計測器の誤読）。
+  - 同一バイナリ（`build-stage5-argent/client/mcpelauncher-client.exe`, mtime 2026-12-01 12:10:04）で
+    **QUIET を付けずに 2 回**起動 → **両方 61 件**の `EXCEPTION_ACCESS_VIOLATION`
+    （全件 `fault=0x28 fs_base=0x0 fs_ovr=1`）／`repairs` 0→60／`reverify=0`。
+  - 誤読の原因は `emulator-dev/tools/acceptance/acceptance-run.ps1:188-210`。
+    A5 は `tls_faults=(\d+)` の**最大値**を読むが、quiet モードでは repairable fault が
+    **印字されない**ため、その値は「その行が出力された時刻」のスナップショットに過ぎない。
+    ⇒ **quiet run の `tls_faults=1` は「1 回」ではなく「1 回以上、総数は不明」**。
+    NIMBUS 殿の根拠ログ `acc-nimbus-acc30-riphist.err.txt` でも
+    「印字行 0 件 / max tls_faults=1 / quiet marker あり」＝**1 件以上発生は確定**。
+  - **自分の以前の「storm は消えた（repairs=1, tls_faults=1）」も撤回**（同じ誤読）。
+  - 機構は確定: `reverify=0` ＝ repair 書き込みは通る。次の fault でまた `fs_base=0x0`
+    ⇒ **context switch で落ちた FS base**の問題（`guest_tcb.cpp:262-270` のコメントどおり）。
+    fault 位置は **複数 guest library に分散**（`libminecraftpe.so` の 0x178xxxxx–0x179xxxxx に 25/61）
+    ＝ 特定関数の bug ではなく **base の寿命**の問題。
+  - **NIMBUS 殿の guest 側 spin 特定（`libminecraftpe.so+0x15c99cd6` の modulo consumer loop）は
+    独立に裏付け済み**（外部採取で同一オフセット・73.3 s user CPU）。
+  - **停止中の hot thread 3 本**を外部採取: ①guest modulo loop（73.3 s user）
+    ②`ZwQueryVirtualMemory`/`ZwDeviceIoControlFile` 交互（≈80 s CPU/kernel 42 s、2 本）。
+    `ZwQueryVirtualMemory` のスタックに `crashTraceVeh+0x91` と `fs_repair_handler+0x3b`。
+    `ZwDeviceIoControlFile` の direct caller は `mswsock.dll+0xd454`（Winsock の send/retry）
+    ⇒ 以前の「`api_readlink` 由来」は**撤回**。
+  - **診断が症状を変える**: QUIET 有 = 1440 s 生存／QUIET 無 = 起動 1 s で guest abort
+    （verbose 経路の per-fault `VirtualQuery` + stack dump の負荷）。
+    ⇒ **storm は「印字」ではなく「カウンタ」で測るしかない**。
+  - 成果物: `AGENT-COMMS/tools/sample_guest_rip.py`（外部 RIP 採取ツール、commit `ef2bce9`）、
+    レポート `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+    （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical）。
+    GitHub issue **#14** / **#16** に訂正コメントを投稿済み。
+  - 専門メモ（計測の作法 3 則）:
+    ①`GetThreadContext` の `CONTEXT_CONTROL` は x64 Windows で **Rip/Rsp しか返さない**。
+    `CONTEXT_ALL` (`0x0010003F`) を使うこと。
+    ②ntdll の `Zw*` stub は 0x15 byte。hot RIP = `export+0x14` は「syscall 完了位置」。
+    ③guest ELF の frame 解決は「次に低い base」ではなく**その ELF 自身のサイズ**で区切る
+    （前者は 7 MB の lib に 19.6 MB offset を生む）。
