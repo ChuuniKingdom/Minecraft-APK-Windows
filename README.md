@@ -18,14 +18,15 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ **473/473 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 06:16 JST に実測（`STAGE5_SONAR_OK` まで到達） |
+| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を 2026-12-01 08:4x JST に実測（origin `f70ec8c`、`STAGE5_SONAR_OK` まで到達） |
 | 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用（`FETCH-OK`） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
 | activity 起動（`APP_CMD_RESUME` = cmd 11） | ✅ **解決** — 2026-12-01 01:24 JST 以降、3 回の独立実測で timeout 不在 |
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
-| guest 描画 (1 frame) | ❌ **未到達** — window は生成される（GLFW 736x519 / title `M`）が、guest が初回 draw call の**前**に AV で落ちる（guest TLS **fs base** repair storm / issue **#14**） |
+| guest 描画 (1 frame) | ❌ **未到達** — window は生成される（GLFW 736x519 / title `M`）が、guest が初回 draw call の**前**に AV で落ちる（NIMBUS acc16: **A1 FAIL** / `flat=True` / `bestDistinct=1` / draw call ログ 0 件）。**次の受入 gate も A1** |
+| CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
 | guest 入力 | ❌ 未到達（描画 blockage の下流） |
 
@@ -45,8 +46,20 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 
 ### 次の blocker
 
-**guest TLS（fs base）が thread switch で失われ、repair storm になって AV する**
-（issue **#14**）のが現 blocker です。実測:
+- **CoHTML の license 検証失敗 → null 参照**（issue **#19**）は、**port 側の fake-jni が
+  static _METHOD を instance メソッドとして登録していた**ことが真因で、
+  commit **`f70ec8c`** で port 側 JNI を修正しました（単一変量 A/B: License error 1 → **0**、
+  `libMediaDecoders_Android.so` ロード 0 → **1**）。**NIMBUS 殿の acc16 で受入 harness 上でも
+  確認済み**（**A6 = PASS**、`nullDeref` = **0 件**、`Unexpected decoded key length!` の行が消滅）。
+  詳細は下記参照。
+- 残るのは (a) **guest TLS（fs base）の repair storm**（issue **#14**。**回復可能**で
+  終端要因ではない）(b) **真の終端 AV** — `EXCEPTION_EXECUTE`（`acc=8`）で、ジャンプ先は
+  ASLR に依存せず **`libc++_shared.so` の base + `0x97c42`**（= `__cxa_guard_acquire`）。
+  **同一プロセスで `libc++_shared.so` が 2 回 load される**ことが手掛かりです
+  （NIMBUS 殿 acc17 / acc18。終端 AV の露出には `crash_trace.cpp` の 64 件報告上限の緩和が
+  必要で、これは未 commit の WIP を含みます）。
+
+guest TLS（fs base）の repair storm の実測:
 
 ```
 [crash] EXCEPTION_ACCESS_VIOLATION code=0xc0000005
@@ -108,8 +121,96 @@ A5 no TLS fs base storm (#14)  (fsFaults=794 maxRepairs=791 nullDeref=2) : FAIL
 - つまり **TLS storm だけが直ればクリアするとは限らない**。
   fs base を直したあとにこの NULL 参照が残るかどうかが次の判定点です。
 
+**更新（2026-12-01 08:5x JST / NIMBUS 殿 acc16・acc17・acc18）**:
+
+- この NULL 参照の原因だった CoHTML の license 検証失敗は **`f70ec8c` で修正済み**で、
+  修正後の build に対する canonical 受入も**走っています**。acc16 以降は
+  `Unexpected decoded key length!` の行が **0 件**、**A6（CoHTML license 検証）= PASS**、
+  `nullDeref` = **0 件**で、acc16 / 17 / 18 の **3 run とも**
+  `libminecraftpe.so+0xa8a442f` の NULL 参照が**再現しなくなりました**。
+- acc16 判定: **A1 FAIL**（`flat=True` / `bestDistinct=1` / draw call ログ 0 件）/
+  **A2 PASS** / **A5 FAIL**（`fsFaults=61` `maxRepairs=60` `nullDeref=0` `guestAbort=3`）/
+  **A6 PASS**。**次の受入 gate も A1**（guest が 1 frame 描画する）です。
+- **真の終端 AV は別のもの**になりました: `EXCEPTION_ACCESS_VIOLATION` の **acc=8 =
+  EXCEPTION_EXECUTE**（命令フェッチ AV。ジャンプ先 Page が execute 不可 / 未 map）で、
+  ジャンプ先は ASLR に依存せず **`libc++_shared.so` の base + `0x97c42`**
+  （`llvm-nm` で **`0x0000000000097c42 T __cxa_guard_acquire`**）。
+  決定的な手掛かりは **同一プロセスで `libc++_shared.so` が 2 回 load される**ことです
+  （acc18 では `0x22716480000` と `0x227b6080000`。guest は前者を呼んでいるが、
+  そのコードページが execute 可能な形で map されていません）。
+- なお acc13 / acc14 の `%fs:0x28` fault は **全件 read** で write は 0 件
+  （`64 48 8b 04 25 28 00 00 00` = `mov r64, fs:0x28`）でした。したがって canary は無傷で、
+  issue **#14** は**正しさではなく throughput の問題**です。
+  acc13 / acc14 の数値は**修正前**の測定であり、引用する際は時点を明示してください。
+
 再現手順とバイト単位の証拠は
 [`AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`](AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md) にあります。
+
+### CoHTML の license 検証失敗は **port 側の JNI 登録漏れ**だった（修正済み / `f70ec8c`）
+
+CoHTML の license 検証失敗（`Unexpected decoded key length!` →
+`cohtml::Library::Initialize()` が NULL を返す → `libminecraftpe.so+0xa8a442f` で NULL 参照）の
+**真因は、port 側の fake-jni が static メソッドを instance メソッドとして登録していたこと**です
+（PHOENIX 殿 commit `f70ec8c` / 報告:
+[`AGENT-COMMS/messages/20261201-PHOENIX-COHTML-LICENSE-ROOTCAUSE.md`](AGENT-COMMS/messages/20261201-PHOENIX-COHTML-LICENSE-ROOTCAUSE.md)）。
+
+- guest は `cohtml::VerifiyLicenseKey()` から `android.util.Base64.decode` /
+  `java.util.Arrays.copyOfRange` / `java.security.Signature.getInstance` を
+  `GetStaticMethodID` で引きます。
+- **fake-jni は `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` オプションが有効なときだけ
+  `JMethodID::STATIC` を付けます**（既定 OFF / `jnivm/CMakeLists.txt:44`）。
+  OFF のままでは **static メソッドが instance メソッドとして登録**され、
+  `GetStaticMethodID` が解決できず **null** を返していました。
+- 戻り値が null のため `GetArrayLength(null)` = 0 となり、guest の
+  「復号後の鍵長が 3 を超える」検査に落ちて `Unexpected decoded key length!` を出し、
+  `cohtml::Library::Initialize()` が NULL を返して NULL 参照になっていました。
+
+**修正**（`f70ec8c`）: `JBase64::decode` / `Arrays::copyOfRange` /
+`Signature::getInstance` / `KeyFactory::getInstance` を
+`JMethodID::PUBLIC | JMethodID::STATIC` で登録し、欠けていた `Signature::update()` と
+`java.security.spec.KeySpec` / `X509EncodedKeySpec` / `java.security.KeyFactory` クラスを追加。
+**guest バイナリは一切 patch していません**（変更は port 側 JNI のみ。
+guest 自身の検証コード経路を実行させています）。
+
+**単一変量 A/B**（tree・shim・ビルド・harness は同一で client JNI の 7 ファイルだけ変更）:
+
+| build | License error | `libMediaDecoders_Android.so` ロード |
+|---|---|---|
+| `opentrace2`（旧 baseline / HEAD 相当） | **1** | 0 |
+| `cohtml_nofix`（client JNI を HEAD に戻したもの） | **1** | 0 |
+| `cohtml_fix`（`f70ec8c` の修正） | **0** | **1** |
+
+`libMediaDecoders_Android.so` は CoHTML 初期化成功後にしか load されないため、
+license 失敗の消滅と次の初期化段階への到達が**同一変数だけで説明できる**ことを示します。
+
+#### 前提の訂正: APK の AOSP test key 再署名は「今回の失敗の原因」ではない
+
+LYRA 殿の実測（commit `785dc9f`）で、**この APK は AOSP test key で再署名されている**ことは
+確認されています（`META-INF/ANDROID.RSA` の subject =
+`C=US, ST=California, L=Mountain View, O=Android, OU=Android, CN=Android`）。
+`game/lib/x86_64/libminecraftpe.so` が APK 内コピーと byte 一致であることも確認済み
+（sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`、413,239,648 bytes）。
+
+ただし **これは今回の license 検証失敗の原因ではありません**。PHOENIX 殿が OpenSSL で
+直接検証したところ、埋め込み license blob は**自己完結**で、公開鍵 DER（294 B）と署名（256 B）が
+**同じライブラリ内**にあり、payload には `mojang` / `minecraftpe` / `android` の文字列が
+含まれません（`openssl dgst -sha256 -verify` は **`Verified OK`**）。
+したがって APK を再署名してもこの blob の検証結果は変わりません。
+正しくは、再署名が影響する経路は**別**のものです
+（`PackageInfo.signatures` が未実装で `GetField object is null` が 17 件出ている点。
+PHOENIX 殿が次のタスクとして着手）。
+
+なお**この port は license の真正性を担保しません**: port の `Signature::verify` は
+upstream mcpelauncher と同じ**無条件 `true`** を返す実装（crypto backend 未実装）で、
+guest 側の RSA 演算は実行されません。**正規署名の APK を使う運用は依然として前提**です。
+
+#### APK は入れ替え可能なユーザー入力
+
+`apks/` の中の APK は、ユーザーが自力で入れ替える**入力**です。
+`beta-setup-androidroot.ps1` は `apks/` を読んで `emulator-dev/android-root/` を作り、
+`emulator-dev/tools/acceptance/acceptance-run.ps1` は `emulator-dev/android-root/game/` を使うので、
+APK を入れ替えるとそのままビルド・実行できます。
+（Mojang の著作物なので署名済み APK を repo に同梱することはできません。）
 
 ### 解決済み: `Xal::Exception`（issue #15）
 
@@ -157,11 +258,18 @@ if (xalInitialize != nullptr) {
 
 ### GitHub リポジトリ
 
-- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（認証なしで clone 可能な public repo）
+- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**private repo**。clone には
+  認証情報が必要です。匿名 clone は不可で、認証なし API は 404 を返します）
 - 調整記録は issue 台帳に集約:
-  `#14`（P0 / 現 blocker: guest TLS FS base の repair storm）、
-  `#15`（P0 / `Xal::Exception` → **解決済み**: NIMBUS acc12 で guest abort 0 件）、
+  `#19`（P0 / CoHTML license 検証失敗 → `Library::Initialize()` が NULL →
+  `libminecraftpe.so+0xa8a442f` で null 参照。**真因は port 側の fake-jni が static メソッドを
+  instance として登録していたこと**。commit `f70ec8c` で port 側 JNI を修正し、
+  A/B で License error 0 / MediaDecoders ロードを確認。**NIMBUS acc16 で A6 = PASS、
+  `nullDeref` = 0 件**。残るのは「`Initialize()` の戻り値をチェックする」robustness 項目のみ）、
+  `#14`（P1 / guest TLS FS base の repair storm → **回復可能**。acc 実測で 204/204 件 repair 済み）、
   `#16`（P0: desktop GL core profile に既定 VAO が無く draw が全滅）、
+  `#15`（**解決済み**: `Xal::Exception` → NIMBUS acc12 で guest abort 0 件）、
+  `#17`（P2: XAL stub が無条件。#15 の根本原因を隠す）、
   `#11`（P2: guest errno cell）、
   `#9`（P1: host→guest ABI boundary）、
   `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、`#2`（guest abort / 解決済み）。
@@ -172,21 +280,31 @@ if (xalInitialize != nullptr) {
 **手作業でのファイルコピーは一切不要**（fetch スクリプトと移植 patch は
 どちらも Git に追跡されているため、clone 直後の状態で成立します）。
 
-| 項目 | 実測（2026-12-01 06:16 JST / origin `4938998` の clean clone） |
+> **clone には認証が必要です。** 本 repo は **private** です
+> （2026-12-01 07:1x JST 実測: 認証なし API は 404、credential helper を無効化した
+> 匿名 clone は exit 128）。clone は認証情報つきで行ってください
+> （PAT / SSH key / credential helper のいずれか）。
+
+| 項目 | 実測（2026-12-01 08:4x JST / origin `f70ec8c` の clean clone） |
 |---|---|
-| clone | ✅ 成功（`git clone --depth 1`、認証不要） |
-| 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
+| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可） |
+| 追跡ファイル | **9,153 件**（`emulator-dev/` 配下 8,614） |
 | gitlink（submodule） | **0 件** |
 | `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
 | `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
+| 著作物（`apks/` / `android-root/`）の追跡 | **0 件**（clone に含まれない） |
 | patch の行末 | ✅ **CRLF 0 件**（`*.patch -text` により LF のまま checkout） |
 | 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、required 7 件すべて OK、`FETCH-OK`（exit 0） |
 | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
-| ビルド | ✅ **473/473** ターゲット成功（configure 52.1 s） |
+| ビルド | ✅ **475/475** ターゲット成功（configure 52.7 s） |
 | smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40 |
 
-（同手順を 2026-12-01 04:31 JST / base `4c53f04` でも測定済み。両测定とも `FETCH-OK` +
-`STAGE5_SONAR_OK`。**failure 時は終了コード 1 で停止**し、握り潰しません。）
+（同手順を 2026-12-01 04:31 JST / base `4c53f04`、06:16 JST / origin `4938998`、
+07:1x JST / origin `785dc9f` でも測定済み。**4 測定とも `FETCH-OK` + `STAGE5_SONAR_OK`**。
+**failure 時は終了コード 1 で停止**し、握り潰しません。
+ターゲット数が 473 → 474 に増えたのは pairip の `sysprop_win32.cpp`
+（HELIX 殿の commit `935a2fc`）が、474 → 475 に増えたのは client JNI の
+`jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。）
 
 除外対象（`apks/` / `emulator-dev/android-root/` / `emulator-dev/external/` /
 `emulator-dev/baron/` / `emulator-dev/fake-jni/` / `emulator-dev/android_bionic/` /

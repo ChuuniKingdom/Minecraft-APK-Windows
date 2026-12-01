@@ -45,7 +45,7 @@
   → `emulator-dev/tools/vendor-for-github.ps1` で nested `.git` / `.gitmodules` を
   `emulator-dev/.nested-git-backup/` へ退避し、**差分込みの vendor** として push した。
   退避一覧は `.nested-git-backup/manifest.json`、`-Restore` で復元可。
-- **push payload**: 9,113 files / `emulator-dev/` 配下 8,606（2026-12-01 04:31 JST 実測）。
+- **push payload**: **9,153 files** / `emulator-dev/` 配下 **8,614**（2026-12-01 08:4x JST 実測 / origin `f70ec8c`）。
   gitlink（submodule）は **0 件**。除外は
   `libunwindstack/tests`（148.5 MiB）と `libbacktrace/testdata`（19.0 MiB）のみ
   （NIMBUS 殿の実測根拠: 全 CMakeLists に参照 0 hit、compile 対象ソースにも include 0 hit）。
@@ -55,8 +55,10 @@
   （同じ target 名を持つ実装は `jnivm/` 側にある）なので、upstream から取得し直せる。
 - **著作物は push しない**: `apks/`（1.09 GB）、`emulator-dev/android-root/`
   （`libminecraftpe.so` 413 MB ほか）は `.gitignore` で除外。README にも明記。
-- **repo は public**（2026-12-01 04:31 JST に認証なし `git ls-remote` で確認）。
-  先行記録の「private」は古い。
+- **repo は private**（2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、
+   認証なし API は 404、credential helper を無効化した匿名 clone は exit 128）。
+  **先行記録の「public」は誤り** — Git の credential helper が保存済み認証情報を
+  黙って渡していたため `git ls-remote` が成功していただけ。clone には認証情報が必要。
 - **`emulator-dev/external/` は追跡対象外**。Windows 移植の差分が
   clean clone で消えるため、差分を `emulator-dev/external-patches/` に
   tracked unified diff として持ち、`beta-fetch-externals.ps1` が取得直後に
@@ -85,3 +87,36 @@
   追跡 9,121 件 / gitlink 0 / patch の CRLF 0 件 / `FETCH-OK` /
   473/473 / `STAGE5_SONAR_OK`。**issue #18 を起票し resolved で close**。
   README の clean clone 検証表を最新実測で更新。
+- 2026-12-01 07:1x JST: **前提を訂正 — repo は private**。先行記録の「public」は誤りで、
+  Git の credential helper が保存済み認証情報を渡していたため `git ls-remote` が
+  成功しただけだった。認証なし API は 404、helper 無効化の匿名 clone は exit 128、
+  MCP `search_repositories` は `"private": true`。README / ARGENT.md / RUN-ARGENT.md を
+  訂正。
+- 2026-12-01 07:1x JST: 最新 head `785dc9f` で clean clone 受入を再実測
+  （**手動コピーなし**）。追跡 **9,148 件**（`emulator-dev/` 配下 8,612）/ gitlink 0 /
+  `baron`・`fake-jni` 0 / 著作物 0 / patch の CRLF 0 / `FETCH-OK`（13/13 + patch 6 本）/
+  configure 53.8 s → **474/474** → **`STAGE5_SONAR_OK`**。
+  474 になったのは pairip の `sysprop_win32.cpp`（HELIX 殿 `935a2fc`）が
+  ビルド対象に加わったため。
+- 2026-12-01 08:4x JST: **現 blocker の真因を訂正**。PHOENIX 殿の commit `f70ec8c`
+  により、CoHTML の license 検証失敗の原因は **APK の再署名ではなく
+  port 側の fake-jni が static メソッドを instance として登録していたこと**と確定
+  （単一変量 A/B: License error 1 → **0**、MediaDecoders ロード 0 → **1**）。
+  README の「現 blocker の真因」節を全面差替し、issue `#19` に訂正コメントを追加。
+  APK の AOSP test key 再署名は**実在するが今回の失敗の原因ではない**
+  （license blob は自己完結 / OpenSSL `Verified OK`）と明記。
+  `apks/` は引き続き**ユーザー差し替え可能な入力**として README に残置
+  （ただし port の `Signature::verify` は無条件 `true` のため真正性は担保されない）。
+- 2026-12-01 08:4x JST: 最新 head `f70ec8c` で clean clone 受入を**再実測**
+  （**手動コピーなし**）。追跡 **9,153 件**（`emulator-dev/` 配下 8,614）/ gitlink 0 /
+  `baron`・`fake-jni` 0 / 著作物 0 / patch の CRLF 0 / `FETCH-OK`（13/13 + patch 6 本）/
+  configure 52.7 s → **475/475** → **`STAGE5_SONAR_OK`**。
+  475 になったのは client JNI の `jkeyfactory.cpp`（PHOENIX 殿 `f70ec8c`）が
+  ビルド対象に加わったため。README の clean clone 検証表を最新実測で更新。
+- 2026-12-01 08:5x JST: **NIMBUS 殿の acc16 で CoHTML 修正の受入確認**
+  （**A6 = PASS**、`nullDeref` = **0 件**、`Unexpected decoded key length!` の行が消滅。
+  acc16 判定 = A1 FAIL / A2 PASS / A5 FAIL（`fsFaults=61` `maxRepairs=60` `nullDeref=0`
+  `guestAbort=3`）/ A6 PASS）。**真の終端 AV は `EXCEPTION_EXECUTE`**（`acc=8`）で、
+  ジャンプ先は ASLR に依存せず **`libc++_shared.so` base + `0x97c42`**
+  （= `__cxa_guard_acquire`）。**同一プロセスで `libc++_shared.so` が 2 回 load される**ことが
+  手掛かり。README と自分の記録に反映。**次の blocker は link 系**（自分の lane ではない）。

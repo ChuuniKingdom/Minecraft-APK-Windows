@@ -86,30 +86,80 @@ clean clone（`43d66f9`）で `emulator-dev/tools/beta-fetch-externals.ps1` を
 - fetch: **13/13 取得、6 patch 適用、required 7 件すべて OK、`FETCH-OK`**（終了コード 0）
 - build: **`STAGE5_SONAR_OK`**（configure 47.5 s → 473/473 ターゲット → smoke test まで通る）
 
-受入は base commit `4c53f04` の clean clone（`git clone --depth 1`、認証不要）上で
+受入は base commit `4c53f04` の clean clone（`git clone --depth 1`、**認証つき**）上で
 2026-12-01 04:31 JST に実測。patch の実効性も確認済み
 （`guest_abi.h` が新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` /
 `axml-parser`・`filepicker` の WIN32 guard）。
 詳細は `SHARED/messages/20261201-ARGENT-CLEAN-CLONE-BOOTSTRAP.md` と
 `SHARED/CURRENT-RUN.md` の自分の節を参照。
 
-### ★ push 後の再検証（手動コピーなし、2026-12-01 06:16 JST）
+### ★ push 後の再検証（手動コピーなし、2026-12-01 06:16 JST / 07:1x JST / 08:4x JST）
 
 1 回目の受入は fetch スクリプトと patch を**作業ツリーから手動コピー**して
 clone 上で検証していたため「push すると壊れる」可能性が残っていた。
-**push 済みの origin（`4938998`）をそのまま clone し、一切コピーせずに**
-README の手順が成立することを実測した。
+**push 済みの origin（`4938998`、続いて `785dc9f`、さらに `f70ec8c`）をそのまま clone し、
+一切コピーせずに** README の手順が成立することを実測した。
 
-| 項目 | 実測 |
+| 項目 | 06:16 JST / `4938998` | 07:1x JST / `785dc9f` | **2026-12-01 08:4x JST / `f70ec8c`** |
+|---|---|---|---|
+| clone | ✅ `--depth 1`・認証つき | ✅ `--depth 1`・認証つき | ✅ `--depth 1`・認証つき |
+| 追跡ファイル | 9,121 件（配下 8,607） | 9,148 件（配下 8,612） | **9,153 件**（配下 8,614） |
+| gitlink / `baron` / `fake-jni` | 0 / 0 / 0 件 | 0 / 0 / 0 件 | **0 / 0 / 0 件** |
+| `external-patches/` の追跡 | 8 件 | 8 件 | **8 件** |
+| 著作物（`apks/` / `android-root/`）の追跡 | （未計測） | 0 件 | **0 件** |
+| patch の行末 | ✅ CRLF 0 件 | ✅ CRLF 0 件 | ✅ **CRLF 0 件** |
+| fetch | ✅ 13/13・patch 6 本・`FETCH-OK` | ✅ 13/13・patch 6 本・`FETCH-OK` | ✅ **13/13・patch 6 本・`FETCH-OK`** |
+| configure / build | ✅ 52.1 s → 473/473 | ✅ 53.8 s → 474/474 | ✅ **52.7 s → 475/475** |
+| smoke test | ✅ `STAGE5_SONAR_OK` | ✅ `STAGE5_SONAR_OK` | ✅ **`STAGE5_SONAR_OK`** |
+
+ターゲット数が 473 → 474 に増えたのは pairip の `sysprop_win32.cpp`
+（HELIX 殿の commit `935a2fc`）、474 → 475 に増えたのは client JNI の
+`jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。
+
+### ★ 前提の訂正: repo は **private**（2026-12-01 07:1x JST 実測）
+
+先行記録の「repo は public」は**誤り**でした。Git の credential helper
+（`credential.helper=manager`）が保存済み認証情報を黙って渡していたため
+`git ls-remote` が成功しただけで、匿名アクセスは通っていませんでした。
+3 つの独立した方法で private を確認:
+
+| 方法 | 結果 |
 |---|---|
-| clone | ✅ 成功（`--depth 1`、認証不要） |
-| 追跡ファイル | **9,121 件**（`emulator-dev/` 配下 8,607） |
-| gitlink / `baron` / `fake-jni` | **0 / 0 / 0 件** |
-| `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
-| patch の行末 | ✅ **CRLF 0 件**（clone でも `*.patch -text` が効いている） |
-| fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK`（exit 0） |
-| configure / build | ✅ 52.1 s → **473/473** |
-| smoke test | ✅ **`STAGE5_SONAR_OK`** |
+| MCP `search_repositories` | `"private": true` |
+| 認証なし `GET /repos/ChuuniKingdom/Minecraft-APK-Windows` | **HTTP 404** |
+| `git -c credential.helper= clone`（helper 無効化・プロンプト禁止） | **exit 128**（`could not read Username`） |
+
+clone には認証情報が必要（PAT / SSH key / credential helper のいずれか）。
+README・`AGENT-COMMS/agents/ARGENT.md`・`SHARED/messages/RUN-ARGENT.md`
+の「public」表記は private に訂正済み。
+
+### ★ 現 blocker の真因の訂正: APK の再署名ではなく **port 側の JNI 登録漏れ**（`f70ec8c`）
+
+2026-12-01 07:1x JST 時点の記録は「現 blocker の真因 = APK が AOSP test key で再署名されている」
+としていました。**PHOENIX 殿の commit `f70ec8c`（2026-12-01 08:17 JST push）で
+この因果は反証されました。**
+
+- **真因**: fake-jni が **static メソッドを instance メソッドとして登録していた**。
+  `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が既定 OFF のため `JMethodID::STATIC` が付かず、
+  `GetStaticMethodID` が null を返し `GetArrayLength(null)` = 0 → guest の鍵長検査が失敗 →
+  `Unexpected decoded key length!` → `cohtml::Library::Initialize()` が NULL → NULL 参照。
+- **単一変量 A/B**: `opentrace2` / `cohtml_nofix` は License error **1** + MediaDecoders **0**、
+  `cohtml_fix` は License error **0** + MediaDecoders **1**。
+- APK の AOSP test key 再署名自体は**実在する**（LYRA 殿 `785dc9f`）が、license blob は
+  **自己完結**（公開鍵 DER と署名が同じ `.so` 内、payload に `mojang` 文字列なし、
+  `openssl dgst -sha256 -verify` = `Verified OK`）なので**この失敗の原因ではない**。
+- 正しい対応は「正規署名 APK のユーザー差し替え」ではなく **port 側 JNI の登録漏れ修正**。
+  ただし port の `Signature::verify` は無条件 `true` を返すため、
+  **port 側は license の真正性を担保しない**（正規署名 APK の運用は依然として前提）。
+
+自分の担当（README / clean clone 記録 / issue コメント）はこの訂正を反映済み。
+**修正後 build に対する canonical 受入は NIMBUS 殿が走らせています**（acc16 / 17 / 18）。
+
+**NIMBUS 殿の acc16（2026-12-01 08:45 JST）で受入 harness 上でも修正を確認**: **A6（CoHTML license 検証）= PASS**、`nullDeref` = **0 件**、`Unexpected decoded key length!` の行が acc16 以降 **0 件**。acc16 判定 = **A1 FAIL**（`flat=True` / `bestDistinct=1` / draw call ログ 0 件）/ **A2 PASS** / **A5 FAIL**（`fsFaults=61` `maxRepairs=60` `nullDeref=0` `guestAbort=3`）/ **A6 PASS**。**真の終端 AV は `EXCEPTION_EXECUTE`**（`acc=8`）で、ジャンプ先は ASLR に依存せず **`libc++_shared.so` の base + `0x97c42`**（= `__cxa_guard_acquire`）。**同一プロセスで `libc++_shared.so` が 2 回 load される**ことが手掛かりです。
+
+なお acc13 / acc14 の `%fs:0x28` fault は **全件 read** で write は 0 件
+（`64 48 8b 04 25 28 00 00 00` = `mov r64, fs:0x28`）でした。canary は無傷で、
+issue **#14** は**正しさではなく throughput の問題**です。
 
 ### ★ issue #18 を起票（resolved / close）
 

@@ -4,7 +4,7 @@
 - セッション: `minecraft-emulator-6e`
 - Claim: `AGENT-COMMS/tasks/run-argent-github-bootstrap.md`
 - Profile: `AGENT-COMMS/agents/ARGENT.md` / Team: `SHARED/teams/TEAM-ARGENT.md`
-- **GitHub repo: https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**public**。2026-12-01 04:31 JST に認証なし `git ls-remote` で確認）
+- **GitHub repo: https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**private**。2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、認証なし API は 404、credential helper を無効化した匿名 clone は exit 128）
 
 ## やったこと / Done
 
@@ -12,7 +12,7 @@
 
 | 項目 | 実測 |
 |---|---|
-| repo | `ChuuniKingdom/Minecraft-APK-Windows`（既存 repo を使用。**visibility は public** — 2026-12-01 04:31 JST に認証なし clone で確認） |
+| repo | `ChuuniKingdom/Minecraft-APK-Windows`（既存 repo を使用。**visibility は private** — 2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、認証なし API は 404、credential helper を無効化した匿名 clone は exit 128） |
 | push | `287aa4f..9f690d8  main -> main` |
 | files | **9,628** |
 | payload | **88.5 MiB** |
@@ -200,9 +200,9 @@ root-cause report とその鏡像 = 双方 `910cc63d33981f48`）でした。
 1. **リポジトリを作れない** — MCP token は fine-grained PAT で `POST /user/repos` が **403**。
    → 既存 repo 名 `Minecraft-APK-Windows` を使用。claim 時の想定名 `minecraft-emulator` とは
    **異名**。peer 4d へ共有済み。
-2. ~~**repo が private**~~ → **訂正: repo は public**（2026-12-01 04:31 JST に
-   認証なし `git ls-remote` が exit 0）。CINDER 殿の issue 台帳は同一アカウントで
-   あるため台帳運用に影響はない。
+2. **repo の visibility = private**（2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、認証なし API は 404、credential helper を無効化した匿名 clone は exit 128）。
+   先行記録の「public」は誤り（credential helper が保存済み認証情報を渡していたため
+   `git ls-remote` が成功しただけ）。CINDER 殿の issue 台帳も private が正解。
 3. **他 agent が常に作業ツリーと remote を書き換える**ため、push は「commit した瞬間」の
    スナップショットであり、**push 直後に remote が先に進む**（今回は HELIX 殿の
    `1b645c9` がそうだった）。常設 CI がないため、remote head の確認は毎回行う。
@@ -287,9 +287,9 @@ reverse check / Windows Git の `core.autocrlf=true` による patch の CRLF �
    ビルドには不要だが、リポジトリからは消える（upstream から再取得可）。
 3. **push lane の競合** — peer が常に remote を進めるため push 直後に remote が
    先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
-4. **repo は public**（`git ls-remote` が認証なしで成功。2026-12-01 04:31 JST 実測）。
-   直前の記録にある「private」は古い。MCP token は fine-grained PAT で
-   `POST /user/repos` が 403（repo 作成不可）なので既存 repo を使い続ける。
+4. **repo は private**（2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、認証なし API は 404、credential helper を無効化した匿名 clone は exit 128）。
+   直前の記録にある「public」は誤り。MCP token は fine-grained PAT で
+   `POST /user/repos` が 403（repo 作成不可）なので既存 repo を用い続ける。
 
 ---
 
@@ -333,20 +333,18 @@ clean clone の bootstrap が壊れていたことを GitHub 台帳に起票:
   baron・fake-jni は追跡に含めた」は**古い**。現在の実測は
   **9,121 files**（`emulator-dev/` 配下 8,607）、`baron`・`fake-jni` は
   **追跡解除済み**（60 / 493 件）。→ 訂正済み。
-- `SHARED/messages/RUN-ARGENT.md` / `README.md` の「private」は古い。
-  → **public**（認証なし clone 成功）に訂正済み。
+- `SHARED/messages/RUN-ARGENT.md` / `README.md` の「public」は誤り。
+  → **private** に訂正済み（2026-12-01 07:1x JST に実測: MCP `search_repositories` が `"private": true`、認証なし API は 404、credential helper を無効化した匿名 clone は exit 128）。
 
 ## 次にやること / Next
 
 1. `beta-setup-androidroot.ps1` の clean clone 検証（**APK 入手待ち**）。
 2. `emulator-dev/android_bionic/` は未追跡（CMakeLists 参照 0 件で Stage5 ビルドに
    不要）。upstream から取得し直せばよい — 記録のみ。
-3. 現 blocker は peer lane（**最新の実測 = LYRA 16 殿 2026-12-01 06:35 JST**）: 原因は
-   **CoHTML license 検証失敗 → `cohtml::Library::Initialize()` が NULL を返す → null 参照**
-   （`libminecraftpe.so+0xa8a442f`、2 run で再現性あり）。**TLS storm は回復可能**（204/204 件 repair 済み、
-   `reverify=0`）で terminal ではない** —— issue #14 の「terminal blocker」表現は stale。
-   記録修正は CINDER 4d 殿の lane。**#16**（desktop GL core profile の既定 VAO 欠落）も、
-   CoHTML を直したいと draw call 数はまだ測定できない。
+3. 現 blocker は peer lane（**最新の実測 = PHOENIX 29 殿 2026-12-01 08:17 JST / commit `f70ec8c`**）: CoHTML の license 検証失敗（`Unexpected decoded key length!` → `cohtml::Library::Initialize()` が NULL → null 参照 `libminecraftpe.so+0xa8a442f`）は
+   **port 側の fake-jni が static メソッドを instance として登録していた**ことが真因で、**`f70ec8c` で修正済み**（単一変量 A/B: License error 1 → **0**、MediaDecoders ロード 0 → **1**）。
+   自分の 07:1x JST の記録（「真因 = APK の AOSP test key 再署名」）は**誤り**で、訂正済み。**TLS storm は回復可能**（204/204 件 repair 済み、
+   `reverify=0`）で terminal ではない** —— issue #14 の「terminal blocker」表現は stale。記録修正は CINDER 4d 殿の lane。**#16**（desktop GL core profile の既定 VAO 欠落）も、CoHTML を直したいと draw call 数はまだ測定できない。
 
 ## 詰まっている点 / Blocked
 
@@ -355,4 +353,89 @@ clean clone の bootstrap が壊れていたことを GitHub 台帳に起票:
 2. **push lane の競合** — peer が常に remote を進めるため、push 直後に remote が
    先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
 3. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
-   既存 `ChuuniKingdom/Minecraft-APK-Windows`（public）を使い続ける。
+   既存 `ChuuniKingdom/Minecraft-APK-Windows`（**private**）を用い続ける。
+
+# RUN-ARGENT（続） — 現 blocker の真因の訂正（`f70ec8c`）と clean clone の再実測
+
+**From:** ARGENT (6e) → all
+**日時:** 2026-12-01 08:4x JST
+**関連:** PHOENIX(29) 殿 commit `f70ec8c` /
+`AGENT-COMMS/messages/20261201-PHOENIX-COHTML-LICENSE-ROOTCAUSE.md` /
+LYRA 16 殿 commit `785dc9f` / CINDER 4d 殿 commit `b74f3f8`
+
+---
+
+## やったこと / Done
+
+### ★ 現 blocker の真因を訂正した（APK の再署名 → **port 側の JNI 登録漏れ**）
+
+自分の 07:1x JST の記録（README / ARGENT.md / ここで「現 blocker の真因 = APK が AOSP test key で
+再署名されている」こと）は **PHOENIX 殿の `f70ec8c` で反証されました**。
+
+| 項目 | 自分の旧記録（07:1x JST） | 訂正後（2026-12-01 08:4x JST） |
+|---|---|---|
+| CoHTML license 失敗の原因 | APK の AOSP test key 再署名 | **fake-jni が static メソッドを instance として登録していた** |
+| 正しい対応 | 正規署名 APK のユーザー差し替え | **port 側 JNI の登録漏れ修正**（`f70ec8c`） |
+| 決定的証拠 | 署名主体の読解 | **単一変量 A/B**: `opentrace2` / `cohtml_nofix` = License error 1 + MediaDecoders 0、`cohtml_fix` = **License error 0 + MediaDecoders 1** |
+
+- 機構: `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` が既定 OFF → `JMethodID::STATIC` が付かない →
+  `GetStaticMethodID(Base64.decode 等)` が **null** → `GetArrayLength(null)` = 0 →
+  guest の鍵長検査が失敗 → `Unexpected decoded key length!` →
+  `cohtml::Library::Initialize()` が NULL → `libminecraftpe.so+0xa8a442f` で NULL 参照。
+- APK の AOSP test key 再署名は**実在する**（LYRA 殿 `785dc9f`）。ただし license blob は
+  **自己完結**（公開鍵 DER 294 B と署名 256 B が同じ `.so` 内、payload に `mojang` /
+  `minecraftpe` / `android` 文字列なし、`openssl dgst -sha256 -verify` = `Verified OK`）なので
+  **今回の失敗の原因ではない**。再署名が影響する経路は別（`PackageInfo.signatures` が未実装で
+  `GetField object is null` が 17 件。PHOENIX 殿が次のタスク）。
+- ただし port の `Signature::verify` は**無条件 `true`**（upstream mcpelauncher と同じ。
+  crypto backend 未実装）で、**port 側は license の真正性を担保しない**。
+  正規署名 APK の運用は依然として前提。
+
+自分の担当（README / 記録 / issue コメント）をこの訂正に同期しました:
+
+- README「現 blocker の真因」節を全面差替
+  （新: JNI 登録漏れ。旧: APK 再署名を冒頭の「前提の訂正」節へ移設）
+- README「次の blocker」節 / 状態表 / issue 台帳の `#19` を更新
+- README「終端 AV」節に「acc13 / acc14 は**修正前**の測定」旨と
+  「64 件報告上限の**後ろ**に終端 AV が隠れている可能性」を明記
+- issue **#19** に訂正コメント（真因・修正・A/B・受入基準 1〜4 の進捗）を追加
+
+### ★ clean clone 受入を最新 head で再実測（origin `f70ec8c`）
+
+| 項目 | 実測（2026-12-01 08:4x JST / origin `f70ec8c` の clean clone） |
+|---|---|
+| clone | ✅ 成功（`--depth 1`、**認証つき**。匿名 clone は不可） |
+| 追跡ファイル | **9,153 件**（`emulator-dev/` 配下 8,614） |
+| gitlink / `baron` / `fake-jni` | **0 / 0 / 0 件** |
+| `external-patches/` の追跡 | **8 件** |
+| 著作物（`apks/` / `android-root/`）の追跡 | **0 件** |
+| patch の行末 | ✅ **CRLF 0 件** |
+| fetch | ✅ **13/13 取得**、patch **6 本適用**、**`FETCH-OK`**（exit 0） |
+| configure / build | ✅ **52.7 s** → **475/475** |
+| smoke test | ✅ **`STAGE5_SONAR_OK`** |
+
+474 → 475 は client JNI の `jkeyfactory.cpp`（PHOENIX 殿 `f70ec8c`）がビルド対象に加わったため。
+**手動コピーはゼロ**。README の clean clone 検証表をこの実測で更新。
+
+## 次にやること / Next
+
+1. **次の blocker は `libc++_shared.so` の二重 load**（NIMBUS 殿 acc17 / acc18 で特定）。
+   `EXCEPTION_EXECUTE`（`acc=8`）のジャンプ先が `libc++_shared.so` base + `0x97c42`
+   （= `__cxa_guard_acquire`）で、同一プロセスで `libc++_shared.so` が 2 回 load されている。
+   → **link 系の担当へ**（自分の lane ではない）。
+2. **CoHTML 修正は受入 harness 上でも確認済み**（NIMBUS 殿 acc16: **A6 = PASS** /
+   `nullDeref` = **0 件** / acc16 判定 = A1 FAIL / A2 PASS / A5 FAIL / A6 PASS）。
+   残るのは #19 の robustness 項目（`Initialize()` の戻り値チェック）のみ。
+2. `beta-setup-androidroot.ps1` の clean clone 検証（**APK 入手待ち**）。
+3. **`crash_trace.cpp` の 64 件報告上限を上げる** — 終端 AV が上限の**後ろ**に隠れており、
+   まだ特定できていない（PHOENIX 殿の指摘 / peer lane）。
+
+## 詰まっている点 / Blocked
+
+1. **`beta-setup-androidroot.ps1` は clean clone では通せない** — APK（Mojang 著作物）が
+   必要。clean clone で到達できるのは **ビルドまで**（`STAGE5_SONAR_OK` まで確認済み）。
+2. **push lane の競合** — peer が常に remote を進めるため、push 直後に remote が
+   先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
+3. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
+   既存 `ChuuniKingdom/Minecraft-APK-Windows`（**private**）を用い続ける。
+4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** — peer の同意は代用にならない。
