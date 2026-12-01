@@ -29,10 +29,20 @@
 
 #include <windows.h>
 
+#include <tlhelp32.h>
+
+// DbgHelp is used for one thing only: walking the stack of the *faulting*
+// context (see below). The header provides the types; the library itself is
+// loaded at run time, so the binary gains no new import.
+#include <dbghelp.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <process.h>
+#include <vector>
 
 // The shim's guest thread control block. Its repair handler is supposed to
 // re-arm the FS base whenever Windows drops it; the counters say whether it
@@ -46,10 +56,81 @@ constexpr ULONG kMaxFrames = 64;
 // How many crashes are reported before the rest are only counted.
 constexpr unsigned kMaxReportedCrashes = 64;
 
+// The cap can be raised for a terminal-crash hunt without editing and
+// rebuilding this file: set MCPELAUNCHER_CRASH_MAX to the wanted number.
+// Unset, empty or 0 keeps the default.
+//
+// The reason this knob exists: the guest's TLS faults are repairable and
+// happen hundreds of times per run, while the *fatal* crash often happens
+// after them. With the default cap the fatal crash is therefore the one
+// that is NOT printed -- the log ends with "[crash] further crashes are
+// counted only" and the terminal fault site stays unknown.
+unsigned maxReportedCrashes() {
+    static const unsigned value = [] {
+        const char *env = getenv("MCPELAUNCHER_CRASH_MAX");
+        if (env == nullptr || *env == '\0') return kMaxReportedCrashes;
+        char *end = nullptr;
+        const unsigned long parsed = strtoul(env, &end, 10);
+        if (end == env || parsed == 0) return kMaxReportedCrashes;
+        return static_cast<unsigned>(parsed);
+    }();
+    return value;
+}
+
+// Quiet mode: MCPELAUNCHER_CRASH_QUIET=repairable suppresses the repairable
+// TLS faults, which are counted instead of printed.
+//
+// The reason this exists: the repairable faults are hundreds of lines per run
+// and printing them costs the guest real time. Measured 2026-12-01, raising
+// the report cap to 100000 changed what the run measured -- the guest then
+// died while compiling shader #12 instead of after the CoHTML step, and the
+// fatal fault it exposed was a different one. The reporter was perturbing the
+// thing it was measuring. With the repairable faults suppressed, the log
+// stays short, the timing is not disturbed, and the fatal crash is still
+// printed because it does not consume the report budget.
+bool quietRepairableFaults() {
+    static const bool value = [] {
+        const char *env = getenv("MCPELAUNCHER_CRASH_QUIET");
+        return env != nullptr && strcmp(env, "repairable") == 0;
+    }();
+    return value;
+}
+
 unsigned g_reported = 0;
 unsigned g_suppressed = 0;
+unsigned g_quiet_repairable = 0;
 bool g_full = false;
 bool g_fullChecked = false;
+
+// One line with the counters that the quiet mode hides.
+//
+// The quiet mode counts the repairable TLS faults instead of printing them,
+// so a run that has no fatal crash prints nothing about them at all: the
+// acceptance harness can only see the printed lines, and the quiet counter
+// is not in them. The number it reports is then a lower bound ("at least
+// one fault happened"), which is exactly the number that cannot be compared
+// between builds.
+//
+// This line is printed in the three places where a total can be read:
+//   * when the watchdog dumps the threads (the run is still alive there),
+//   * when the quiet counter reaches a milestone (10, 100, ...),
+//   * when the process exits normally.
+//
+// It is not printed when the harness kills the client at the end of a run --
+// there is no exit handler then -- which is why the watchdog dump and the
+// milestones exist.
+void printCrashSummary(const char *reason) {
+    fprintf(stderr,
+            "[crash-summary] reason=%s tls_faults=%u repairs=%llu reverify=%llu "
+            "reported=%u suppressed=%u\n",
+            reason,
+            g_quiet_repairable,
+            (unsigned long long) shim::win32::guest_tcb::repair_count(),
+            (unsigned long long) shim::win32::guest_tcb::reverify_count(),
+            g_reported,
+            g_suppressed);
+    fflush(stderr);
+}
 
 bool fullTraceEnabled() {
     if (!g_fullChecked) {
@@ -92,24 +173,195 @@ const char *exceptionName(DWORD code) {
     }
 }
 
-// Prints "<module>+0x<offset>" when the address belongs to a module the
-// Windows loader knows, otherwise just the raw address. Guest libraries are
-// mapped by the linker, not by the loader, so they show up as "<no module>"
-// and are resolved from the linker's load-base lines.
-void describeAddress(uintptr_t addr) {
+// The number of bytes at `address` that may be read without faulting. The
+// handler must never fault while it inspects the faulting instruction.
+size_t readablePrefix(const void *address) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(address, &info, sizeof(info)) == 0) return 0;
+    if (info.State != MEM_COMMIT) return 0;
+    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return 0;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    const uintptr_t regionEnd = start + info.RegionSize;
+    if (start >= regionEnd) return 0;
+    return static_cast<size_t>(regionEnd - start);
+}
+
+// The memory state of an address, as a short token.
+//
+// "commit"  - the page is committed and readable
+// "reserve" - the page is reserved but never committed
+// "free"    - the address is not part of any allocation
+// "guard"   - the page is committed but has a guard/no-access protection
+//
+// This tells apart "the loader never mapped this page" from "something
+// decommitted it again", which the crash address alone cannot show.
+const char *memoryState(const void *address) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(address, &info, sizeof(info)) == 0) return "unknown";
+    if (info.State == MEM_FREE) return "free";
+    if (info.State == MEM_RESERVE) return "reserve";
+    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return "guard";
+    if (info.State == MEM_COMMIT) return "commit";
+    return "other";
+}
+
+// True when the instruction at `code` carries an FS segment override. This is
+// the same rule the shim's repair handler uses (guest_tcb.cpp): the guest
+// emits an FS prefix for its TLS accesses, and an FS access with the FS base
+// missing is exactly the fault the handler repairs.
+bool hasFsSegmentOverride(const uint8_t *code, size_t available) {
+    const size_t limit = available < 16 ? available : 16;
+    for (size_t i = 0; i < limit; ++i) {
+        const uint8_t byte = code[i];
+        if (byte == 0x64) return true;   // FS override
+        if (byte == 0x65) return false;  // GS override
+        switch (byte) {
+            case 0x2E:  // CS override
+            case 0x36:  // SS override
+            case 0x3E:  // DS override
+            case 0x26:  // ES override
+            case 0x66:  // operand size
+            case 0x67:  // address size
+            case 0xF0:  // lock
+            case 0xF2:  // repne
+            case 0xF3:  // rep
+                continue;
+            default:
+                if ((byte & 0xF0) == 0x40) continue;  // REX
+                return false;                        // opcode
+        }
+    }
+    return false;
+}
+
+// Writes "<module>+0x<offset>" when the address belongs to a module the
+// Windows loader knows, otherwise "<no module>". Guest libraries are mapped
+// by the linker, not by the loader, so they show up as "<no module>" and are
+// resolved from the linker's load-base lines.
+void formatAddress(uintptr_t addr, char *buffer, size_t size) {
     HMODULE module = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(addr), &module)) {
         char name[MAX_PATH] = {0};
         if (GetModuleFileNameA(module, name, sizeof(name) - 1) != 0) {
-            fprintf(stderr, "0x%llx  %s+0x%llx\n",
-                    (unsigned long long) addr, name,
-                    (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
+            snprintf(buffer, size, "%s+0x%llx", name,
+                     (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
             return;
         }
     }
-    fprintf(stderr, "0x%llx  <no module>\n", (unsigned long long) addr);
+    snprintf(buffer, size, "<no module>");
+}
+
+// Prints an address and the module it belongs to.
+void describeAddress(uintptr_t addr) {
+    char description[320] = {0};
+    formatAddress(addr, description, sizeof(description));
+    fprintf(stderr, "0x%llx  %s\n", (unsigned long long) addr, description);
+}
+
+// --- the stack of the faulting context ------------------------------------
+//
+// RtlCaptureStackBackTrace() walks the stack of whoever calls it. Inside the
+// vectored exception handler that is the *reporter*, not the thread that
+// faulted, so the frames it returns say nothing about the fault. The
+// exception record carries the faulting context, and DbgHelp's StackWalk64()
+// walks a stack when it is handed that context.
+//
+// DbgHelp is loaded at run time and only for the full trace, so the default
+// path -- the one the team measures with -- is untouched and the binary keeps
+// no new import. All three unwind callbacks are passed as NULL, which lets
+// DbgHelp use its own ones: that way the calling convention of the callbacks
+// is DbgHelp's business and not ours.
+//
+// Guest libraries are mapped by the linker, not by the loader, so they have
+// neither unwind data nor a module name: their frames cannot be unwound and
+// are printed as raw addresses. The guest side is covered by the raw stack
+// dump below, which is resolved offline against the linker's own load log.
+
+// Prints the stack of a captured context, one line per frame.
+//
+// `thread` is the handle of the thread the context belongs to. It is only
+// used by DbgHelp to look the frame's thread up, but passing the wrong one
+// makes the walk read the wrong stack.
+void describeStack(const CONTEXT *context, HANDLE thread, const char *tag) {
+    if (context == nullptr) {
+        fprintf(stderr, "%s (no context)\n", tag);
+        return;
+    }
+    if (thread == nullptr) thread = GetCurrentThread();
+    using StackWalk64Fn = decltype(&StackWalk64);
+    using SymInitializeFn = decltype(&SymInitialize);
+    static HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll");
+    static StackWalk64Fn walk =
+        dbghelp == nullptr
+            ? nullptr
+            : reinterpret_cast<StackWalk64Fn>(
+                  GetProcAddress(dbghelp, "StackWalk64"));
+    static SymInitializeFn symInitialize =
+        dbghelp == nullptr
+            ? nullptr
+            : reinterpret_cast<SymInitializeFn>(
+                  GetProcAddress(dbghelp, "SymInitialize"));
+
+    if (walk == nullptr) {
+        fprintf(stderr, "%s(no stack walk available)\n", tag);
+        return;
+    }
+    // DbgHelp's own unwind callbacks need the module list of the process,
+    // which SymInitialize builds. No symbol image is loaded (the last
+    // argument is false), so this stays cheap.
+    if (symInitialize != nullptr)
+        symInitialize(GetCurrentProcess(), nullptr, FALSE);
+
+    STACKFRAME64 frame = {};
+    frame.AddrPC.Offset = context->Rip;
+    frame.AddrStack.Offset = context->Rsp;
+    frame.AddrFrame.Offset = context->Rbp;
+
+    CONTEXT walkContext = *context;
+    walkContext.ContextFlags = CONTEXT_FULL;
+
+    int printed = 0;
+    for (int i = 0; i < static_cast<int>(kMaxFrames); ++i) {
+        if (!walk(IMAGE_FILE_MACHINE_AMD64, GetCurrentProcess(), thread,
+                  &frame, &walkContext, nullptr, nullptr, nullptr, nullptr))
+            break;
+        if (frame.AddrPC.Offset == 0) break;
+        fprintf(stderr, "%s  #%d ", tag, printed);
+        describeAddress(static_cast<uintptr_t>(frame.AddrPC.Offset));
+        ++printed;
+    }
+    if (printed == 0)
+        fprintf(stderr, "%s(the frame has no unwind data)\n", tag);
+}
+
+// The guest's own stack, as raw words. The guest libraries are not known to
+// the Windows loader, so their frames cannot be named here; the raw words
+// are printed instead and are resolved offline against the linker's load log
+// ("mcpelauncher_linker_notifylldb <path> <base>").
+void dumpRawStack(const CONTEXT *context, const char *tag, int words) {
+    if (context == nullptr) return;
+    const uintptr_t rsp = context->Rsp;
+    fprintf(stderr, "%sraw stack at rsp=0x%llx:\n", tag,
+            (unsigned long long) rsp);
+    for (int i = 0; i < words; ++i) {
+        const uintptr_t address = rsp + static_cast<uintptr_t>(i) * sizeof(uint64_t);
+        if (readablePrefix(reinterpret_cast<const void *>(address)) <
+            sizeof(uint64_t))
+            break;
+        uint64_t value = 0;
+        memcpy(&value, reinterpret_cast<const void *>(address), sizeof(value));
+        // A host address is named here; a guest address is not, because the
+        // loader does not know the guest libraries -- those are resolved
+        // offline against the linker's load log.
+        char description[320] = {0};
+        if (value >= 0x7ff000000000ull)
+            formatAddress(static_cast<uintptr_t>(value), description,
+                          sizeof(description));
+        fprintf(stderr, "%s  sp+0x%03x 0x%016llx %s\n", tag, i * 8,
+                (unsigned long long) value, description);
+    }
 }
 
 LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
@@ -127,9 +379,47 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // The repair counters are read here, before the shim's own handler runs:
     // this handler was registered later, and vectored handlers run in reverse
     // registration order, so this one goes first.
-    const unsigned report = g_reported++;
     const bool verbose = fullTraceEnabled();
-    if (report >= kMaxReportedCrashes) {
+
+    // The bytes of the faulting instruction. Reading them must not fault
+    // inside the handler, so the readable length is checked first.
+    const auto *code = static_cast<const uint8_t *>(record->ExceptionAddress);
+    const size_t readable = readablePrefix(record->ExceptionAddress);
+    const bool fs_override = hasFsSegmentOverride(code, readable);
+
+    // Classify the fault the way the shim's repair handler does: a guest TLS
+    // access whose FS base was lost is repaired and the guest continues, so
+    // it is not the terminal blocker. Everything else is.
+    const bool repairable = record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+                            fs_override && readFsBase() == 0;
+
+    // Quiet mode: the repairable faults are counted instead of printed. They
+    // are hundreds of lines per run and printing them slows the guest down
+    // enough to change what the run measures.
+    //
+    // A suppressed fault must not consume the report budget: the budget
+    // exists to bound the log, and the whole point of this mode is that the
+    // fatal crash -- the one fault worth printing -- is never the one the
+    // budget runs out on.
+    if (repairable && quietRepairableFaults()) {
+        ++g_quiet_repairable;
+        if (g_quiet_repairable == 1) {
+            fprintf(stderr,
+                    "[crash] repairable TLS faults are counted only "
+                    "(MCPELAUNCHER_CRASH_QUIET=repairable)\n");
+            fflush(stderr);
+        }
+        // A milestone total, so that a run without the watchdog still shows
+        // how many faults were hidden. See printCrashSummary().
+        if (g_quiet_repairable == 10 || g_quiet_repairable == 100 ||
+            g_quiet_repairable == 1000 || g_quiet_repairable == 10000) {
+            printCrashSummary("quiet-milestone");
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    const unsigned report = g_reported++;
+    if (report >= maxReportedCrashes()) {
         ++g_suppressed;
         if (g_suppressed == 1) {
             fprintf(stderr, "[crash] further crashes are counted only\n");
@@ -137,21 +427,39 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // ExceptionInformation[0] is the access type (0 = read, 1 = write,
+    // 2 = execute) and ExceptionInformation[1] the faulting address. Without
+    // the access type a fault whose address equals the instruction pointer
+    // cannot be told apart from a data fault.
+    const unsigned accessType =
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+                record->NumberParameters >= 2
+            ? (unsigned) record->ExceptionInformation[0]
+            : 0;
+
+    const uintptr_t faultAddress =
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+                record->NumberParameters >= 2
+            ? static_cast<uintptr_t>(record->ExceptionInformation[1])
+            : 0;
+
     fprintf(stderr,
             "[crash] %s code=0x%08lx tid=%lu rip=0x%llx fault=0x%llx "
-            "fs_base=0x%llx tcb=%p repairs=%llu reverify=%llu\n",
+            "fs_base=0x%llx tcb=%p repairs=%llu reverify=%llu "
+            "acc=%u fs_ovr=%d tls_faults=%u mem=%s\n",
             exceptionName(record->ExceptionCode),
             (unsigned long) record->ExceptionCode,
             (unsigned long) GetCurrentThreadId(),
             (unsigned long long) (context ? context->Rip : 0),
-            (unsigned long long) (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-                                          record->NumberParameters >= 2
-                                      ? record->ExceptionInformation[1]
-                                      : 0),
+            (unsigned long long) faultAddress,
             (unsigned long long) readFsBase(),
             shim::win32::guest_tcb::current(),
             (unsigned long long) shim::win32::guest_tcb::repair_count(),
-            (unsigned long long) shim::win32::guest_tcb::reverify_count());
+            (unsigned long long) shim::win32::guest_tcb::reverify_count(),
+            accessType,
+            fs_override ? 1 : 0,
+            g_quiet_repairable,
+            memoryState(reinterpret_cast<const void *>(faultAddress)));
     fflush(stderr);
 
     if (!verbose) return EXCEPTION_CONTINUE_SEARCH;
@@ -159,19 +467,19 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // The bytes of the faulting instruction: an FS override prefix (0x64)
     // identifies a guest TLS access.
     {
-        const auto *code = static_cast<const uint8_t *>(record->ExceptionAddress);
         fprintf(stderr, "[crash] instruction bytes:");
-        for (int i = 0; i < 12; ++i)
+        const size_t count = readable < 12 ? readable : 12;
+        for (size_t i = 0; i < count; ++i)
             fprintf(stderr, " %02x", code[i]);
         fprintf(stderr, "\n");
     }
-    fprintf(stderr, "[crash] backtrace:\n");
-    void *frames[kMaxFrames];
-    USHORT captured = RtlCaptureStackBackTrace(0, kMaxFrames, frames, nullptr);
-    for (USHORT i = 0; i < captured; ++i) {
-        fprintf(stderr, "[crash]   #%u ", (unsigned) i);
-        describeAddress(reinterpret_cast<uintptr_t>(frames[i]));
-    }
+    // The stack of the thread that faulted -- not the stack of the reporter,
+    // which is what RtlCaptureStackBackTrace() would have returned here.
+    fprintf(stderr, "[crash] faulting ip:\n");
+    describeAddress(static_cast<uintptr_t>(context ? context->Rip : 0));
+    fprintf(stderr, "[crash] faulting stack:\n");
+    describeStack(context, nullptr, "[crash] ");
+    dumpRawStack(context, "[crash] ", 64);
     fflush(stderr);
     // Report only. The process still dies with the original exception, so the
     // exit code and the harness verdict do not change.
@@ -181,9 +489,223 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
 struct CrashTraceInstaller {
     CrashTraceInstaller() {
         AddVectoredExceptionHandler(1, crashTraceVeh);
+        // The totals at a normal exit. The harness kills the client at the
+        // end of a run, so this does not always run -- the watchdog dump and
+        // the quiet milestones are the other two places. See
+        // printCrashSummary().
+        atexit([]() { printCrashSummary("exit"); });
     }
 };
 
+// --- watchdog -------------------------------------------------------------
+//
+// A run that hangs tells nothing about itself: the log simply stops. This
+// dumps the state of every thread after a given number of seconds, so the
+// place where the guest is stuck can be found. It is off unless
+// MCPELAUNCHER_CRASH_WATCHDOG is set to a number of seconds.
+//
+// Three things are measured, because a hang has more than one shape:
+//
+//   * where each thread is (its instruction pointer),
+//   * how much CPU each thread burns between two samples -- this separates a
+//     thread that waits from a thread that spins, which the instruction
+//     pointer alone cannot tell apart (a zero-timeout wait in ntdll looks
+//     exactly like a blocked wait while it is actually a busy loop),
+//   * the stack of the threads that matter.
+//
+// The instruction pointer of each thread is the important part. The guest
+// libraries are mapped by the linker, so their addresses are resolved
+// offline against the linker's own load log (see argus-workspace/tools).
+
+// The state of one thread, taken while it is suspended.
+struct ThreadSample {
+    DWORD tid = 0;
+    HANDLE handle = nullptr;
+    CONTEXT context = {};
+    double cpu = 0.0;  // seconds of CPU time, as of the last sample
+    bool valid = false;
+};
+
+double fileTimeToSeconds(const FILETIME &value) {
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = value.dwLowDateTime;
+    ticks.HighPart = value.dwHighDateTime;
+    // A FILETIME is a count of 100 nanosecond intervals.
+    return static_cast<double>(ticks.QuadPart) / 10000000.0;
+}
+
+// Takes one sample of every thread: the instruction pointer, the stack
+// pointer and the CPU time so far.
+void sampleThreads(std::vector<ThreadSample> *threads) {
+    for (auto &sample : *threads) {
+        if (sample.handle == nullptr) continue;
+        if (SuspendThread(sample.handle) == static_cast<DWORD>(-1)) continue;
+        CONTEXT context = {};
+        context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        const bool ok = GetThreadContext(sample.handle, &context) != 0;
+        FILETIME creation = {}, exit = {}, kernel = {}, user = {};
+        const bool times =
+            GetThreadTimes(sample.handle, &creation, &exit, &kernel, &user) != 0;
+        ResumeThread(sample.handle);
+        if (!ok) continue;
+        sample.context = context;
+        sample.valid = true;
+        if (times)
+            sample.cpu = fileTimeToSeconds(user) + fileTimeToSeconds(kernel);
+    }
+}
+
+void dumpAllThreads(unsigned elapsedSec) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "[watchdog] (no thread snapshot)\n");
+        return;
+    }
+    const DWORD self = GetCurrentThreadId();
+    THREADENTRY32 entry = {};
+    entry.dwSize = sizeof(entry);
+    std::vector<ThreadSample> threads;
+    if (Thread32First(snapshot, &entry)) {
+        do {
+            if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            if (entry.th32ThreadID == self) continue;
+            ThreadSample sample;
+            sample.tid = entry.th32ThreadID;
+            sample.handle = OpenThread(THREAD_SUSPEND_RESUME |
+                                           THREAD_GET_CONTEXT |
+                                           THREAD_QUERY_INFORMATION,
+                                       FALSE, entry.th32ThreadID);
+            threads.push_back(sample);
+        } while (Thread32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+
+    // Two samples a few seconds apart: the difference of the CPU times is
+    // what the thread burned in between, and that is what tells a busy loop
+    // apart from a real wait.
+    sampleThreads(&threads);
+    Sleep(3000);
+    std::vector<double> firstCpu(threads.size(), 0.0);
+    for (size_t i = 0; i < threads.size(); ++i) firstCpu[i] = threads[i].cpu;
+    sampleThreads(&threads);
+
+    fprintf(stderr, "[watchdog] %d threads, cpu over 3s:\n",
+            (int) threads.size());
+    for (size_t i = 0; i < threads.size(); ++i) {
+        ThreadSample &sample = threads[i];
+        if (!sample.valid) continue;
+        const double delta = sample.cpu - firstCpu[i];
+        fprintf(stderr, "[watchdog] tid=%lu rip=0x%llx cpu=%.2fs ",
+                (unsigned long) sample.tid,
+                (unsigned long long) sample.context.Rip, delta);
+        describeAddress(static_cast<uintptr_t>(sample.context.Rip));
+    }
+    fflush(stderr);
+
+    // The stacks of the threads that burn CPU, and of one thread per
+    // distinct instruction pointer. The guest frames cannot be unwound (the
+    // guest libraries have no unwind data the loader knows), so the raw
+    // stack words are printed as well; they are resolved offline against
+    // the linker's load log.
+    std::vector<size_t> interesting;
+    for (size_t i = 0; i < threads.size(); ++i) {
+        if (!threads[i].valid) continue;
+        if (threads[i].cpu - firstCpu[i] >= 0.2) interesting.push_back(i);
+    }
+    std::vector<DWORD64> seenRip;
+    for (size_t i = 0; i < threads.size() && interesting.size() < 8; ++i) {
+        if (!threads[i].valid) continue;
+        bool known = false;
+        for (DWORD64 rip : seenRip) {
+            if (rip == threads[i].context.Rip) {
+                known = true;
+                break;
+            }
+        }
+        if (known) continue;
+        seenRip.push_back(threads[i].context.Rip);
+        interesting.push_back(i);
+    }
+    for (size_t index : interesting) {
+        ThreadSample &sample = threads[index];
+        fprintf(stderr, "[watchdog] --- tid=%lu rip=0x%llx ---\n",
+                (unsigned long) sample.tid,
+                (unsigned long long) sample.context.Rip);
+        describeStack(&sample.context, sample.handle, "[watchdog] ");
+        dumpRawStack(&sample.context, "[watchdog] ", 48);
+        fflush(stderr);
+    }
+
+    for (auto &sample : threads) {
+        if (sample.handle != nullptr) CloseHandle(sample.handle);
+    }
+    // One machine-readable line for the CPU distribution, so that a consumer
+    // of the log does not have to parse the per-thread lines above. The
+    // question the line answers is "which thread is spinning, and where":
+    // a thread that waits burns no CPU, a thread that spins burns all of it.
+    {
+        std::vector<size_t> byCpu;
+        for (size_t i = 0; i < threads.size(); ++i) {
+            if (threads[i].valid) byCpu.push_back(i);
+        }
+        std::sort(byCpu.begin(), byCpu.end(), [&](size_t a, size_t b) {
+            return (threads[a].cpu - firstCpu[a]) > (threads[b].cpu - firstCpu[b]);
+        });
+        fprintf(stderr, "[watchdog-summary] elapsed=%u threads=%zu", elapsedSec,
+                threads.size());
+        for (size_t k = 0; k < byCpu.size() && k < 3; ++k) {
+            const size_t i = byCpu[k];
+            fprintf(stderr, " | tid=%lu rip=0x%llx cpu=%.2fs",
+                    (unsigned long) threads[i].tid,
+                    (unsigned long long) threads[i].context.Rip,
+                    threads[i].cpu - firstCpu[i]);
+        }
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+
+    // The totals of the faults the quiet mode hid. See printCrashSummary().
+    printCrashSummary("watchdog");
+    fflush(stderr);
+}
+
+void watchdogThread() {
+    const char *env = getenv("MCPELAUNCHER_CRASH_WATCHDOG");
+    if (env == nullptr || *env == '\0') return;
+    const unsigned seconds = static_cast<unsigned>(strtoul(env, nullptr, 10));
+    if (seconds == 0) return;
+    // The dump repeats instead of happening once. Two reasons:
+    //
+    //   * A run that the harness kills at the end never reaches atexit(), so
+    //     the last number of the run is the one printed just before the
+    //     kill. With a single dump that number is from the first period.
+    //   * The repeated totals turn the hidden TLS fault count into a rate:
+    //     the difference between two consecutive dumps is the number of
+    //     faults in that period, which is what says whether the storm
+    //     bursts at startup or runs at a constant rate.
+    for (unsigned elapsed = seconds;; elapsed += seconds) {
+        Sleep(seconds * 1000);
+        fprintf(stderr, "[watchdog] %u seconds elapsed, dumping the threads\n",
+                elapsed);
+        fflush(stderr);
+        dumpAllThreads(elapsed);
+        fflush(stderr);
+    }
+}
+
 CrashTraceInstaller g_crashTraceInstaller;
+
+struct WatchdogInstaller {
+    WatchdogInstaller() {
+        if (getenv("MCPELAUNCHER_CRASH_WATCHDOG") == nullptr) return;
+        // Detached: the watchdog must not keep the process alive.
+        _beginthreadex(nullptr, 0, [](void *) -> unsigned {
+            watchdogThread();
+            return 0;
+        }, nullptr, 0, nullptr);
+    }
+};
+
+WatchdogInstaller g_watchdogInstaller;
 
 }  // namespace
