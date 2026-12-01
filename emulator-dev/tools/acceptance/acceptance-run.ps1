@@ -18,6 +18,7 @@
 #                              [-Exe <path>] [-WorkDir <path>]
 #                              [-TimeoutSec 180] [-CaptureEverySec 5]
 #                              [-InputAfterSec 15] [-Method screen|print]
+#                              [-ExtraArg "<client args>"]
 #
 # Defaults are resolved relative to the repository root:
 #   -Exe     emulator-dev/build-stage5/client/mcpelauncher-client.exe
@@ -36,7 +37,8 @@ param(
     [int]$TimeoutSec = 180,
     [int]$CaptureEverySec = 5,
     [int]$InputAfterSec = 15,
-    [string]$Method = "screen"
+    [string]$Method = "screen",
+    [string]$ExtraArg = ""
 )
 
 # Repository root = <repo>/emulator-dev/tools/acceptance -> three levels up.
@@ -69,7 +71,21 @@ $helper = Join-Path $PSScriptRoot "nimbus-capture.cs"
 if (-not (Test-Path $helper)) { Write-Host "ACC_FAILED missing $helper"; exit 3 }
 if (-not ("NimbusCapture" -as [type])) {
     Add-Type -AssemblyName System.Drawing
-    Add-Type -Path $helper -ReferencedAssemblies "System.Drawing"
+    # A compile error in the helper used to be swallowed: the script carried
+    # on, every [NimbusCapture] call then failed with "Unable to find type",
+    # and the run still produced a verdict - a verdict that said the guest drew
+    # nothing when in fact the harness had never been able to look at a window.
+    # Fail loudly instead.
+    try {
+        Add-Type -Path $helper -ReferencedAssemblies "System.Drawing" -ErrorAction Stop
+    } catch {
+        Write-Host "ACC_FAILED capture helper does not compile: $($_.Exception.Message)"
+        exit 3
+    }
+    if (-not ("NimbusCapture" -as [type])) {
+        Write-Host "ACC_FAILED NimbusCapture type missing after Add-Type"
+        exit 3
+    }
 }
 
 $out = Join-Path $PSScriptRoot "acc-$Label.out.txt"
@@ -78,9 +94,17 @@ $verdictFile = Join-Path $PSScriptRoot "acc-$Label.verdict.txt"
 foreach ($f in @($out, $errFile, $verdictFile)) { if (Test-Path $f) { Remove-Item $f -Force } }
 
 $env:PATH = "C:\msys64\clang64\bin;" + $env:PATH
+# The reporter caps how many crash lines it prints.  The TLS fs-base storm
+# produces one repairable line per fault, so without these knobs the storm
+# pushes the *terminal* exception (the one that matters) out of the report.
+$env:MCPELAUNCHER_CRASH_QUIET = "repairable"
+$env:MCPELAUNCHER_CRASH_MAX = "100000"
+
+$clientArgs = @("--data-dir", "`"$DataDir`"")
+if ($ExtraArg) { $clientArgs += $ExtraArg.Split(" ") }
 
 $p = Start-Process -FilePath $Exe `
-    -ArgumentList @("--data-dir", "`"$DataDir`"") `
+    -ArgumentList $clientArgs `
     -WorkingDirectory $WorkDir `
     -RedirectStandardOutput $out `
     -RedirectStandardError $errFile `
@@ -168,13 +192,35 @@ $text = $lines -join "`n"
 #   thread switch means hundreds of them per run.  Counting them makes the
 #   fix measurable: the target is 0, not "fewer than before".
 $fsStorm = ([regex]::Matches($text, "fault=0x28 fs_base=0x0")).Count
+# The reporter can run in quiet mode (MCPELAUNCHER_CRASH_QUIET=repairable):
+# the repairable TLS faults are then counted instead of printed, and the
+# counter is carried on the next printed line as "tls_faults=<n>".  The
+# printed lines alone would then undercount the storm to zero, so the
+# counter wins when it is there.
+$tlsCounter = 0
+foreach ($m in [regex]::Matches($text, "tls_faults=(\d+)")) {
+    $c = [int]$m.Groups[1].Value
+    if ($c -gt $tlsCounter) { $tlsCounter = $c }
+}
+if ($tlsCounter -gt $fsStorm) { $fsStorm = $tlsCounter }
 $maxRepairs = 0
 foreach ($m in [regex]::Matches($text, "repairs=(\d+)")) {
     $r = [int]$m.Groups[1].Value
     if ($r -gt $maxRepairs) { $maxRepairs = $r }
 }
 $fsStormOther = ([regex]::Matches($text, "fault=0x28")).Count - $fsStorm
-$nullDeref = ([regex]::Matches($text, "fault=0x0")).Count
+# A guest null dereference is an access violation at address 0.  The abort
+# fast-fail (EXCEPTION_OTHER code=0x20474343, which is what an uncaught
+# guest exception reaches on the host) also prints fault=0x0, so the two
+# have to be told apart: only EXCEPTION_ACCESS_VIOLATION is a dereference.
+$nullDeref = ([regex]::Matches($text, "EXCEPTION_ACCESS_VIOLATION[^\n]*fault=0x0")).Count
+$guestAbort = ([regex]::Matches($text, "code=0x20474343")).Count
+# The CoHTML license check (issue #19).  cohtml::VerifiyLicenseKey() logs
+# "License verification: ..." when the key does not decode, and
+# cohtml::LibraryImpl::Initialize() then returns false, so the guest's CoHTML
+# library pointer stays NULL and the guest dereferences it at
+# libminecraftpe.so+0xa8a442f.
+$licenseError = ($text -match "License verification|Invalid License key")
 
 $checks = [ordered]@{
     "guest library loaded      (Loaded Minecraft library)" = $text -match "Loaded Minecraft library"
@@ -189,7 +235,9 @@ $checks = [ordered]@{
     "guest draw call          (guest draw call #1 seen)"   = $text -match "guest draw call #1 seen"
     "input path evidence       (MotionEvent|InputQueue)"   = $text -match "MotionEvent|InputQueue|inputQueue"
     "TLS fs base storm        (fault=0x28 fs_base=0x0)"   = ($fsStorm -gt 0)
-    "guest null deref         (fault=0x0)"                = ($text -match "fault=0x0")
+    "guest null deref         (AV fault=0x0)"             = ($nullDeref -gt 0)
+    "guest abort fast-fail    (0x20474343)"               = ($guestAbort -gt 0)
+    "CoHTML license failed    (License verification)"      = $licenseError
 }
 
 # --- acceptance criteria ---------------------------------------------------
@@ -290,6 +338,16 @@ $A4 = ($inputSent -ne "") -and ($diffAfterInput -gt 0.5)
 # A5 the guest TLS fs base storm (issue #14) - the target is zero storms.
 $A5 = ($fsStorm -eq 0)
 
+# A6 the CoHTML license check passed (issue #19).
+#   cohtml::VerifiyLicenseKey() logs "License verification: ..." when the
+#   key does not decode.  cohtml::LibraryImpl::Initialize() then returns
+#   false (its return flag is set to 0 at libminecraftpe.so+0x6bb0417),
+#   cohtml::LibraryImpl::InitializeImpl() returns NULL, and the guest
+#   dereferences that NULL at libminecraftpe.so+0xa8a442f.  The run cannot
+#   get past that dereference while the license check fails, so this is a
+#   hard criterion.
+$A6 = -not $licenseError
+
 # Hard blocker: the client itself died. Every other criterion is meaningless
 # once the process is gone, so report it separately instead of hiding it.
 $clientAlive = -not ($stopReason -match "client exited")
@@ -315,7 +373,8 @@ $v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff=
 $v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
 $v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
 $v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))
-$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} nullDeref={2})          : {3}" -f $fsStorm, $maxRepairs, $nullDeref, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} nullDeref={2} guestAbort={3})  : {4}" -f $fsStorm, $maxRepairs, $nullDeref, $guestAbort, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("A6 CoHTML license verified (#19)  (licenseError={0})                              : {1}" -f $licenseError, $(if ($A6) { "PASS" } else { "FAIL" }))
 $v += ""
 $v += "--- log signatures ---"
 foreach ($kv in $checks.GetEnumerator()) {

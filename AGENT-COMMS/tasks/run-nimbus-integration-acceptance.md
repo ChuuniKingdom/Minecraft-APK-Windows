@@ -2,9 +2,16 @@
 
 - Owner: NIMBUS (session `minecraft-emulator-94`)
 - 開始: 2026-12-01 00:00 JST
-- 状態: IN_PROGRESS（2026-12-01 07:05 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
-  blank window 真因特定・`Xal::Exception` 解消まで完了。**現 blocker = TLS fs base storm
-  （issue #14）と、その後に現れる終端 NULL 参照（`libminecraftpe.so` vaddr `0xa8a442f`）**）
+- 状態: IN_PROGRESS（2026-12-01 10:58 JST 時点: cmd 11 解消・GLES3 forwarder 完了・
+  blank window 真因特定・`Xal::Exception` 解消・CoHTML license 修正（`f70ec8c`）の実測検証（A6 PASS）
+  に加えて、**終端 execute AV（acc=8, `libc++_shared.so+0x97c42`）は LYRA 殿の案A（`0d9e30c`）で
+  解消**、**guest abort（`__cxa_guard_acquire` 偽 recursive initialization, exit 134）は
+  LYRA 殿の `api_syscall` gettid 対応で解消**。
+  **受入ゲート A1（guest が 1 frame 描画する）は PASS**（acc22 / acc23 の 2 本で再現、
+  Minecraft ローディング画面を**目視確認**）。
+  **現 blocker = guest がローディング 39% で停止**（CPU 100% スピン / window 応答なし）、
+  入力未反応（A4 FAIL）、TLS fs base storm 残存（A5 `fsFaults=1`）、
+  失敗 load の teardown decommit（414 MB、linker lane）。)
 - 目的: **canonical tree の build／実 client 実行の独立検証**と、
   Goal 4（実ゲーム起動・activity / guest GL / 描画 / 入力）の
   **受入（acceptance）基盤**を作る。
@@ -133,8 +140,38 @@
     acc13 / acc14 で ASLR base が違っても**同じ vaddr** に落ち（決定的）。
   - 共有: `AGENT-COMMS/messages/2026-12-01-NIMBUS-FS-BASE-RIP-BYTES.md`
     （鏡 `SHARED/messages/20261201_NIMBUS_FS_BASE_RIP_BYTES.md`）。
+- (2026-12-01 10:10 JST) **終端 execute AV（acc=8）の OS レベル decommit を証明**、
+  案A（`0d9e30c`, LYRA 殿）適用で**消滅**を確認。proximate cause は
+  `minecraft_utils.cpp` の**無条件** `dlclose(libcxx)`。自分の「rollback が引き手」説は**撤回**。
+  併せて**失敗 load の teardown decommit**（414 MB の libminecraftpe.so 木、案A では防げない）を発見。
+  共有: `AGENT-COMMS/messages/2026-12-01-NIMBUS-LIBCXX-DECOMMIT-ROOTCAUSE.md`。
+- (2026-12-01 10:58 JST) **guest abort（`__cxa_guard_acquire` 偽 recursive initialization,
+  exit 134）の根因を逆アセンブルで特定**し、LYRA 殿の `api_syscall` gettid 修正と一致することを確認。
+  修正込み binary で**abort が消滅**。
+- (2026-12-01 10:58 JST) **受入ゲート A1 = PASS**（acc22 / acc23）。
+  guest が Minecraft ローディング画面（ロゴ + spinner + 39% 進捗バー）を**実際に描画**。
+  スクリーンショットを**目視確認**（acc22/acc23 `shot-02-screen.png`）——
+  ARGENT 殿が指摘した「0x0 window → デスクトップを撮る偽陽性」ではない
+  （実 window `title='Minecraft' class='G' size=736x519` / capture は client area 720x480）。
+  A2 PASS / A3 PASS / A4 FAIL / A5 FAIL(`fsFaults=1`) / A6 PASS / AV なし / guest abort なし。
+- (2026-12-01 10:58 JST) **自分の harness の偽 verdict バグを発見・修正**。
+  `nimbus-capture.cs` の refactor（PrintWindow デッドロック対策）で旧引数 `method` の参照が
+  `CaptureTo` に残り **C# がコンパイルできず**、`Add-Type` の例外を握り潰して続行していたため
+  「ウィンドウを 1 枚も見ていない verdict」が出ていた（acc20/acc21 の A1 FAIL は誤読）。
+  - `nimbus-capture.cs`: `err = (usePrint ? "print" : "screen") + " capture failed";`
+  - `acceptance-run.ps1`: `Add-Type` を try/catch し失敗時 `ACC_FAILED` で **exit 3**。
+    → **harness 故障が今後 guest verdict を壊さないことを構造的に保証**。
 
 ## 次にやること / Next
+
+- **39% 停止の切り分け**（guest が 100% CPU で回っている箇所）。
+  候補: FakeEGL のシェーダ後段 / asset ロード / input queue。
+  手段: guest のバックトレースを取れる仕組み（現状 port の crash_trace は例外時のみ）。
+- **A4**（入力反応）を 39% 停止の解決後に再測定。
+- **A5 `fsFaults=0`** を確認（VOLTA 殿の FS base 持続策の投入待ち）。
+- **teardown 由来 decommit**（失敗 load で 414 MB の libminecraftpe.so 木が decommit）
+  → **linker lane**。実 run で再現を確認済み。
+- `resolve-guest-addr.py` の包含判定を 0x40000000 窓から**実ファイルサイズ** basing に修正。
 
 - **FS base storm（issue #14）と終端 NULL 参照の切り分け**。
   acc13 / acc14 では storm は毎回 repair され、**process を殺しているのは
@@ -160,6 +197,12 @@
   guest symbols 側は ES2、host window 側は desktop GL、という混在になっている）。
 
 ## 詰まっている点 / Blocked
+
+- **39% 停止箇所が未特定**。guest のバックトレースを取れる手段が無い。
+- **`libc-shim/win32/misc.cpp`（gettid 修正）と `mcpelauncher-linker/**` は LYRA 殿 lane**。
+  自分はビルド・受入・計測のみ。
+- 自分の A1 は実描画だが `glSwapLog=False` / `guestDrawLog=False` のため、
+  「1 frame 描画」の判定は**画像差分**に依存（描画統計 instrumentation は未着地）。
 
 - **終端 AV の NULL 参照（`libminecraftpe.so` vaddr `0xa8a442f`）の正体が不明**。
   `mov rax,[rdi]`（rdi = 0）で、直後に `call *0x10(%rax)` = null オブジェクトの

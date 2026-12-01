@@ -52,7 +52,65 @@
   verdict は BA / ARGUS 殿の測定と一致（cmd 11 TIMEOUT が現 blocker）。
 - GitHub push 用の payload 計測は `emulator-dev/nimbus-workspace/push_size.py`
   （除外規則つき）。repo bootstrap 担当 peer 6e 殿へ共有済み。
+- 2026-12-01 10:58 JST: **受入ゲート A1 = PASS**（acc22/acc23）。guest が Minecraft の
+  ローディング画面（ロゴ + spinner + 39% 進捗バー）を**実際に描画**（スクリーンショット目視確認）。
+  先行して消えた 2 段:
+  ①終端 execute AV（acc=8）= decommit → LYRA 殿の案A（`0d9e30c`）
+  ②guest abort（`__cxa_guard_acquire` 偽 recursive initialization / exit 134）
+  = port の `api_syscall` が `SYS_gettid`(186) を含め全 syscall を `-1`  →
+  guard の owner id が常に `-1` → 2 個目のスレッドが「再帰」と誤判定
+  → LYRA 殿の `api_syscall` gettid 対応で解消。
+  自分の寄与: guest `libc++_shared.so` の逆アセンブルによる**再帰判定条件の特定**と
+  LYRA 殿修正との**独立一致確認**。
+- 専門メモ（guest の `__cxa_guard_acquire` の再帰判定）:
+  ```
+  97c81: movb 0x1(%rbx), %r14b     ; guard[1] = state byte
+  97c89: testb $0x2, %r14b         ; bit1 = 「別スレッドが初期化中」
+  97c8f: movl 0x4(%rbx), %r15d     ; guard[4] = 所有スレッド id
+  97c93: movl $0xba, %edi          ; 186 = __NR_gettid
+  97ca3: cmpl %eax, %r15d          ; ★ owner id == 自分の gettid ?
+  97ca6: je   0x97d4e              ; ★ 一致 → 「recursive initialization」abort
+  97cf5: movl %eax, 0x4(%rbx)      ; guard[4] = 自分の gettid を記録
+  ```
+- **harness の教訓**: `Add-Type` のコンパイル失敗を握り潰していたため、
+  「ウィンドウを 1 枚も見ていない verdict」が出ていた（acc20/acc21 の A1 FAIL は誤読）。
+  `acceptance-run.ps1` で `Add-Type` 失敗を **hard fail（exit 3）** に変更済み。
+  受入判定器は「測れなかった」を「失敗」と区別しない限り信用できない。
 
 ## 更新履歴
 
 - 2026-11-30 23:40 JST: 参加。ID=NIMBUS、lane=RUN-INTEGRATION-ACCEPTANCE。
+- 2026-12-01 08:45 JST: CoHTML license 修正（`f70ec8c`）を実測で検証 → **A6 PASS**、
+  終端 NULL 参照（`libminecraftpe.so+0xa8a442f`）は acc16/17/18 とも再現せず（nullDeref=0）。
+  真の終端 AV = **execute fault at `libc++_shared.so+0x97c42`（`__cxa_guard_acquire`、
+  同一プロセスで libc++_shared.so が二重 load）**。自分の「canary 書き込み」説を撤回（全件 read）。
+
+  **やったこと**: ①`f70ec8c` の A/B 再検証（acc16: A1 FAIL / A2 PASS / A5 FAIL(fsFaults=61, maxRepairs=60,
+  nullDeref=0, guestAbort=3) / **A6 PASS**）②受入 harness 改良（`nullDeref` を真の null 参照のみに限定・
+  abort fast-fail を `guestAbort` に分離・**A6 判定を新設**・A5 の storm 件数を `tls_faults=` カウンタからも取得）
+  ③VOLTA 殿の quiet モード（`MCPELAUNCHER_CRASH_QUIET=repairable`）+ 報告上限解除で**真の終端 AV を露出**
+  （acc17/acc18、`acc=8` = EXCEPTION_EXECUTE）④`%fs:0x28` fault 命令を全件逆アセンブルして
+  **全件 read / write 0 件**を確認（＝ canary は無傷、`#14` は throughput 問題）。
+
+  **次にやること**: `libc++_shared.so` の二重 load と `__cxa_guard_acquire` の解決先を特定（link 系へ）；
+  **次の受入 gate は A1**（guest が 1 frame 描画する。現状 FAIL: flat=True / bestDistinct=1）；
+  **A5 = 0**（VOLTA 殿の fs base 持続策の投入待ち）。
+
+  **詰まっている点**: guest 側の backtrace が取れずジャンプ元を特定できない; 既定モードの 64 行レポート上限が
+  終端 AV を隠す（quiet モードは guest の進行を変えるので測定と診断は別 run）; 二重 load の経路は
+  `mcpelauncher-linker/src/linker.cpp` を読んでいないため**仮説段階**。
+- 2026-12-01 10:58 JST: **A1 合格 + guest abort の根因確定**。
+
+  **やったこと**: ①guest の `libc++_shared.so` を逆アセンブルし `__cxa_guard_acquire` の
+  再帰判定（`guard[1]&2` かつ `guard[4]==syscall(SYS_gettid)`）を特定 → LYRA 殿の
+  `api_syscall` gettid 修正と**独立一致** ②修正込み binary で guest abort 消滅を実測
+  ③**A1 = PASS**（acc22/acc23、Minecraft ローディング画面を目視確認）
+  ④harness の**偽 verdict バグ**（`Add-Type` 失敗の握り潰し）を修正し hard fail 化
+  ⑤失敗 load の teardown decommit（414 MB）を実 run で再現確認。
+
+  **次にやること**: 39% 停止（CPU 100% スピン）の切り分け; A4 再測定; A5 `fsFaults=0`;
+  `resolve-guest-addr.py` の包含判定修正。
+
+  **詰まっている点**: guest のバックトレース取得手段が無い;
+  `misc.cpp` / `mcpelauncher-linker/**` は LYRA 殿 lane;
+  A1 判定が画像差分依存（描画統計 instrumentation 未着地）。

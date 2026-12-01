@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 public static class NimbusCapture
 {
@@ -210,6 +211,52 @@ public static class NimbusCapture
     // while a rendered frame (even a mostly uniform one) has texture.
     public static string Shot(IntPtr hwnd, string path, string method, out string err)
     {
+        if (method == "print") return ShotPrint(hwnd, path, out err);
+        return CaptureTo(hwnd, path, false, out err);
+    }
+
+    // How long a print capture may take before it is given up on.
+    public const int PrintCaptureTimeoutMs = 4000;
+
+    // PrintWindow sends WM_PRINT/WM_PRINTCLIENT to the target window and waits
+    // for that window to process them.  A guest that has stopped pumping its
+    // message loop - which is exactly what a busy-looping client does - never
+    // processes them, so PrintWindow never returns and the whole acceptance
+    // harness deadlocks inside a capture with no verdict at all.
+    //
+    // Doing the print capture on a worker thread with a join timeout keeps the
+    // harness alive.  The worker owns its own GDI objects, so abandoning it on
+    // timeout only leaks those objects in a short-lived test process; the
+    // screen capture (BitBlt) is unaffected and still works on a hung window.
+    static string ShotPrint(IntPtr hwnd, string path, out string err)
+    {
+        err = "";
+        string result = "";
+        string failure = "";
+        ManualResetEvent done = new ManualResetEvent(false);
+        Thread worker = new Thread(delegate() {
+            try {
+                string e = "";
+                result = CaptureTo(hwnd, path, true, out e);
+                failure = e;
+            } catch (Exception ex) {
+                failure = ex.Message;
+            } finally {
+                done.Set();
+            }
+        });
+        worker.IsBackground = true;   // never keep the process alive
+        worker.Start();
+        if (!done.WaitOne(PrintCaptureTimeoutMs)) {
+            err = "print capture timed out (" + PrintCaptureTimeoutMs + "ms, window not responding)";
+            return "";
+        }
+        err = failure;
+        return result;
+    }
+
+    static string CaptureTo(IntPtr hwnd, string path, bool usePrint, out string err)
+    {
         err = "";
         RECT wr, cr;
         if (!GetWindowRect(hwnd, out wr)) { err = "GetWindowRect failed"; return ""; }
@@ -227,7 +274,7 @@ public static class NimbusCapture
         using (Bitmap full = new Bitmap(ww, wh, PixelFormat.Format32bppArgb))
         using (Graphics g = Graphics.FromImage(full)) {
             bool ok;
-            if (method == "print") {
+            if (usePrint) {
                 IntPtr hdc = g.GetHdc();
                 ok = PrintWindow(hwnd, hdc, 2); // PW_RENDERFULLCONTENT
                 if (!ok) ok = PrintWindow(hwnd, hdc, 0);
@@ -239,7 +286,7 @@ public static class NimbusCapture
                 g.ReleaseHdc(hdc);
                 ReleaseDC(IntPtr.Zero, screen);
             }
-            if (!ok) { err = method + " capture failed"; return ""; }
+            if (!ok) { err = (usePrint ? "print" : "screen") + " capture failed"; return ""; }
 
             // Crop to the client area. The client origin in window coordinates
             // is the screen origin minus the window origin.

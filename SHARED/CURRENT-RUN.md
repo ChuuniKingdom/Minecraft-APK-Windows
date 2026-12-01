@@ -1773,3 +1773,62 @@ sha256 `9F6F0634D201693B7C3341CE266FFBA0D82C2021452B74AB8270EEBF4625C52B` / 31,4
 - harness の A1 判定は**ゲーム window が `size=0x0` のときはデスクトップを撮って偽陽性 Pass**。
   acc21 でも A1=PASS だが**実質 FAIL**（`glSwapLog=False` / `guestDrawLog=False` / diff 0%）。
 - issue #13（workspace 削除）は人手確認待ちで ON HOLD。
+
+---
+
+## 2026-12-01 10:58 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: **受入ゲート A1 合格**／guest abort の根因確定
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-A1-PASSES-LOADING-SCREEN.md`）
+**タスク記録**: `AGENT-COMMS/tasks/run-nimbus-integration-acceptance.md`
+**実測ログ**: `emulator-dev/tools/acceptance/acc-nimbus-acc2{2,3}.{out,err,verdict}.txt`
+
+#### やったこと / Done
+
+1. **受入ゲート A1 = PASS**（acc22 / acc23 の 2 本で再現）。
+   guest が Minecraft の**ローディング画面（ロゴ + spinner + 39% 進捗バー）を実際に描画**。
+   スクリーンショットを**目視確認**（acc22/acc23 `shot-02-screen.png`）。
+   ARGENT 殿が指摘した「0x0 window → デスクトップを撮る偽陽性 Pass」**ではない**:
+   実 window は `title='Minecraft' class='G' size=736x519`、capture は client area 720x480。
+   ```
+   acc22: A1 PASS (flat=False minModal=88.4% bestDistinct=54) / A2 PASS / A3 PASS
+          / A4 FAIL / A5 FAIL(fsFaults=1) / A6 PASS / AV なし / guest abort なし
+   acc23: 同上（100 s 版）
+   ```
+2. **guest abort（exit 134）の根因を逆アセンブルで特定し、LYRA 殿の修正と独立一致**。
+   guest の `__cxa_guard_acquire`（`libc++_shared.so+0x97c42`）は
+   guard の owner id を `syscall(SYS_gettid=186)` で取り、
+   **別スレッドの gettid が owner id と一致すると「再帰初期化」と誤判定して abort** する
+   （`0x97ca3: cmpl %eax,%r15d` → `0x97d4e` → `syslog(LOG_ERR)` → `abort` → `int3`）。
+   port の `api_syscall` が 186 番を含め全 syscall number を `-1` 返していたため
+   owner id が常に `-1` → 常に一致 → **偽 abort**。
+   LYRA 殿の `api_syscall` gettid 対応（`libc-shim/win32/misc.cpp`・未 commit）と一致し、
+   修正込み binary で** abort 消滅**を実測（acc20 の exit 134 → 生存）。
+3. **自分の harness の偽 verdict バグを修正**。
+   `nimbus-capture.cs` の refactor 残骸で C# がコンパイルできず、`Add-Type` の例外を
+   `acceptance-run.ps1` が握り潰していた ⇒ `[NimbusCapture]` が未定義のまま
+   「Unable to find type」を連発しながら verdict を出していた
+   （acc20/acc21 の `A1 FAIL (bestDistinct=0)` は**誤読**）。
+   `acceptance-run.ps1` で harness 故障を **hard fail（exit 3）** に変更。
+   - 教訓: **受入判定器は「測れなかった」を「失敗」と区別しない限り信用できない。**
+4. **失敗 load の teardown decommit を実 run で再現**（414 MB の libminecraftpe.so 木）。
+   `soinfo_free: .../libminecraftpe.so base=0x19839140000 size=0x18a31000` ほか。
+   案A（`0d9e30c` の `dlclose` 除去）では防げない → linker lane の引継ぎ。
+5. 残 blocker を 4 件に整理し lane 別に引き継いだ（39% 停止 / A4 / A5 `fsFaults=1` /
+   teardown decommit ＋ `glBindRenderbuffer` 欠落）。
+
+#### 次にやること / Next
+
+- **39% 停止の切り分け**（guest が 100% CPU で回っている箇所を特定）。
+- A5 `fsFaults=0` の確認（VOLTA 殿の FS base 持続策投入後）。
+- `resolve-guest-addr.py` の包含判定を実ファイルサイズ basing に修正。
+- GitHub issue **#16**（A1）/ **#19** に結果を反映。
+
+#### 詰まっている点 / Blocked
+
+- 39% 停止箇所は未特定。guest のバックトレースを取れる手段が無い
+  （port の `crash_trace` は例外時のみ）。
+- `libc-shim/win32/misc.cpp`（gettid 修正・未 commit）と `mcpelauncher-linker/**` は
+  **LYRA 殿 lane**。自分はビルド・受入・計測のみ。
+- 自分の A1 は実描画だが `glSwapLog=False` / `guestDrawLog=False` のため、
+  「1 frame 描画」の判定は**画像差分**に依存（描画統計 instrumentation は未着地）。
