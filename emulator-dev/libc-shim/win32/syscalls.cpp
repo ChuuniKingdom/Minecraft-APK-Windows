@@ -19,6 +19,7 @@
 //     handle behind the fd with the one we recorded.
 #include "abi.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -243,6 +244,7 @@ uint32_t to_epoll_events(short revents, uint32_t requested) {
 }
 
 SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout) {
+    wait_trace wt("epoll_wait");
     if (maxevents <= 0) {
         errno = EINVAL;
         return -1;

@@ -5,6 +5,7 @@
 #include "bionic-internal.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 #include "sync_table.h"
 
 #include <atomic>
@@ -131,6 +132,7 @@ SHIM_SYSV int api_condattr_setclock(bionic_condattr* attr, int64_t clock_id) {
 // (0xBAADF00D) to libwinpthread.
 SHIM_SYSV int api_cond_timedwait(internal::bionic_cond* cond, internal::bionic_mutex* mutex,
                                  const bionic_timespec* abstime) {
+    wait_trace wt("cond_timedwait");
     if (!cond || !mutex) return EINVAL;
     auto* host_cond = internal::get_cond(cond);
     auto* host_mutex = internal::get_mutex(mutex);
@@ -181,6 +183,7 @@ SHIM_SYSV int api_cond_timedwait(internal::bionic_cond* cond, internal::bionic_m
 }
 
 SHIM_SYSV int api_sem_timedwait(bionic_sem* sem, const bionic_timespec* abstime) {
+    wait_trace wt("sem_timedwait");
     if (!sem || !sem->handle) { errno = EINVAL; return -1; }
     DWORD timeout_ms = INFINITE;
     if (abstime) {
@@ -242,8 +245,15 @@ SHIM_SYSV int api_kill(uintptr_t, int signal) {
     return 0;
 }
 
-SHIM_SYSV int api_setname_np(uintptr_t, const char*) {
-    return 0; // Windows thread names are cosmetic; skip SetThreadDescription
+SHIM_SYSV int api_setname_np(uintptr_t, const char* name) {
+    // Windows thread names are cosmetic; skip SetThreadDescription. The
+    // name is still recorded for the wait-trace diagnostic
+    // (wait_trace.h), which reports the guest's own thread name next to
+    // the Windows tid.
+    if (name && *name) {
+        capture_wait_trace_name(name);
+    }
+    return 0;
 }
 
 SHIM_SYSV int api_sigmask(int how, const bionic_sigset* set, bionic_sigset* oldset) {

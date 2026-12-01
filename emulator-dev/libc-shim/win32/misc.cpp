@@ -5,6 +5,7 @@
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 #include "path_rewrite.h"
 
 #include <algorithm>
@@ -460,6 +461,7 @@ SHIM_SYSV double api_difftime(int64_t a, int64_t b) {
     return difftime(static_cast<time_t>(a), static_cast<time_t>(b));
 }
 SHIM_SYSV int api_usleep(uint64_t useconds) {
+    wait_trace wt("usleep");
     Sleep(static_cast<DWORD>(useconds / 1000));
     guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     return 0;
@@ -646,7 +648,19 @@ SHIM_SYSV void api_exit(int code) {
     fflush(nullptr);
     ExitProcess(static_cast<UINT>(code));
 }
-SHIM_SYSV int api_prctl(int, long, long, long, long) { return 0; }
+// Linux prctl code for PR_SET_NAME.
+constexpr int kPrSetName = 15;
+
+SHIM_SYSV int api_prctl(int code, long arg2, long, long, long) {
+    // PR_SET_NAME carries the thread name in arg2. bionic's
+    // pthread_setname_np ends up here, so this is where the guest's own
+    // thread names actually arrive; the wait-trace diagnostic records
+    // them (see wait_trace.h).
+    if (code == kPrSetName) {
+        capture_wait_trace_name(reinterpret_cast<const char*>(arg2));
+    }
+    return 0;
+}
 
 // ----------------------------------------------------------------- signals
 // Signals are not deliverable on Windows; record and report success. A raised

@@ -3,6 +3,7 @@
 #include "bionic-internal.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 #include "sync_table.h"
 
 #include <atomic>
@@ -50,6 +51,7 @@ SHIM_SYSV int api_cond_destroy(bionic_cond* cond) {
 }
 
 SHIM_SYSV int api_cond_wait(bionic_cond* cond, internal::bionic_mutex* mutex) {
+    wait_trace wt("cond_wait");
     auto* host_cond = get_cond(cond);
     if (!host_cond || !mutex) return EINVAL;
     // The guest hands us its bionic mutex struct; resolve the host winpthreads
@@ -80,6 +82,7 @@ SHIM_SYSV int api_rwlock_init(bionic_rwlock* lock, const void*) {
 }
 
 SHIM_SYSV int api_rwlock_rdlock(bionic_rwlock* lock) {
+    wait_trace wt("rwlock_rdlock");
     auto* host = get_rwlock(lock);
     if (!host) return ENOMEM;
     int result = guest_errno::from_host(pthread_rwlock_rdlock(host));
@@ -93,6 +96,7 @@ SHIM_SYSV int api_rwlock_tryrdlock(bionic_rwlock* lock) {
 }
 
 SHIM_SYSV int api_rwlock_wrlock(bionic_rwlock* lock) {
+    wait_trace wt("rwlock_wrlock");
     auto* host = get_rwlock(lock);
     if (!host) return ENOMEM;
     int result = guest_errno::from_host(pthread_rwlock_wrlock(host));

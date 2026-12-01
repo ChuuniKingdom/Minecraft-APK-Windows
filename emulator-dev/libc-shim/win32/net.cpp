@@ -7,6 +7,7 @@
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 
 #include <cerrno>
 #include <algorithm>
@@ -389,6 +390,7 @@ bool fd_is_socket(int fd) {
 }
 
 SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
+    wait_trace wt("poll");
     if (!fds || count == 0)
         return 0;
     ensure_wsa();
@@ -491,6 +493,7 @@ void mark_fd(void* set, int fd) {
 }
 
 SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfds, void* timeout) {
+    wait_trace wt("select");
     ensure_wsa();
     if (g_net_trace.enabled) { ++g_net_trace.selects; ++g_net_trace.ops; g_net_trace.announce(256u, "select"); }
     // The guest's fd_set is a POSIX bitmask, Winsock's is a socket array and

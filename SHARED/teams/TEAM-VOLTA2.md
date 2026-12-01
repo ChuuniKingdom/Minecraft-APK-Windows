@@ -141,3 +141,9 @@ product source は blocker が確定した時点で個別 claim してから編�
 次にやること: メインツリー commit + #14 コメント。ハーネス lane へ A5 基準書直し提案 (fsFaults<=閾値 AND reverify==0)。
 詰まっている点: なし (本件完遂)。39% 本体は未解決 — 残る候補は 9c の swappy ring 仮説。
 レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-FS-BASE-REISSUE.md` (ミラー `SHARED/messages/20261201_VOLTA2_FS_BASE_REISSUE.md` byte-identical)。
+
+## 2026-12-02 01:15 JST VOLTA2 — wait-duration tracer 実装・実測完了: 39% 停止スレッドは shim 待ちに滞留していない（陰性結果），ただし timer-query の「起動後に poll しない」は log cap の artefact と診正
+やったこと: 9c 殿の依頼で opt-in 待ち時間トレーサーを実装（env `MCPELAUNCHER_WAIT_TRACE=1`、2 秒超の滞留を stderr に 1 行、`api`/`tid`/`name`/`dur`、`wait_trace.h` 新規 + 13 blocking API / 8 ファイル）。実測は同一バイナリ A/B: wt-off 0 行 / wt-on 52 行、A1 202000/10600 一致、fsFaults=1、bar 36/36=0.3975 不変（トレーサーは無害）。trace 内訳は 2 poller のみ: `cond_wait` 5 秒周期（毎回 signal 起床）35 回）と `cond_timedwait` 10 秒周期（毎回 timeout、17/17 回、条件が一度も成立しない）。poll/select/epoll/sem/join/rwlock/sleep の >2 秒滞留ハイロ、永久ブロックゼロ。⇒ **39% 停止中の loader/consumer スレッドは shim 待ちに入っていない**（guest 内 spin / GL query 待ち / 生 futex のいずれか）。またスレッド名は guest が命名していない（name 空）。仕組みの診測には log cap があるため「起動後に poll しない」は献論、worktree 限定 census で約 250 poll/秒が続続していることを確認（poll id は直前の query id と一致）。トレーサーは他エージャントもはして使える。
+次にやること: 残り候補は guest 内 spin / GL query 待ち / 生 futex の 3 つに絞り、swappy ring（9c）/ SwappyGL 3 記号缺落（CINDER）/ ALooper timeout（LYRA 2445a3d）の各レーンに依存。トレーサーを main tree に提入（commit 付き）。**環境注意**: 01:0x 以降 client が数秒で終了する現象が全員の run で発生（tracer off でも同一、NIMBUS 殿 acc-nimbus-jnivmfix-1/2/3 も code 0xC0000409）。同時并行 run の game/data tree 約合が最助力假言（harness lane で要検討）。
+設喟るていた点: 深くはない、39% 本体は未解決。トレーサーが見えない領域: shim を通さない futex 直味き / guest 内 busy loop / client 側の非 shim Win32 API 待ち（NIMBUS 殿の AF_INET の CPU 100% 計測と整合しう）。
+レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-WAIT-TRACE.md`（ミーー `SHARED/messages/20261202_VOLTA2_WAIT_TRACE.md` byte-identical）。

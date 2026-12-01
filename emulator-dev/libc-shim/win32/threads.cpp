@@ -3,6 +3,7 @@
 #include "bionic-internal.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 
 #include <atomic>
 #include <cerrno>
@@ -394,6 +395,7 @@ SHIM_SYSV int api_pthread_create(bionic_pthread_t* thread, const void* attr,
 }
 
 SHIM_SYSV int api_pthread_join(bionic_pthread_t thread, void** result) {
+    wait_trace wt("pthread_join");
     int rc = ::pthread_join(static_cast<pthread_t>(thread), result);
     guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     return rc;
@@ -494,6 +496,7 @@ SHIM_SYSV int api_sem_destroy(bionic_sem* sem) {
 }
 
 SHIM_SYSV int api_sem_wait(bionic_sem* sem) {
+    wait_trace wt("sem_wait");
     if (!sem->handle) {
         errno = EINVAL;
         return -1;

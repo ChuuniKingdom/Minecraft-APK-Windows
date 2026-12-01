@@ -1,6 +1,7 @@
 // SIGMA: small fixed-argument closure gaps with no stdio or guest-varargs coupling.
 #include "abi.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -27,6 +28,7 @@ SHIM_SYSV int api_fchown(int fd, uint32_t uid, uint32_t gid) {
 }
 
 SHIM_SYSV uint32_t api_sleep(uint32_t seconds) {
+    wait_trace wt("sleep");
     uint64_t remaining = static_cast<uint64_t>(seconds) * 1000;
     while (remaining) {
         // Do not narrow a large guest unsigned value before the multiplication.

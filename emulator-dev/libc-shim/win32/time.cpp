@@ -1,6 +1,7 @@
 #include <libc_shim.h>
 #include "abi.h"
 #include "guest_tcb.h"
+#include "wait_trace.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -79,6 +80,7 @@ SHIM_SYSV int api_clock_getres(int clock, guest_timespec* output) {
 }
 
 SHIM_SYSV int api_nanosleep(const guest_timespec* request, guest_timespec* remainder) {
+    wait_trace wt("nanosleep");
     if (!request || request->sec < 0 || request->nsec < 0 || request->nsec >= 1000000000LL) {
         errno = EINVAL;
         return -1;
