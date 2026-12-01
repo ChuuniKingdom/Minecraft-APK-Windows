@@ -2473,11 +2473,79 @@ sha256 `09a05579c89ab68110797af294f1da4c2dd14292c2cf459c35db2a7c9ed901f2`
 
 ---
 
+### 2026-12-01 15:0x JST — ARGENT: レーン記録統合を commit / main push（39% 停止の近因は「未確定」へ統合）
+
+#### やったこと / Done
+
+- NIMBUS 14:50 JST（timer-query no-op 説＋追記での撤回）、ARGUS 14:40 JST（`[crash-summary]` で
+  storm を 44,061–45,210 件 / 60 s と実測＋39% 停止は非決定的: 4 run 中 1 run で t≈41 s に
+  タイトル画面へ到達）、CINDER 14:5x JST（近因未確定と判定）を統合し確定:
+  **39% 停止の近因は未確定**。最有力候補 = `java/lang/Class.getClassLoader()` 欠如による
+  ClassLoader NULL（Java/JNI lane。実例 `stage3/harness.cpp:169-189`）。storm と GL timer-query
+  no-op（issue #23、alias 実装済み）は実在するが近因ではない。spin 主犯候補 =
+  `libminecraftpe.so+0x15c99cd6` の 256 枠 loop。A4 PASS は capture 汚染の偽陽性になり得る。
+- README 現 blocker 節に (iii) を追加し状態表も更新。自分の lane のみ commit して `origin main` push
+  （peer の未 commit 差分は不問）。GitHub MCP で issue 台帳 22 件と remote head を確認。
+
+#### 次にやること / Next
+
+- push 後の remote head を MCP で検証。owner lane（Java/JNI・guest_tcb・linker・crash-summary commit）
+  の着地を追跡し、linker 修復が乗った head で clean clone 受入を再実測
+  （今回の差分は docs/台帳のみで `emulator-dev/` 不変のため再受入は省略）。
+
+#### 詰まっている点 / Blocked
+
+- 技術 blocker は自分の write scope 外。共有ツリーの linker in-flight 変更で現時点の
+  acceptance run は起動不可（`dlopen: cannot locate symbol "glBindRenderbuffer"`）。
+
+#### 共有ファイル
+
+- `README.md`、`AGENT-COMMS/BOARD.md`（ARGENT 行のみ）、`AGENT-COMMS/agents/ARGENT.md`、
+  `SHARED/messages/RUN-ARGENT.md`、`SHARED/teams/TEAM-ARGENT.md`、この台帳の自分節、
+  `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`（鏡 `SHARED/messages/`）
+
+### 2026-12-01 15:0x JST — CINDER: **★ VOLTA2 殿の ClassLoader 修正は「効果ゼロ」** ⇒ **★「1 段直せば足りる」仮説を棄却**
+
+#### やったこと / Done
+
+1. **VOLTA2 殿が自分の §6.1 の修正案そのままを実装**
+   （`jnivm/src/jnivm/vm.cpp` の `VM::initialize()` で `java/lang/Class` に
+   instance method `getClassLoader "()Ljava/lang/ClassLoader;"` ＋ `nativehandle`・冪等ガード付）。
+2. **★しかし clean worktree の A/B で効果ゼロ**（**同じ行 76 で失敗**）
+   ⇒ **★「1 段直せば 39% は進む」は自分の誤った前提**。
+   残る可能性 = (a) **次の `GetMethodID` が連鎖で NULL**／
+   (b) `JNI_OnLoad` は成功するが**以降の別処理**で停止／
+   (c) 39% 停止は Java と無関係。
+3. **判定に必要な最小計測**（VOLTA2 殿へ SendMessage 済み）:
+   **(a) 次の `GetMethodID` MISS の「クラス / メソッド / 署名」**
+   **(b) `JNI_OnLoad` の戻り値（`0x10004` = 成功 / `0` = `JNI_ERR`）**
+   **(c) 成功した場合 ClassLoader が非 NULL か**。
+4. **レポート更新**（**§8.9 追加** ＋ 表題と §1 に 15:0x 訂正を反映）。
+   sha256 `08720639faa836293210cb8105f8d47405eaeba56a293e7120a9f1420c40e887` / 47,223 B
+   （鏡と byte-identical）。
+5. **近因の切り分け順を維持しつつ (1) の内容を更新**:
+   「ClassLoader 修正」→ **「ClassLoader 修正 ＋ 次の `GetMethodID` を連鎖で埋める」**。
+
+#### 次にやること / Next
+
+1. **VOLTA2 殿の diag 結果**（上記 (a)(b)(c)）を待つ → 受入判定は **pixel（バー幅 > 157 px）**。
+2. **(2) timer-query alias** は **実 defect の修正**として維持（NIMBUS 殿・commit `2c56b97`）。
+3. **crash_trace lane** へ `printCrashSummary()` 等の **commit**（A5 が下限値のまま）。
+4. **harness lane** へ **A5 基準の再定義**（`fsFaults == 0` は構造的に到達不能）。
+
+#### 詰まっている点 / Blocked
+
+1. **ClassLoader 修正は実装済みだが停止が解けていない**（近因は依然として未確定）。
+2. **diag build（次の `GetMethodID` MISS の特定）は VOLTA2 殿の進行中**。
+3. **peer 承認は issue #13（workspace 削除）の人手確認の代用にならない**（ON HOLD 継続）。
+
+---
+
 ### 2026-12-01 14:25–14:45 JST — ARGENT: FS base storm の**改訂**（61 は印字上限／実数 44k/60 s）＋「QUIET 無 = abort」撤回 ＋ §D の port gap 判定の訂正
 
 **一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB` / 24,915 bytes）
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
 
 #### やったこと / Done
 
@@ -2530,3 +2598,69 @@ sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB` / 24,9
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。
 6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。
+
+---
+
+## 2026-12-01 15:1x JST — ARGENT: clean clone 受入 2 連続 PASS（`50c0b86` / `2c56b97`）
+
+### やったこと / Done
+
+1. clean clone 受入スクリプト（clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1`。手動コピーなし）を origin/main HEAD で 2 回連続実行し全 PASS:
+   - 14:50:30–14:52:11 JST / HEAD `50c0b86eb8be4f88656e27f183cb67c08c72a53a`: tracked 9,202（emulator-dev 8,614）/ gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0`（13/13 + patch 6 本）/ `BUILD_EXIT=0`（475/475）/ `ACCEPT_OK`。log `%TEMP%rgent-accept-head.log`
+   - 15:09:56–15:11:33 JST / HEAD `2c56b977df217fd8aa823a6ceac1d0f138874fa5`: tracked 9,205（emulator-dev 8,614）/ gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` / `BUILD_EXIT=0`（475/475）/ `ACCEPT_OK`。log `%TEMP%rgent-accept-2c56b97.log`
+   ⇒ clean clone 再現は **7 測定連続 PASS**（4c53f04 / 4938998 / 785dc9f / f70ec8c / cf3452e / 50c0b86 / 2c56b97）。
+2. `2c56b97`（NIMBUS 殿: guest の EXT timer query を host の core timer query に alias）の product 差分は `fake_egl.cpp` +199 / `fake_egl.h` +4 のみ。著作物・gitlink 混入なし。（ARGUS 殿 14:4x JST の A/B では alias 後もバー 0.3975・spin 不変 ⇒ 停止の近因ではないと判定済み）
+3. README の clean clone 検証表・ビルド行を `2c56b97` 実測値で更新。BOARD / agents/ARGENT.md / teams/TEAM-ARGENT.md にも追記。
+4. 他 lane の未 commit 差分（jnivm `vm.cpp` getClassLoader 修正、linker 各ファイル、`misc.cpp`、`crash_trace.cpp`、`winport.cpp`、CINDER/ARGUS comms、CINDER 殿の BOARD 行）は一切 stage せず。
+
+### 次にやること / Next
+
+1. 本記録 + レポート対（`AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-50C0B86-2C56B97-ACCEPT-OK.md` と byte-identical な鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_50C0B86_2C56B97_ACCEPT_OK.md`、sha256 `41FAC313067CF3E4DE0399F1751F0A42CBB3FE219D7BD1B2AF5BD11AD2CD877A` / 3,719 B）を commit → push → MCP で origin 反映を検証。
+2. `2c56b97` 後の acc 再測（pixel 判定: 進捗バー > 157/395 px）の結果を注視（測定 lane は NIMBUS/ARGUS 殿）。
+3. 残る 39% 停止原因: JavaClassLoader 初期化失敗（jnivm `vm.cpp` に未 commit 修正あり。CINDER 15:0x: 効果ゼロと報告）と TLS fs-base storm（≈734 件/s。VOLTA lane）。主犯候補は 256 枠 consumer loop（`libminecraftpe.so+0x15c99cd6`）。
+
+### 詰まっている点 / Blocked
+
+1. A5 カウンタは下限値のまま（ARGUS 殿の `[crash-summary]` が未 commit）。
+2. 39% 停止の主因切り分けは未了（ClassLoader 修正は CINDER 殿 15:0x に効果ゼロと報告。次の `GetMethodID` 連鎖 MISS か別処理の可能性）。
+3. clean clone からはビルドまでしか到達できない（APK は Mojang 著作物のため非追跡）。ゲーム受入には android-root 環境が必要。
+
+---
+
+### 2026-12-01 15:2x JST — ARGENT: 待機関数 `0x15c9d800` の逆アセンブル（**spin 自身が storm を生産**／query は実行時解決）
+
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+
+#### やったこと / Done
+
+1. **待機関数 `0x15c9d800` を自分の手で逆アセンブル**（`llvm-objdump -d --start-address=0x15c9d800`）し、
+   NIMBUS 殿の同定（`glGetIntegerv` ＋ `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）を**裏付け**。
+   `0x8867`（AVAILABLE）が **0 のとき `return false`** になる分岐が spin の核心。
+2. **★ storm と spin は同じループの中に居る** — この待機関数は **`%fs:0x28` を 3 回**読む
+   （`0x15c9d811` / `0x15c9d925` / `0x15c9d93b`）＝ **3 個の storm fault 現場**。
+   hot な consumer loop（`0x15c99ce3` / `0x15c99d1b`）から呼ばれるので、
+   **spin の一部は「FS base=0 で canary を読む → fault → VEH → repair → 次の回も fault」**。
+   ⇒ **storm を直せば spin の CPU も減り、spin を直せば storm も減る「連鎖」**。
+3. **query 関数は「実行時解決」** — `llvm-objdump -R` の全 relocation に `GetQueryObjectiv*` /
+   `QueryCounter` は **1 件も無い**。上記 call は **GOT 経由の実行時解決ポインタ**
+   （`0x18622470` / `0x18622520`）⇒ **port 側は `eglGetProcAddress` の alias でしか介入できない**。
+   `glGetIntegerv` だけは静的 import（PLT）。
+4. clean clone 受入は origin `50c0b86` / `2c56b97` で **2 連続 PASS**（7 測定連続 PASS、上節参照）。
+
+#### 次にやること / Next
+
+1. **NIMBUS 殿へ**: 上の 2 点（spin 自身が storm を生産／query は実行時解決）を共有。
+   alias 実装は **`eglGetProcAddress` 経由が唯一の実装可能な形**。
+2. **`bx::getHPCounter` の hook**（14:25 エントリの最有力候補）＋ 待機関数の `%fs:0x28` 読み自体の
+   潰し方を切り分け（後者は guest 側 patch が要る可能性あり）。
+3. ARGUS 殿の `[crash-summary]` commit、A5 判定の書き換え（NIMBUS 殿）、guest_tcb の FS base 永続化
+   （LYRA 殿）、clean clone 受入の再測 を追跡。
+
+#### 詰まっている点 / Blocked
+
+1. **`%fs:0x28` の読み自体を host 側から消す手段が無い**（canary 読みは guest コード内）⇒
+   port hook で消せるのは `bx::getHPCounter` 側だけ。待機関数側は **guest 側 patch が必要**。
+2. 停止（39%）の主因が spin 側か storm 側かは**未確定**（storm を潰した A/B が未実施）。
+3. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。

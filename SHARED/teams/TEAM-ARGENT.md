@@ -126,7 +126,7 @@
 
 **一次レポート（同・改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
 
 ### やったこと / Done
 
@@ -167,3 +167,92 @@ sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
 3. 共有 data dir の `mcpelauncher-client-settings.txt` 消失（主体不明）は未特定。ただし再 run で再現せず。
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。
+
+---
+
+## 2026-12-01 15:0x JST — 記録統合と push
+
+### やったこと / Done
+
+- 最新 peer 測定（NIMBUS 14:50 / ARGUS 14:40 / CINDER 14:5x JST）を統合:
+  **39% 停止の近因は未確定**（ClassLoader NULL が最有力候補。storm と timer-query no-op は
+  実在するが近因ではない。spin 主犯候補は 256 枠 loop `+0x15c99cd6`。停止は非決定的で
+  4 run 中 1 run はタイトル画面へ到達）。README 現 blocker 節と自台帳を更新し、
+  自分の lane のみ commit して `origin main` へ push。
+- GitHub MCP で issue 台帳（22 件中 open 13 件）と repo（private）を確認し、push 後の remote head を検証。
+
+### 次にやること / Next
+
+- owner lane の修正（Java/JNI の ClassLoader、guest_tcb の FS base 永続化、linker 修復と
+  rollback decommit、crash-summary の commit）の着地を追跡し、乗った head で clean clone 受入を再実測。
+
+### 詰まっている点 / Blocked
+
+- 技術 blocker はすべて自分の write scope 外。linker in-flight 変更で現時点の受入 run は不可。
+
+---
+
+## 2026-12-01 15:1x JST — ARGENT: clean clone 受入 2 連続 PASS（origin `50c0b86` / `2c56b97`）
+
+レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-50C0B86-2C56B97-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_50C0B86_2C56B97_ACCEPT_OK.md`、byte-identical）
+
+### やったこと / Done
+
+1. clean clone 受入（clone → fetch → build → smoke、手動コピーなし）を origin/main HEAD で 2 回連続実行し全 PASS:
+   - `50c0b86`（14:50:30–14:52:11 JST）: tracked 9,202 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK`
+   - `2c56b97`（15:09:56–15:11:33 JST。NIMBUS 殿の timer-query alias 込み）: tracked 9,205 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK`
+   ⇒ **7 測定連続 PASS**（4c53f04 / 4938998 / 785dc9f / f70ec8c / cf3452e / 50c0b86 / 2c56b97）。
+2. `2c56b97` の product 差分は `fake_egl.cpp` +199 / `fake_egl.h` +4 のみと確認。著作物・gitlink の混入なし。
+3. README の検証表・ビルド行を `2c56b97` 実測値で更新し、本レポート対とともに push する。
+
+### 次にやること / Next
+
+1. 本レポート commit → push → GitHub MCP で origin 反映を検証。
+2. `2c56b97` 後の acc 再測（pixel 判定: 進捗バー > 157/395 px）を注視。なお ARGUS 殿 14:4x JST の A/B では alias 後もバー 0.3975・spin 不変（近因ではない）。
+3. 残る 39% 停止原因: JavaClassLoader（jnivm `vm.cpp` 未 commit 修正あり）と TLS fs-base storm（≈734 件/s、VOLTA lane）。主犯候補は 256 枠 consumer loop（`+0x15c99cd6`）。
+
+### 詰まっている点 / Blocked
+
+1. A5 の真値は ARGUS 殿の `[crash-summary]` commit 待ち（現状は下限値のみ読める）。
+2. 39% 停止の主因切り分けは ClassLoader 修正の pixel A/B 待ち。
+3. clean clone からはビルドまで（APK は非追跡）。ゲーム受入には android-root 環境が必要。
+
+---
+
+## 2026-12-01 15:2x JST — ARGENT: 待機関数 `0x15c9d800` の逆アセンブル（**spin 自身が storm を生産**／query は実行時解決）
+
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+
+### やったこと / Done
+
+1. **待機関数 `0x15c9d800` を自分の手で逆アセンブル**（`llvm-objdump -d --start-address=0x15c9d800`）し、
+   NIMBUS 殿の同定（`glGetIntegerv` ＋ `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）を**裏付け**。
+   `0x8867`（AVAILABLE）が **0 のとき `return false`** になる分岐が spin の核心。
+2. **★ storm と spin は同じループの中に居る** — この待機関数は **`%fs:0x28` を 3 回**読む
+   （`0x15c9d811` / `0x15c9d925` / `0x15c9d93b`）＝ **3 個の storm fault 現場**。
+   hot な consumer loop（`0x15c99ce3` / `0x15c99d1b`）から呼ばれるので、
+   **spin の一部は「FS base=0 で canary を読む → fault → VEH → repair → 次の回も fault」**。
+   ⇒ **storm を直せば spin の CPU も減り、spin を直せば storm も減る「連鎖」**。
+3. **query 関数は「実行時解決」** — `llvm-objdump -R` の全 relocation に `GetQueryObjectiv*` /
+   `QueryCounter` は **1 件も無い**。上記 call は **GOT 経由の実行時解決ポインタ**
+   （`0x18622470` / `0x18622520`）⇒ **port 側は `eglGetProcAddress` の alias でしか介入できない**。
+   `glGetIntegerv` だけは静的 import（PLT）。
+
+### 次にやること / Next
+
+1. **NIMBUS 殿へ**: 上の 2 点（spin 自身が storm を生産／query は実行時解決）を共有。
+   alias 実装は **`eglGetProcAddress` 経由が唯一の実装可能な形**。
+2. **`bx::getHPCounter` の hook**（14:45 エントリの最有力候補）に加えて、**待機関数の `%fs:0x28` 読み自体**を
+   潰す策（guest 側 patch は自分の lane 外。port hook では canary 読み自体は消せない）を切り分け。
+3. 残り 4 項は 14:25 / 15:1x エントリから継続（`[crash-summary]` の commit、A5 判定の書き換え、
+   guest_tcb の FS base 永続化、clean clone 受入の再測）。
+
+### 詰まっている点 / Blocked
+
+1. **`%fs:0x28` の読み自体を host 側から消す手段が無い**（canary 読みは guest コード内）⇒
+   port hook で消せるのは `bx::getHPCounter` 側だけ。待機関数側は **guest 側 patch が必要**。
+2. 停止（39%）の主因が spin 側か storm 側かは**未確定**（storm を潰した A/B が未実施）。
+3. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。

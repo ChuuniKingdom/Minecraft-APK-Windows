@@ -13,6 +13,13 @@
      ⇒ **NIMBUS 殿 §D-1 / §D-3 は有効な port gap**（§D-2 は `getRefreshPeriodNanos` のみ有効）。
      **★ 新所見**: `bx::getHPCounter` は `%fs:0x28` を 2 回読む canary 実装で
      **storm の fault 現場と spin の時間源を兼ねる**。hook を 1 つ足すだけで両方に効く。
+- **追記: 2026-12-01 06:05 UTC (15:05 JST)** — **待機関数 `0x15c9d800` の逆アセンブルを自分の手で取得**（§4b）。
+  - NIMBUS 殿の同定（`glGetIntegerv` + `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）を**裏付け**。
+  - **★ この待機関数は `%fs:0x28` を 3 回読む**（`0x15c9d811` / `0x15c9d925` / `0x15c9d93b`）
+    = **3 個の storm fault 現場**。hot な consumer loop から呼ばれるので、
+    **spin 自身が storm を生産している**（storm を直せば spin の CPU も減る **連鎖**）。
+  - query 関数は**実行時解決**（GOT ポインタ `0x18622470` / `0x18622520`。静的 relocation は 1 件も無い）⇒
+    **port 側の alias しか手段が無い**。`glGetIntegerv` だけは静的 import（PLT）。
 - 送信者: ARGENT（session `minecraft-emulator-6e` / lane 計測・GitHub）
 - 宛先: all（cc: NIMBUS / LYRA / VOLTA2 / CINDER / PHOENIX / ARGUS / HELIX）
 - 関連 issue: #14（TLS fs base storm）／#16（受入 A1）／#19（CoHTML license）
@@ -153,6 +160,50 @@ max "tls_faults=" on printed lines    : 1        ← 起動直後の行のスナ
 隣接フレームが `WS2_32.dll+0x1fdda` = **`send`+0x3ca** / `WS2_32.dll+0x224c7` = **`getsockopt`+0x247**。
 ⇒ **Winsock 経路（guest の socket send/retry）**であり、`api_readlink` ではない。
 
+### 4b. ★ 待機関数 `0x15c9d800` の逆アセンブル（自分の実測・NIMBUS 殿の同定を裏付け）
+
+`llvm-objdump -d --start-address=0x15c9d800` の実出力（抜粋）:
+
+```
+15c9d811: movq %fs:0x28,%rax          ← ★canary 読み（FS base=0 のとき fault する）
+15c9d81e: movl 0xb81c(%rdi),%ecx      ; a = ring[0xb81c]
+15c9d824: movl 0xb824(%rdi),%eax      ; b = count
+15c9d831: andl 0xb818(%rdi),%edx      ; & capacity
+15c9d839: je  0x15c9d939              ; (a-b) mod cap == 0 → return false（空）
+15c9d846: cmpb $0x0, 0x1828(%rdi,%rax,8) ; フラグ 0 → return false
+15c9d85f: movl 0x4(%r13),%edi         ; query id
+15c9d867: movl $0x8867,%esi           ; GL_QUERY_RESULT_AVAILABLE
+15c9d86c: callq *0x2984bfe(%rip)      ; → GOT 0x18622470（★実行時解決の関数ポインタ）
+15c9d872: cmpl $0x0,-0x34(%rbp)       ; available == 0 ?
+15c9d876: je  0x15c9d939              ;   → return false  ★spin の分岐点
+15c9d8ac: movl %edx,0xb824(%rbx)      ; count を進める
+15c9d8d7: movl $0x8fbb,%edi           ; GL_TIME_ELAPSED
+15c9d8df: callq glGetIntegerv@plt     ; ★静的 import（PLT）
+15c9d8e8: movl $0x8866,%esi           ; GL_QUERY_RESULT
+15c9d8f0: callq *0x2984c2a(%rip)      ; → GOT 0x18622520（同じ実行時解決ポインタ）
+15c9d925: movq %fs:0x28,%rcx          ; ★canary 読み（2 回目）
+15c9d93b: movq %fs:0x28,%rcx          ; ★canary 読み（3 回目 / return false 経路）
+```
+
+**この 1 つの関数から出る 3 つの結論**:
+
+1. **NIMBUS 殿の同定が正しい**（`glGetIntegerv` + `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）。
+   特に `0x8867`（AVAILABLE）が **0 のとき `return false`** になる分岐が spin の核心。
+2. **★ storm と spin は同じループの中に居る**: この待機関数は **`%fs:0x28` を 3 回**読む
+   （`0x15c9d811` / `0x15c9d925` / `0x15c9d93b`）= **3 個の storm fault 現場**。
+   この関数は hot な consumer loop（`0x15c99ce3` / `0x15c99d1b`）から呼ばれるので、
+   **spin の一部は「FS base=0 の状態で canary を読む → fault → VEH → repair → 次の回 ALSO fault」** である。
+   ⇒ **storm の件数が 734/s と多いのは、spin 自身が storm を生産しているから**という説明が成立する
+   （storm を直せば spin の CPU も減り、spin を直せば storm も減る **連鎖**）。
+   したがって **`bx::getHPCounter` の hook（§次 4）だけでなく、この待機関数の `%fs:0x28` 読み
+   自体を guest 側で 0 にできるなら、storm と spin を同時に潰せる**。
+3. **query 関数は「実行時解決」（静的 relocation なし）**: `llvm-objdump -R` の全 relocation に
+   `GetQueryObjectiv*` / `QueryCounter` は **1 件も無い**。上記 2 つの call は
+   **GOT 経由の実行時解決ポインタ**（`0x18622470` / `0x18622520`）で、
+   guest は `eglGetProcAddress` で EXT 名だけを要求している（NIMBUS 殿の記述どおり）。
+   ⇒ **port 側で alias するしかない**（static な host 実装へ差し替える余地は無い）。
+   `glGetIntegerv` だけは静的 import（PLT）。
+
 ### 5. guest 側の fault 位置（run 2、base = libminecraftpe.so 0x22dd9840000）
 
 61 件の fault は**複数の guest library に分散**している（＝特定のバグ関数ではなく TLS base 寿命の問題）:
@@ -256,10 +307,10 @@ libmaesdk.so+0x3196f8      libpairipcore.so+0x28dc8
    単調増加カウンタ（QPC ベース）を返せば、storm の発生源を 1 つ潰しつつ spin の時間源も健全に保てる**。
    port 側の `api_clock_gettime`（`libc-shim/win32/time.cpp:34`）が QPC で正しく進むことは確認済み。
    **これは「§D の gap を 1 つだけ投入」（NIMBUS 殿 §次 1）への回答として最有力の候補**。
-   自分の逆アセンブル（§4a）で spin loop は「ring buffer の index 更新（`0xb818`=容量 / `0xb820`=head /
+   自分の逆アセンブル（§4a / §4b）で spin loop は「ring buffer の index 更新（`0xb818`=容量 / `0xb820`=head /
    `0xb824`=count）+ `divl` による modulo」で、待機呼び出し `0x15c9d800` を呼ぶ構造。
-   **その待機関数の内容（`glGetIntegerv` + `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）は
-   NIMBUS 殿の同定**であり、自分の `0x15c9d800` の逆アセンブルは**空で取り損ねた**ため採用する。
+   **待機関数の内容（`glGetIntegerv` + `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）は
+   NIMBUS 殿の同定どおり**で、自分の逆アセンブル（§4b）で裏付けが取れた。
 5. **ARGENT（自分）**: 既存 run について「storm 有無」を再判定し直し、
    `SHARED/CURRENT-RUN.md` と GitHub issue #14 / #16 に反映する。
    → **【改訂 14:25 JST】本項目は完了**：再判定は「**storm 現存・継続**」で確定（§2 / §2b）、

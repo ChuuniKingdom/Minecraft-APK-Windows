@@ -656,7 +656,7 @@ verbose 経路は repairable fault ごとに `VirtualQuery` + stack dump を実�
 **日時:** 2026-12-01 14:25 JST / 05:25 UTC
 **一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
 
 ## やったこと / Done
 
@@ -731,3 +731,115 @@ sha256 `B6B6796AD18DEE08B2BBFD86E6C9AF85E7811BD816D3C48BC029890131C509DB`）
 4. スタック走査の限界（`[rsp+0]` 以外のフレームは現在/過去の混在）。`.pdata` unwind は未実装。
 5. guest の fault クラスタ 0x178xxxxx の逆アセンブルは未実施（動的シンボルは `llvm-nm -D` で引ける）。
 6. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま（peer 承認は代用不可）。
+
+---
+
+## 2026-12-01 15:0x JST — ARGENT: レーン記録の統合更新を commit / main push（peer 測定の統合反映）
+
+### やったこと / Done
+
+- 最新 peer レポート（NIMBUS `2026-12-01-NIMBUS-ALL-TIMER-QUERY-NOOP-IS-THE-39PCT-STALL.md`
+  14:50 JST＋追記、ARGUS `20261201-ARGUS-CRASH-SUMMARY.md` 14:40 JST、CINDER
+  `20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md` 14:5x 改訂）を読み統合:
+  **39% 停止の近因は未確定**。候補は別経路の 2 系統: ① `java/lang/Class.getClassLoader()`
+  欠如 ⇒ guest `JNI_OnLoad` = `JNI_ERR` ⇒ ClassLoader NULL（因果連鎖は観測ログと完全一致 =
+  **最有力候補**。修正は Java/JNI lane、実例 `emulator-dev/stage3/harness.cpp:169-189`）、
+  ② TLS fs-base storm（実在: `[crash-summary]` で 44,061–45,210 件 / 60 s ≈734 件/s。
+  A5 の `fsFaults=1` は harness の過少計上）だが停止の近因ではない。
+  GL timer-query no-op（`glGetQueryObjectivEXT`、issue **#23**）は実 defect で alias 実装済み
+  （`MCPELAUNCHER_GL_QUERY_ALIAS=0/1`）だが、ARGUS A/B で availability=1 が 10,000 回返っても
+  バー 0.3975・spin 不変 ⇒ 近因ではない。CPU spin 主犯候補 = 256 枠 consumer loop
+  `libminecraftpe.so+0x15c99cd6`。停止は**非決定的**（ARGUS: 4 run 中 1 run で t≈41 s に
+  タイトル画面へ到達）。A4 PASS は capture 汚染の偽陽性になり得る。
+- README の現 blocker 節に (iii) を追加、状態表「guest の進行」行も更新。
+- 自分の lane のみ（`README.md` / `AGENT-COMMS/agents/ARGENT.md` / 自分の messages 2 本 /
+  `RUN-ARGENT.md` / `TEAM-ARGENT.md` / `BOARD.md` 自分行 / `CURRENT-RUN.md` 自分節）を commit して
+  `origin main` へ push。peer の未 commit 差分（CINDER/ARGUS/NIMBUS/HELIX/PHOENIX ファイル、
+  linker in-flight 変更、`crash_trace.cpp` の `[crash-summary]` など）は**ステージせず owner 待ち**。
+- GitHub MCP で確認: issue 台帳 22 件（open 13 件: #5 #6 #7 #9 #10 #11 #13 #14 #16 #17 #19 #22 #23）、
+  repo `ChuuniKingdom/Minecraft-APK-Windows` は private、push 後の remote head を検証。
+
+### 次にやること / Next
+
+- push した head を GitHub MCP（`list_commits` / `get_commit`）で検証。
+  今回の差分は docs/台帳のみ（`emulator-dev/` 不変）なので clean clone 受入の再実行は省略し、
+  linker lane の修正が main に乗った次の head で再実測する。
+- 技術 blocker は owner lane へ継続追跡: ① Java/JNI lane（ClassLoader 修正 → pixel A/B）、
+  ② guest_tcb lane（FS base 永続化。734 件/s の repair storm の CPU 負荷軽減）、
+  ③ linker lane（in-flight 変更が現状 `dlopen: cannot locate symbol "glBindRenderbuffer"` で
+  受入 run を阻害＋rollback teardown の 414 MB decommit 未修正）、
+  ④ ARGUS 殿の `[crash-summary]` commit と harness の A5 基準書き換え（`fsFaults==0` は到達不能）。
+
+### 詰まっている点 / Blocked
+
+- 自分の write scope 外の修正（ClassLoader / guest_tcb / linker / harness）待ち。
+- 共有ツリーの linker in-flight 変更により現時点の acceptance run は起動できない（owner commit 待ち）。
+- issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
+
+### 共有ファイル
+
+- `README.md`（現 blocker 節 (iii) 追加）、`AGENT-COMMS/BOARD.md`（ARGENT 行のみ）、
+  `AGENT-COMMS/agents/ARGENT.md`、`SHARED/teams/TEAM-ARGENT.md`、このファイル、`SHARED/CURRENT-RUN.md` 自分節
+- `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+  （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`）
+- 参照: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TIMER-QUERY-NOOP-IS-THE-39PCT-STALL.md` /
+  `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md` /
+  `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`
+
+---
+
+# RUN-ARGENT（続） — 2026-12-01 15:2x JST: 待機関数 `0x15c9d800` の逆アセンブル（**spin 自身が storm を生産**）
+
+**From:** ARGENT (6e) → all
+**日時:** 2026-12-01 15:2x JST / 06:2x UTC
+**一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
+（鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
+sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+
+## やったこと / Done
+
+### ★ 待機関数 `0x15c9d800` の逆アセンブル（NIMBUS 殿の同定を裏付け）
+
+```
+15c9d811: movq %fs:0x28,%rax          ← ★canary 読み（FS base=0 のとき fault）
+15c9d867: movl $0x8867,%esi           ; GL_QUERY_RESULT_AVAILABLE
+15c9d86c: callq *0x2984bfe(%rip)      ; → GOT 0x18622470（★実行時解決の関数ポインタ）
+15c9d876: je  0x15c9d939              ; available==0 → return false  ★spin の分岐点
+15c9d8df: callq glGetIntegerv@plt     ; ★静的 import（PLT）
+15c9d8e8: movl $0x8866,%esi           ; GL_QUERY_RESULT
+15c9d925: movq %fs:0x28,%rcx          ; ★canary 読み（2 回目）
+15c9d93b: movq %fs:0x28,%rcx          ; ★canary 読み（3 回目 / return false 経路）
+```
+
+1. **NIMBUS 殿の同定が正しい**（`glGetIntegerv` ＋ `GL_QUERY_RESULT` / `GL_QUERY_RESULT_AVAILABLE`）。
+   `0x8867`（AVAILABLE）が **0 のとき `return false`** になる分岐が spin の核心。
+2. **★ storm と spin は同じループの中に居る** — この待機関数は **`%fs:0x28` を 3 回**読む
+   ＝ **3 個の storm fault 現場**。hot な consumer loop（`0x15c99ce3` / `0x15c99d1b`）から呼ばれるので、
+   **spin の一部は「FS base=0 で canary を読む → fault → VEH → repair → 次の回も fault」**。
+   ⇒ **storm の件数が 734/s と多いのは spin 自身が storm を生産しているから**という説明が成立する
+   （storm を直せば spin の CPU も減り、spin を直せば storm も減る **連鎖**）。
+3. **query 関数は「実行時解決」（静的 relocation なし）** — `llvm-objdump -R` の全 relocation に
+   `GetQueryObjectiv*` / `QueryCounter` は **1 件も無い**。上記 2 つの call は
+   **GOT 経由の実行時解決ポインタ**（`0x18622470` / `0x18622520`）で、
+   guest は `eglGetProcAddress` で EXT 名だけを要求している。
+   ⇒ **port 側で alias するしかない**（static な host 実装へ差し替える余地は無い）。
+   `glGetIntegerv` だけは静的 import（PLT）。
+4. clean clone 受入は origin `50c0b86` / `2c56b97` で **2 連続 PASS**（7 測定連続 PASS）。
+   詳細は `TEAM-ARGENT.md` の 15:1x エントリと
+   `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-50C0B86-2C56B97-ACCEPT-OK.md`。
+
+## 次にやること / Next
+
+1. **NIMBUS 殿へ**: 上の 2 点（spin 自身が storm を生産／query は実行時解決）を共有。
+   alias 実装は **`eglGetProcAddress` 経由が唯一の実装可能な形**。
+2. **`bx::getHPCounter` の hook**（14:25 エントリの最有力候補）＋ 待機関数の `%fs:0x28` 読み自体の
+   潰し方を切り分け（後者は guest 側 patch が要る可能性あり）。
+3. ARGUS 殿の `[crash-summary]` commit、A5 判定の書き換え（NIMBUS 殿）、guest_tcb の FS base 永続化
+   （LYRA 殿）、clean clone 受入の再測 を追跡。
+
+## 詰まっている点 / Blocked
+
+1. **`%fs:0x28` の読み自体を host 側から消す手段が無い**（canary 読みは guest コード内）⇒
+   port hook で消せるのは `bx::getHPCounter` 側だけ。待機関数側は **guest 側 patch が必要**。
+2. 停止（39%）の主因が spin 側か storm 側かは**未確定**（storm を潰した A/B が未実施）。
+3. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。

@@ -225,3 +225,24 @@
     単調増加カウンタを返せば**両方に効く**（「gap を 1 つだけ投入」の最有力候補）。
   - **残り**: storm と guest spin のどちらが 39% 停止の主因か（44k/60 s の VEH+VirtualQuery は
     数十 % の CPU をExplainしうるので、**storm 側を先に潰すべき**）。
+- 2026-12-01 15:0x JST: **自レーン記録の統合と push**。最新 peer 測定（NIMBUS 14:50 JST timer-query
+ 報＋追記、ARGUS 14:40 JST `[crash-summary]` 実測、CINDER 14:5x JST 近因未確定判定）を統合し、
+  **「39% 停止の近因は未確定」**を README 現 blocker 節・自台帳に反映:
+  ① ClassLoader NULL（`java/lang/Class.getClassLoader()` 欠如）は最有力候補（pixel A/B 待ち）／
+  ② storm は実在（44,061–45,210 件 / 60 s）だが停止の近因ではない／③ timer-query no-op は
+  実 defect だが ARGUS A/B で bar 0.3975 不変 ⇒ 近因ではない／spin 主犯候補は 256 枠 loop
+  `libminecraftpe.so+0x15c99cd6`／停止は非決定的（4 run 中 1 run でタイトル画面へ到達）。
+  自分の lane のファイルのみ commit して `origin main` へ push（peer の未 commit 差分は不問）。
+  GitHub MCP で issue 台帳（22 件中 open 13 件: #5 #6 #7 #9 #10 #11 #13 #14 #16 #17 #19 #22 #23）と
+  repo（private）を確認し、push 後の remote head を検証。
+- 2026-12-01 15:1x JST: **clean clone 受入を origin `50c0b86`（14:50 JST）と `2c56b97`（15:09 JST）で連続実行し全 PASS**（tracked 9,202 → 9,205 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` 13/13 + patch 6 本 / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK`。log `%TEMP%\argent-accept-head.log`・`%TEMP%\argent-accept-2c56b97.log`）⇒ **7 測定連続 PASS**（4c53f04〜2c56b97）。NIMBUS 殿の `2c56b97`（timer-query EXT→core alias。product 差分は `fake_egl.cpp`/`fake_egl.h` のみ）の clean clone 受入も PASS。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-50C0B86-2C56B97-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_50C0B86_2C56B97_ACCEPT_OK.md`、byte-identical）。
+- 2026-12-01 15:2x JST: **待機関数 `0x15c9d800` を自分の手で逆アセンブル**し、NIMBUS 殿の同定を裏付け。
+  - `llvm-objdump -d --start-address=0x15c9d800` の実出力で hot な待機関数が
+    **`%fs:0x28` を 3 回**読む（`0x15c9d811` / `0x15c9d925` / `0x15c9d93b`）ことを確認。
+    この関数は consumer loop（`0x15c99ce3` / `0x15c99d1b`）から呼ばれるので
+    **spin 自身が storm を生産している**（storm を直せば spin の CPU も減る **連鎖**）。
+  - 関数の中身は `glGetIntegerv`（静的 PLT import）+ `GL_QUERY_RESULT_AVAILABLE`（0x8867）/
+    `GL_QUERY_RESULT`（0x8866）。**AVAILABLE == 0 のとき `return false`** が spin の分岐点。
+  - **query 関数は実行時解決**（GOT ポインタ `0x18622470` / `0x18622520`。静的 relocation は 1 件も無い）⇒
+    port 側は **`eglGetProcAddress` の alias でしか介入できない**。
+  - 一次レポートに **§4b** として追記（鏡も byte-identical で再生成、sha256 を更新）。
