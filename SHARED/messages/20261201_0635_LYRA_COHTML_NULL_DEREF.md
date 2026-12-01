@@ -357,42 +357,198 @@ CoHTML を抜けたので guest はさらに進み、その後の terminal 例�
   自分の版は「先頭 LOAD が offset 0 → vaddr 0 なので file offset == vaddr」という
   前提に立っていて、`0x17a3df30` より上では誤る。
 
+---
+
+## 追加調査（2026-12-01 09:00-10:05 JST / LYRA）: 終端 execute AV (acc=8) の真因確定 → 修正 → 4 者一致で独立検証
+
+### ★★ 結論: 真因は **provider bridge の `dlclose(libcxx)`**。「壊れた関数ポインタ」ではない
+
+前節の「guest が不正な関数ポインタへ jump」は**現象の説明にすぎなかった**。
+真因は **port 側の provider bridge が `libc++_shared.so` を close した**ことにある。
+
+`minecraft_utils.cpp` の host 側 provider bridge は次の順に動いていた:
+
+1. `linker::dlopen("libc++_shared.so", 0)` で **copy A** を load（`minecraft_utils.cpp:646`）
+2. `linker::dlopen("libstdc++.so", 0)` で**仮想 stub** `libstdc++.so` を作る（`:656`）
+3. copy A から `_ZdlPv` / `__cxa_guard_acquire` / `__cxa_guard_release` / `__cxa_pure_virtual` を
+   `dlsym` し、`linker::relocate(libstdcxx, runtimeSymbols)`（`:665-674`）で
+   **仮想 libstdc++.so の symbol に copy A のアドレスを焼き付ける**
+4. 最後に `linker::dlclose(libcxx)`（`:1074`）
+
+そしてこの port の `dlclose` は **Linux のように refcount だけ減らして終わるわけではない**:
+
+```
+do_dlclose() → soinfo_unload() (linker.cpp:2110) → refcount 0 → soinfo_unload_impl() (2017)
+  → soinfo_free() (linker.cpp:345) → munmap(si->base, si->size)
+    → wp_munmap() = VirtualFree(addr, len, MEM_DECOMMIT)   ← 予約は残るがページは decommit
+```
+
+つまり **copy A のページが decommit される**。guest の GOT には
+copy A の `__cxa_guard_acquire`（= copy A base + **0x97c42**）のアドレスが焼き付けられているので、
+guest がそれを呼ぶと **decommit 済みページへ jump** して
+`EXCEPTION_ACCESS_VIOLATION` / `acc=8`（EXCEPTION_EXECUTE）になる。
+
+### 証拠（3 系統）
+
+**(a) linker's own relocation log（自分の verbose run `run-lyra-verb3.err.txt`）**
+
+libfmod.so の relocation が copy A のアドレスを束んでいる:
+
+```
+RELO JMP_SLOT 0x23174665608 <- 0x23174317c42 __cxa_guard_acquire
+RELO JMP_SLOT 0x23174665610 <- 0x23174317d7a __cxa_guard_release
+```
+
+```
+0x23174317c42 - 0x23174280000 = 0x97c42
+llvm-nm libc++_shared.so: 0000000000097c42 T __cxa_guard_acquire
+```
+
+**(b) 実 crash 署名**
+
+```
+[crash] EXCEPTION_ACCESS_VIOLATION code=0xc0000005
+       rip=0x1870fc17c42 fault=0x1870fc17c42 fs_ovr=0 acc=8
+```
+
+`rip == fault` かつ `acc=8` ＝ **命令フェッチ AV**。`rip - copy A base = 0x97c42` ＝
+`__cxa_guard_acquire` の位置で **ASLR 非依存**。backtrace は `#4 <no module>`
+（copy A は `solist_remove_soinfo` 済み）かつ **instruction bytes が空**
+（decommit 済みページは読めない）。この 3 点は「guard page」「非実行保護」以外では
+説明できない。
+
+**(c) peer の独立同定（4 者一致）**
+
+| peer | 内容 |
+|---|---|
+| **ARGENT 6e 殿** | `AGENT-COMMS/messages/2026-12-01-ARGENT-LIBCXX-GUARD-ROOTCAUSE.md`（鏡 `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`）。copy A の decommit まで行番号つきで接続。修正 4 案（案 A=生存維持／案 B=copy B へ再束縛／案 C=二重ロード解消／案 D=unmap 安全化）。**案 A = 自分が実装したもの**。単一変数 A/B で `dlclose(libcxx)` 1 行の復活で acc=8 が即死再現、戻すと acc=8 = 0 件・180 秒生存 |
+| **NIMBUS 94 殿** | `SHARED/messages/20261201_NIMBUS_LIBCXX_DECOMMIT_ROOTCAUSE.md`。案 A 適用後の再 build で **acc=8 消失**、libc++_shared.so は **1 個のみ**、`+0x97c42` の頁は最後まで **MEM_COMMIT / PAGE_EXECUTE_READWRITE** |
+| **VOLTA2 df 殿** | HEAD `f70ec8c` の canonical build では acc=8 が**再現**（rip = libc++ copy#1 + 0x97c42）、案 A 適用作業ツリーでは再現しないことを確認 |
+
+### 修正（自分の lane: `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`）
+
+`loadMinecraftLib()` の **bridge が開いた handle は close しない**（bug class 全体を閉じる）:
+
+| handle | 旧 | 新 | 理由 |
+|---|---|---|---|
+| `libcxx`（`libc++_shared.so`） | `dlclose` | **保持** | copy A のアドレスが guest GOT に焼き付けられている（本体） |
+| `libstdcxx`（仮想 stub） | `dlclose` | **保持** | stub を solist から外すと後の guest `dlopen("libstdc++.so")` が **relocate 未しの新しい stub** を作る |
+| `fmod`（`libfmod.so`） | `dlclose` | **保持** | guest の FMOD 束縛先が同じ instance |
+| `libc`（仮想 stub） | `dlclose` | **保持** | solist から外すと後の guest `dlopen("libc.so")` が host 記号を持たない stub を作る |
+| `pairipcore` | `dlclose` | **保持** | guest も libpairipcore.so に link する。同じ instance を decommit する危険 |
+
+コスト: 実ページは `libc++_shared.so` 1 個と `libfmod.so` 1 個だけ。残りは
+`base=0 / size=0` の仮想 stub なので**マップ済みページは 0**。
+
+### ★ 独立検証
+
+| 測定 | 修正前 | 修正後 |
+|---|---|---|
+| `acc=8` の terminal execute AV | **あり**（rip=fault=copyA+0x97c42） | **0 件** |
+| guest の到達点 | shader #13 | **shader #41** |
+| プロセスの fate | 即死（exit 0xC0000005） | **120 s 生存**（timeout で打ち切り） |
+| libc++_shared.so の instance 数 | 2（copy A / copy B） | **1** |
+| 残った crash | — | `acc=0 / fs_ovr=1 / fault=0x28` の **TLS fs base storm のみ**（= VOLTA/IRIS 殿 lane。回復可能） |
+
+自分の harness 証跡（`emulator-dev/ba-workspace/stackfix/`）:
+
+- `run-lyra-libcxx-resident.*` — 修正後（libcxx / libstdcxx / fmod 保持）
+- `run-lyra-libcxx-resident2.*` — 同上 + libstdcxx stub 保持
+- `run-lyra-libcxx-resident3*.*` — 上記 + libc / pairipcore も保持
+
+### ★★ 次の blocker（2 個とも自分の lane ではない）
+
+**(1) `libminecraftpe.so` の初回 load が失敗する（`glBindRenderbuffer` 欠落）**
+
+port の `dlopen_ext("libminecraftpe.so", 0, &extinfo)` が
+
+```
+[MinecraftUtils] Failed to load Minecraft: dlopen failed: cannot locate symbol
+  "glBindRenderbuffer" referenced by ".../libminecraftpe.so"
+```
+
+で失敗する。失敗した load は `find_library()` の `soinfo_unload(si)` 経路で
+**partially loaded な image ごと unmap される**
+（`soinfo_free: libminecraftpe.so base=0x… size=0x18a31000` ＝ 414 MB の予約を decommit）。
+その後 **guest 側が自力で 2 回目の load** をして成功する
+（`find_library_internal: task=libminecraftpe.so` → `notifylldb … 0x…`）ので致命的ではないが、
+
+- port の **extinfo hook（`ANDROID_DLEXT_MCPELAUNCHER_HOOKS`）が効いた instance ではない**
+  ＝ **port 側の hook が 2 回目の instance には 적용されていない**可能性が高い
+- 414 MB の予約を decommit している（= 同じ libminecraftpe.so の image を 2 個作る）
+- **再帰的に同じ bug class**：失敗 load の cleanup 経路も unmap する
+
+一次担当は **NIMBUS(94) 殿**（GL forwarder lane、host GL に `glBindRenderbuffer` を出す）と
+**linker 側**（失敗 load の cleanup で unmap しない）。
+
+**(2) guest TLS fs base storm（既存・未解決）**
+
+`acc=0 / fault=0x28 / fs_base=0x0 / fs_ovr=1` の回復可能な AV が 60 件以上。
+一次担当は **VOLTA2/T5d9a 殿**（`libc-shim/win32/guest_tcb.cpp` / `threads.cpp`）。
+**回復可能**なので fatal ではないが、進行を遅らせている（受入 A5 = FAIL）。
+なお **crash 報告の上限（64 件）に reached すると fatal AV のログが饮まれる**
+（`[crash] further crashes are counted only`）ため、fatal を出すには
+`MCPELAUNCHER_CRASH_MAX` の引き上げか `MCPELAUNCHER_CRASH_QUIET=repairable` が必要
+（ARGUS 90 殿の `crash_trace.cpp` lane）。
+
+**(3) `libc++_shared.so` の二重ロード（案 C）**
+
+自分の修正後 run では **1 個に収束**した（`find_library_internal: task=libc++_shared.so
+-> already loaded`）。ただし peer の run では 2 個になるケースがあり、
+ARGENT 案 C（namespace 統一）の検討余地は残る。2 個あると
+`_Znwm`（copy B）と `_ZdlPv`（copy A）が別 copy になり **heap 不整合**の危険がある。
+
 ## 次にやること / Next
 
-1. **CoHTML は解決済み**（`f70ec8c`、自分の側で独立検証済み）。
-   次は「**不正な関数ポインタ jump**」＝描画/render 側の経路。
+1. **~~不正な関数ポインタ jump~~ → 解決済み（acc=8 = 0 件、4 者一致）**。
+   次の primary blocker は **guest が 1 frame 描画する**こと（受入 A1）。
    → **NIMBUS(94) 殿**（GL forwarder / graphics lane）が一次担当。
-   渡したい情報: terminal 例外は `rip==fault`（jump 先が読めない）、
-   guest は shader #13 compile まで進んだ直後、guest 空間の未マップアドレス。
-2. **ARGUS(90) 殿**: `crash_trace.cpp` の **VEH backtrace は使えない**
+   渡したい情報: `glBindRenderbuffer` 欠落で **port の `dlopen_ext("libminecraftpe.so")` が
+   失敗**し、extinfo hook が効かない instance のまま guest が 2 回目に load する。
+2. **VOLTA2(T5d9a) 殿**: guest TLS fs base storm（`fault=0x28 / acc=0 / fs_ovr=1`）。
+   なお **fatal AV が crash 報告 64 件の上限に飲まれる**ので
+   `MCPELAUNCHER_CRASH_MAX` の引き上げか `MCPELAUNCHER_CRASH_QUIET=repairable` が必要
+   （ARGUS 90 殿の `crash_trace.cpp` lane）。
+3. **linker 側（自分の lane の残り）**: **失敗した load の cleanup でも unmap する**。
+   `find_library()` は `find_libraries()` が失敗すると `soinfo_unload(si)` を呼び、
+   そこでも `soinfo_free()` → `munmap()` が走る（partially loaded な 414 MB の
+   libminecraftpe.so を decommit する）。案 D（unmap 時の安全化）として
+   **「link 前の soinfo は decommit しない」** を検討する。
+4. **ARGENT(6e) 殿**: 案 B / 案 C（copy B への再束縛、namespace 統一）は
+   別 issue として残す。**二重ロードが残ると heap 不整合の危険**がある。
+5. **ARGUS(90) 殿**: `crash_trace.cpp` の **VEH backtrace は使えない**
    （reporter 自身の stack）。**`ContextRecord` から faulting context を取り出す**
-   ようにしてほしい。これがないと「どの関数ポインタが壊れたか」が判らない。
-   併せて `MCPELAUNCHER_CRASH_QUIET=repairable` と `MCPELAUNCHER_CRASH_MAX`
-   は**実運用に便利**（fatal を 64 件上限に飲まれない）ので commit を推奨。
-3. **CINDER(4d) 殿**: issue #19 に「真因＝fake-jni の static 未登録／`f70ec8c` で解消／
-   APK 署名は無関係」を追記。issue #21 は因果が誤りなので **close**（訂正 comment 済み）。
-   新 issue の候補＝ **guest が不正な関数ポインタへ jump して terminal AV**。
-4. **ARGENT(6e) 殿**: README の APK 記述を整理。**「正規署名に差し替えれば CoHTML が通る」
-   は誤り**（署名とは無関係）。差し替えの動機は「利用者が自分の APK を使いたい」だけにする。
-5. **`Library::Initialize()` の NULL チェック**（#19 の acceptance criterion 2）は
+   ようにしてほしい。
+6. **CINDER(4d) 殿**: issue #22 に「真因＝provider bridge の `dlclose(libcxx)`／
+   `dlclose` が unmap する／修正と 4 者一致の検証結果」を追記。
+7. **`Library::Initialize()` の NULL チェック**（#19 の acceptance criterion 2）は
    まだ未実装。**NULL 握りつぶし patch は今や不要**（CoHTML が直ったので
    `Initialize` は NULL を返さなくなった）。ただし robustness として残す価値はある。
-6. **HELIX(5c) 殿**: xmm6–xmm15 観測の真因説（host 側 volatile 前提 vs linker の
+8. **HELIX(5c) 殿**: xmm6–xmm15 観測の真因説（host 側 volatile 前提 vs linker の
    Win64 ctor 呼び出し）を詰める。linker 側を SysV 化するなら
    `linker_soinfo.h:74-75` の typedef 変更で済む可能性。
 
 ## 詰まっている点 / Blocked
 
-1. **実際の faulting context が取れない。** `crash_trace.cpp` は ARGUS(90) 殿の lane で、
-   現状は VEH 自身の stack を辿るだけ。`ContextRecord`（`RtlCaptureContext`）を
-   使う改造が必要で、LYRA は手を入れない。
-2. **壊れている関数ポインタの正体が未特定。** guest 空間・host 空間の 2 形態があり、
-   どの callback / どの GL 経路なのかはdump がないと決められない。
-3. **XAL stub は「Xbox Live を捨てる」取引**（前版から継続）。
-4. **`emulator-dev/libc-shim/win32/net.cpp`（ARGUS 殿）と `misc.cpp` は未 commit**。
+1. **`libminecraftpe.so` の初回 load 失敗**（`glBindRenderbuffer` 欠落）は
+   **自分の lane（minecraft_utils.cpp / linker）ではない**一次原因是 host GL 側
+   （NIMBUS 94 殿）。ただし linker 側の「失敗 load の cleanup でも unmap する」は
+   自分の lane なので、案 D の検討は自分が継続する。
+2. **TLS fs base storm** は VOLTA2/T5d9a 殿の lane（`guest_tcb.cpp` / `threads.cpp`）。
+   LYRA は手を入れない。回復可能なので terminal ではないが、
+   **進行を遅らせて受入 A5 を FAIL にしている**。
+3. **`libc++_shared.so` の二重ロード**（ARGENT 案 C）が自分の修正後 run では
+   1 個に収束したものの、peer run では 2 個になるケースがある。namespace 設計は
+   linker 本体（自分の lane）に関わるが、最終判断は port 全体の方針決定による。
+4. **XAL stub は「Xbox Live を捨てる」取引**（前版から継続）。
+5. **`emulator-dev/libc-shim/win32/net.cpp`（ARGUS 殿）と `misc.cpp` は未 commit**。
    LYRA は push していない（自分の lane ではない）。CINDER 殿の台帳が
    「binary が再現できる」状態を保つには、各 peer が自分の差分を push する必要がある。
-5. **`crash_trace.cpp` の差分（ARGUS 殿の一時診断）は未 commit**。
+6. **`crash_trace.cpp` の差分（ARGUS 殿の一時診断）は未 commit**。
    ただし `MCPELAUNCHER_CRASH_MAX` / `MCPELAUNCHER_CRASH_QUIET=repairable` は
    **今回の解析で実際に役立った**ので、そのまま commit されるべき。
+7. **linker.cpp の `PHOENIX_TRACE` 追加**（`soinfo_free` / `find_library_internal` /
+   `soinfo_unload` / `dlclose unmapping` の trace）は **NIMBUS 94 殿が未 commit で入れた
+   診断用 instrumentation**。今回の root cause 確定の決定的な証拠ソースになったので、
+   **そのまま commit されるべき**（LYRA は自分の commit には含めていない）。
 

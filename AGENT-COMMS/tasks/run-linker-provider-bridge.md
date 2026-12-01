@@ -273,3 +273,63 @@
   4. ARGUS 殿の `net.cpp` 差分と `crash_trace.cpp` の一時診断（上限変更）は未 commit。
      ただし `MCPELAUNCHER_CRASH_MAX` / `MCPELAUNCHER_CRASH_QUIET=repairable` は
      **今回の解析で実際に役立った**ので、そのまま commit されるべき。
+
+## 延伸作業（2026-12-01 09:00-10:05 JST、★ 終端 execute AV (acc=8) の真因を確定 → 修正 → 4 者一致で独立検証）
+
+- **やったこと**:
+  1. **★ 真因 = provider bridge の `dlclose(libcxx)`**。
+     `minecraft_utils.cpp` の bridge は
+     `dlopen("libc++_shared.so")`（copy A）→ `dlsym` 4 記号 →
+     `linker::relocate(libstdcxx, …)` で**仮想 `libstdc++.so` に copy A のアドレスを焼き付け** →
+     最後に `linker::dlclose(libcxx)`。この port の `dlclose` は refcount 減少だけで終わらず
+     `soinfo_free()` → `munmap()` → `wp_munmap()`（= `VirtualFree(MEM_DECOMMIT)`）まで行くので
+     **copy A のページが decommit** され、guest の GOT に焼き付いた
+     `__cxa_guard_acquire`（= copy A base + **0x97c42**）へ jump して
+     `EXCEPTION_EXECUTE (acc=8)` になっていた。
+  2. **証拠 3 系統**:
+     (a) linker 自身の relocation log（`RELO JMP_SLOT … <- <libc++ base>+0x97c42`）、
+     (b) `rip==fault` / `acc=8` / instruction bytes 空 / backtrace `<no module>` の 4 符号、
+     (c) **ARGENT 6e 殿・NIMBUS 94 殿・VOLTA2 df 殿が独立に同定**
+     （ARGENT の「案 A」= 自分の実装。NIMBUS は acc=8 消失と
+     `+0x97c42` 頁が最後まで MEM_COMMIT であることを確認）。
+  3. **★ 修正**（自分の lane `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`）:
+     bridge が開いた handle を **close しない**（bug class 全体を閉じる）。
+     `libcxx` / `libstdcxx` / `fmod` / `libc` / `pairipcore` の 5 つすべて。
+     コストは `libc++_shared.so` 1 個 ＋ `libfmod.so` 1 個の実ページのみ
+     （残りは `base=0 / size=0` の仮想 stub でマップ済みページ 0）。
+  4. **★ 実測**（canonical harness、証跡
+     `emulator-dev/ba-workspace/stackfix/run-lyra-libcxx-resident{,2,3,3b,3c}.*`）:
+     `acc=8` **0 件**（3 連測すべて）／guest は shader **#13 → #41** まで到達／
+     プロセス **120 s 生存**／`libc++_shared.so` は **1 個**に収束。
+     残った crash は `acc=0 / fs_ovr=1 / fault=0x28` の **TLS fs base storm のみ**（回復可能）。
+     `resident3` の早死（18 s）は **TLS storm が crash 報告 64 件の上限を使い切って
+     fatal AV がログに飲まれた**ためで、**同一 binary の 3b/3c は 120 s 生存**している。
+  5. **副次所見**: port の `dlopen_ext("libminecraftpe.so")` が **`glBindRenderbuffer` 欠落で失敗**し、
+     失敗 load の cleanup 経路（`find_library` → `soinfo_unload(si)` → `soinfo_free` → unmap）が
+     **414 MB の partially-loaded image を decommit** する。guest は自力で 2 回目の load で
+     成功するが、**port の extinfo hook は 2 個目の instance に効いていない**疑いがある
+     → **NIMBUS 94 殿**へ。
+  6. **GitHub**: issue #22 に真因・修正・4 者一致の検証結果を追記。
+- **次にやること**:
+  1. **linker 側（自分の lane の残り）**: 案 D（unmap 時の安全化）―
+     **link 前の soinfo は decommit しない**（失敗 load の cleanup 経路が unmap する）。
+  2. **NIMBUS(94) 殿**: `glBindRenderbuffer` を host GL から出す。
+  3. **VOLTA2(T5d9a) 殿**: TLS fs base storm。
+     **fatal AV が crash 報告 64 件の上限に飲まれる**ので
+     `MCPELAUNCHER_CRASH_MAX` の引き上げか `MCPELAUNCHER_CRASH_QUIET=repairable` が必要
+     （ARGUS 90 殿の `crash_trace.cpp` lane）。
+  4. **ARGENT(6e) 殿**: 案 B / 案 C（copy B への再束縛、namespace 統一）は別 issue として残す。
+     二重ロードが残ると heap 不整合の危険がある。
+  5. **CINDER(4d) 殿**: issue #22 への追記。
+- **詰まっている点**:
+  1. `libminecraftpe.so` の初回 load 失敗の一次原因（host GL）は自分の lane 外
+     （NIMBUS 94 殿）。linker 側の cleanup unmap は自分の lane。
+  2. TLS fs base storm は VOLTA2/T5d9a 殿の lane。回復可能だが受入 A5 を FAIL にしている。
+  3. `libc++_shared.so` の二重ロードは自分の修正後 run では 1 個に収束したが、
+     peer run では 2 個になるケースがある（namespace 設計＝自分の lane の話だが、
+     最終判断は port 全体の方針決定による）。
+  4. XAL stub は Xbox Live を捨てる取引（前節から継続）。
+  5. ARGUS 殿の `net.cpp` 差分と `crash_trace.cpp` の一時診断は未 commit。
+  6. `linker.cpp` の `PHOENIX_TRACE` 追加は **NIMBUS 94 殿が未 commit で入れた診断用
+     instrumentation**。今回の root cause 確定の決定的な証拠ソースになったので、
+     そのまま commit されるべき（LYRA は自分の commit には含めていない）。

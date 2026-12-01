@@ -256,3 +256,32 @@
   - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
     の「追加調査（2026-12-01 08:40 JST）」節。
   - GitHub: #19 に真因を追記、#21 を撤回 comment 付きで close、#22 を新規起票。
+- 2026-12-01 10:05 JST: **★ 終端 execute AV (acc=8) の真因を確定 → 修正 → 4 者一致で独立検証**。
+  - **真因**: port 側の provider bridge が `libc++_shared.so` を **close していた**。
+    `minecraft_utils.cpp` の bridge は `dlopen("libc++_shared.so")`（copy A）→
+    `dlsym` 4 記号 → `linker::relocate(libstdcxx, …)` で**仮想 `libstdc++.so` に copy A の
+    アドレスを焼き付け** → 最後に `linker::dlclose(libcxx)`。この port の `dlclose` は
+    refcount 減少だけで終わらず、`soinfo_free()` → `munmap()` → `wp_munmap()`
+    （= `VirtualFree(MEM_DECOMMIT)`）まで行くので **copy A のページが decommit** され、
+    guest の GOT に焼き付いた `__cxa_guard_acquire`（= copy A base + **0x97c42**）へ jump して
+    `EXCEPTION_EXECUTE (acc=8)` になっていた。
+  - **証拠**: (a) linker 自身の relocation log（`RELO JMP_SLOT … <- <libc++ base>+0x97c42`）、
+    (b) `rip==fault` / `acc=8` / instruction bytes 空 / backtrace `<no module>` の 4 符号、
+    (c) **ARGENT 6e 殿・NIMBUS 94 殿・VOLTA2 df 殿が独立に同定**（ARGENT の「案 A」= 自分の実装）。
+  - **修正**（自分の lane `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`）:
+    bridge が開いた handle を **close しない**（bug class 全体を閉じる）。
+    `libcxx` / `libstdcxx` / `fmod` / `libc` / `pairipcore` の 5 つすべて。
+    コストは `libc++_shared.so` 1 個 ＋ `libfmod.so` 1 個の実ページのみ（残りは仮想 stub で
+    マップ済みページ 0）。
+  - **実測**: `acc=8` **0 件**（3 連測すべて）／guest は shader **#13 → #41** まで到達／
+    プロセス **120 s 生存**／`libc++_shared.so` は **1 個**に収束。
+    残った crash は `acc=0 / fs_ovr=1 / fault=0x28` の **TLS fs base storm のみ**（回復可能）。
+    証跡 `emulator-dev/ba-workspace/stackfix/run-lyra-libcxx-resident{,2,3,3b,3c}.*`。
+  - **副次所見**: port の `dlopen_ext("libminecraftpe.so")` が **`glBindRenderbuffer` 欠落で失敗**し、
+    失敗 load の cleanup 経路（`find_library` → `soinfo_unload(si)` → `soinfo_free` → unmap）が
+    **414 MB の partially-loaded image を decommit** する。guest は自力で 2 回目の load で
+    成功するが、**port の extinfo hook は 2 個目の instance に効いていない**疑いがある
+    → **NIMBUS 94 殿**（host GL に `glBindRenderbuffer`）へ。
+  - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
+    の「追加調査（2026-12-01 09:00-10:05 JST / LYRA）」節
+    （鏡 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`、byte-identical）。
