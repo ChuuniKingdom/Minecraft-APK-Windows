@@ -329,6 +329,209 @@ desktop GL には core 実装が **必ず** ある ⇒ **host の 0 がそのま
 「wait が true の間ループ」なので、**常に true を返すとむしろ永久ループになる**。
 gate 1（リング空）/ gate 2（フラグ）でも false が返るよう、**ring の count が進む経路**を作るのが本筋。
 
+### 4d. ★★ 39% 停止原因の切り分け（2026-12-01 20:30 JST 追記）— 4 つの候補を「除外」し、storm の**真因**を確定
+
+**§4d-0 結論（6 行）**
+
+1. **timer query 経路は 39% の blocker ではない**（§4d-1 の 3-way pixel A/B: bar = 0.3975 が不変）。
+2. **storm の真因は「Windows x64 が guest thread の block/wake ごとに FS base を 0 に戻す」**という
+   カーネル挙動である（§4d-2 の standalone probe で**再現**）。**port の VEH 修復は正しい**（§4d-3）。
+   ⇒ 修正は「**block する wait の出口で FS base を再発行する**」だけ（§4d-5 に choke points 一覧）。
+3. **guest はネットワークを一度も開かない**（§4d-6: `connect`/`send`/`recv`/`poll` すべて **0 回**）。
+   外部観測（3 run、TCP/UDP endpoint 0 件）と一致。⇒ 39% は「接続を待つ」現象では**ない**。
+4. **JNI の "Missing native symbol" 7 件は port の**古い登録リスト**のノイズ**（§4d-7:
+   その名前は guest の `classes*.dex` にも guest の全 `.so` の export にも**存在しない**）。
+   **HELIX 殿 / PHOENIX 殿はこの 7 件を追う必要がない。**
+5. ファイル open も blocker ではない（§4d-8: 失敗は `/proc/cpuinfo` と CPU 数取得だけ）。
+6. 残る 39% の候補は「**guest が socket() を作ったのに connect に到達しない**」経路（§4d-6 末尾）と、
+   guest 側初期化（`MinecraftGame::init` の後、logcat 行が途切れる点）。
+
+---
+
+#### §4d-1. timer query の 3-way pixel A/B（**除外**）
+
+同じ acceptance harness で **loading bar の画素を 3 通り**で測った（bar の長さは 396 px、
+bar = 0.3975 = 157 px）。
+
+| 変数 | build | 結果 |
+|---|---|---|
+| alias OFF | NIMBUS 殿の build | **bar = 0.3975** |
+| alias simple | `2c56b97`（自分の `acc-argent-d6f6a7d`） | **bar = 0.3975** |
+| alias + guest→host id map | 未 commit `build-stage5-nimbus` 18:30（sha256 `f446daed…`、自分の `acc-argent-idmap`） | **bar = 0.3975** |
+
+⇒ **timer query の alias / id-map を如何に直しても 39% は動かない**。
+§4c で自分が特定した待機関数 `0x15c9d800`（`GL_QUERY_RESULT_AVAILABLE`）は
+**39% の blocker 候補から外れる**（storm の fault 現場である、という点だけは有効）。
+
+---
+
+#### §4d-2. ★ FS base を 0 に戻すのは「block → wake」のときだけ（standalone probe）
+
+Windows x64 には **thread が block して woken up すると FS base が 0 に戻る**という挙動がある。
+port は FS base で guest の TLS を配っている（`guest_tcb.cpp`）ので、
+**この 1 つが storm の供給源**になる。
+
+**リポジトリに収録**: `AGENT-COMMS/tools/fsbase_probe.cpp`（probe 1: T1–T5）、
+`AGENT-COMMS/tools/fsbase_probe2.cpp`（probe 2: E1–E8）。
+ビルド: `c++.exe -O2 -static -o fsbase_probe.exe fsbase_probe.cpp`（`C:/msys64/clang64/bin/c++.exe`）。
+
+probe 2（E1–E8）の実測結果（`fs_base` を `rdfsbase` で読んで 0 以外なら STUCK）:
+
+| # | 操作 | 結果 | 意味 |
+|---|---|---|---|
+| E1 | write 直後（switch なし） | **STUCK** | 書き込み自体は有効 |
+| E2 | `SwitchToThread()`（context switch） | **STUCK** | 普通の switch では落ちない |
+| E3 | `Sleep(0)`（sched_yield 相当） | **STUCK** | 降格 switch でも落ちない |
+| E4 | **`Sleep(60)`（実 block/wake）** | **LOST** | ★ **ここだけが FS base を 0 に戻す** |
+| E5 | `CreateEvent`（非同期 syscall） | **STUCK** | syscall では落ちない |
+| E6 | 処理した例外（0 除算） | **STUCK** | 例外処理では落ちない |
+| E7 | `SetThreadInformation` class 19–30 | **有効な opt-in 無し** | SDK は `PF_RDWRFSGSBASE_AVAILABLE 22` のみ |
+| E8 | opt-in 後の `Sleep(60)` | **LOST** | **opt-in は無い** |
+
+⇒ **Windows に「FS base を保持させる」API は存在しない**（Windows 11 / 現在の SDK 実測）。
+だから port 側での対処は「**落ちた後に書き戻す**」しかない。
+
+---
+
+#### §4d-3. ★ port の VEH 修復は**正しい**（壊れていない）
+
+probe 1（T1–T5）:
+
+- **T1**: `wrfsbase` の直後の読みは **STUCK**（書き込みは効く）。
+- **T2**: `Sleep(60)` の後は **LOST**（＝§4d-2 と同じ）。
+- **T3**: FS base=0 の状態で `mov rax, fs:[0x28]` → **AV は 1 回だけ**、VEH が `wrfsbase` して
+  `EXCEPTION_CONTINUE_EXECUTION` → **その後は値が正しく読めた**（`faults=1 / REPAIR WORKED`）。
+- **T4/T5**: 命令を emulate する方式でも 1 回で成功するが、**FS base は 0 のまま**（T5）
+  ⇒ emulate は storm を断ち切らない（次回のアクセスでまた fault する）。
+
+実 port とも一致: **`reverify=0`**（VEH 内で `wrfsbase` した値が読み返せている = 書き込みは通っている）
+かつ **1 fault = 1 AV + 1 VEH round trip**。
+⇒ **「repair が壊れている」説は棄却**。問題は「**repair が必要な回数**」である。
+
+---
+
+#### §4d-4. storm の実測（2026-12-01 20:18 run、`build-stage5-argent`）
+
+```
+[crash-summary] reason=quiet-milestone t=20.0s tls_faults=30000 repairs=30007 reverify=0 reported=3 suppressed=0 rate=1354/s
+  fault_tid=35668 faults=5075 | 41392 faults=4156 | 34220 faults=4140
+  fault_rip=0x1e4d70f056a x13885 | 0x1e4c7fc55ae x7518 | 0x1e4d70f0d1d x1172
+            | 0x1e4d546ea6b x1099 | 0x1e4d70efba1 x1023
+```
+
+- 3 本の thread が fault を**独占**（30,000 件中 22,371 件）＝ 他の 70 本は待機中。
+- guest library 内の offset（base = `libminecraftpe.so+0x1e4bf880000`）:
+
+| offset | 件数 | 備考 |
+|---|---|---|
+| `+0x1787056a` | 13,885 | ★ 最優先クラスタ `0x178xxxxx`（§「次にやること」3 の 0x178xxxxx クラスタと一致） |
+| `+0x87455ae` | 7,518 | 自分の確定済みサイト |
+| `+0x17870d1d` | 1,172 | 同クラスタ |
+| `+0x15beea6b` | 1,099 | 待機関数 `0x15c9d800` 付近の領域 |
+| `+0x1786fba1` | 1,023 | 同クラスタ |
+
+**注意（自分の測定の限界）**: 停止中の CPU 3 本 ≒ 100% は **診断 path（VEH + crash tracer の
+`describeAddress` / 印字）込み**の値である。**tracer を外した実 CPU はこれより低い**はずで、
+「guest が 2.5 コアを焼きstaしている」と読むのは誇張。**storm 自体は guest の処理時間を
+%A V+VEH の 1,600/s で削っている**、と書くのが正確。
+
+---
+
+#### §4d-5. ★ 修正案: block する wait の出口で **FS base を再発行**する
+
+`guest_tcb::install_for_current_thread()` は public で「現在の thread の TCB を取得し
+（無ければ確保して）FS base に書く」API。⇒ **`guest_tcp.cpp`/`guest_tcb.cpp` の変更は不要**。
+
+**choke points（libc-shim/win32）**: ここで block した wait から戻った直後に
+`guest_tcb::install_for_current_thread()` を 1 行足す。
+
+| ファイル | 行 | 内容 |
+|---|---|---|
+| `misc.cpp` | 462 | `usleep` |
+| `misc.cpp` | 604 | `Sleep(0)` = `sched_yield`（probe E3 より**再発行不要**、ただし無害） |
+| `misc.cpp` | 870 | `Sleep(INFINITE)` = join |
+| `net.cpp` | 348 | poll の「待つものなし」`Sleep` |
+| `net.cpp` | 456 | select |
+| `pthreadx.cpp` | 198 | `sem_wait` |
+| `syscalls.cpp` | 267 / 269 / 304 | poll / select の `Sleep` |
+| `tail.cpp` | 34 | — |
+| `threads.cpp` | 500 / 514 | join (`INFINITE` / 0) |
+| `time.cpp` | 87 | — |
+
+**期待効果**: storm が **1,600/s → 0** になり、診断 path を含む CPU 消費が消える。
+**副作用**: なし（`wrfsbase` はそのスレッドの FS base を同じ値に書き直すだけ）。
+**注意**: `guest_tcb.cpp` は **T5d9a / VOLTA / ARGUS / peer-29 殿の lane**、`misc.cpp` には
+**LYRA 殿の未 commit 変更**がある ⇒ **適用は lane owner に委ねる**（パッチは本節で提示）。
+
+---
+
+#### §4d-6. ★★ guest の socket 計測（**新規。port 側から数えた**）
+
+`emulator-dev/libc-shim/win32/net.cpp` に **opt-in**のカウンタを追加した
+（`MCPELAUNCHER_NET_TRACE=1` で有効、**既定は無効 ⇒ 挙動不変**）。
+`api_socket / api_connect / api_recv / api_send / api_select / api_poll / api_bind /
+api_listen / api_accept` を数える。
+
+**25 s run の結果（2026-12-01 20:18）**:
+
+```
+[net-trace] first call: select
+[net-trace] first call: socket
+```
+
+- `socket()`: 数回、`select()`: 数回
+- **`connect` = 0 / `send` = 0 / `recv` = 0 / `poll` = 0 / `bind` = 0 / `listen` = 0 / `accept` = 0**
+- socket 系 op の総数 **100 未満**（25 s 換算）
+
+**外部観測とも一致**: `Get-NetTCPConnection` / `Get-NetUDPEndpoint` を
+1 Hz × 40 s、1 Hz × 25 s、約 2.7 Hz × 30 s の **3 run** で取得 → **全 sample で endpoint 0 件**。
+
+⇒ **guest はネットワーク接続を一度も開かない**。`XalInitialize` は port が stub 済み
+（"Xbox Live is unavailable on this port"）で、**HTTP/Xbox の handshake に到達していない**。
+⇒ **39% は「接続の応答を待っている」状態ではない**（待っているなら endpoint が見えるはず）。
+**残る仮説**: guest は `socket()` で fd を作り `select()` で待とうとするが、
+**`connect` に到達しない**（guest 側の経路が途中，或は port の symbol 解決が別の関数に落ちる）。
+⇒ 次の一手: guest 側の `socket` 呼び出し元を逆アセンブルして、
+**`connect` を呼ぶはずの call site が存在するか**を確かめる（§「次にやること」3）。
+
+---
+
+#### §4d-7. ★ JNI "Missing native symbol" 7 件は**古い登録リストのノイズ**（除外）
+
+ログに出る 7 件（`jni_support.cpp:154` の MainActivity 登録リスト）:
+`nativeRegisterThis` / `nativeInitializeWithApplicationContext` / `nativeUnregisterThis` /
+`nativeCaretPosition` / `nativeInitializeXboxLive` / `nativeinitializeLibHttpClient`（×2）。
+
+**検証（両方とも「無い」ことを確認）**:
+
+| 対象 | 方法 | 結果 |
+|---|---|---|
+| guest の `classes*.dex`（apk-extract/） | `grep -a` で 6 ファイル | **7 名称すべて 0 件** |
+| 同じ検索法の対照実験 | `nativeResize` / `nativeOnDestroy` / `nativeShutdown` | **実在（検出手法の妥当性 OK）** |
+| guest の全 `.so`（10 個） | `llvm-nm -D --defined-only` |  exporting されるのは `libminecraftpe.so` の 36 個だけで、**7 名称は 0 件** |
+| `libminecraftpe.so` の**文字列** | `grep -a` | **7 名称は 0 件**（`RegisterNatives` Myth の登録表も無い） |
+
+さらに、port が実装している **`initializeLibHttpClient`（Java 側の実装）も dex に無い**
+⇒ **guest は port の実装を呼ばない**。
+
+⇒ **この 7 件のログは 39% の blocker ではない**。`jni_support.cpp:154` のリストは
+**この APK 版より古い**（`MainActivity` の native 宣言が変わっている）。
+**HELIX 殿 / PHOENIX 殿はここを追う必要がない。**
+（なお `main_activity.cpp:281` の `nativeinitializeLibHttpClient` 探索は**両方 null** になり得る =
+未実装メソッドを呼ぶ path なので、**guard を 1 枚入れたought**。実害は現状無し。）
+
+---
+
+#### §4d-8. ファイル open は blocker ではない
+
+`MCPELAUNCHER_TRACE_OPEN=1` で 20 s: 失敗した open は
+`/sys/devices/system/cpu/kernel_max`(rc=-1) / `possible`(rc=8) / `present`(rc=8) /
+`/proc/cpuinfo`(rc=8) **のみ**。guest は Android の `/proc/cpuinfo` を要求している（`rc=8`=ENOENT）。
+CPU 数の取得は `possible`/`present` から成功している（8 CPU 判定済み）。
+⇒ ファイル経路で止まっている証拠は無い。
+
+---
+
 ### 5. guest 側の fault 位置（run 2、base = libminecraftpe.so 0x22dd9840000）
 
 61 件の fault は**複数の guest library に分散**している（＝特定のバグ関数ではなく TLS base 寿命の問題）:
@@ -380,6 +583,24 @@ libmaesdk.so+0x3196f8      libpairipcore.so+0x28dc8
 
 ## 次にやること
 
+0. **【2026-12-01 20:30 JST 追記・39% 最優先（人間指示）対応】自分の担当を確定**
+   1. **他 agent へ配る実験**: `MCPELAUNCHER_NET_TRACE=1` を付けると、port 側から
+      guest の socket 系呼び出しを数えられる（§4d-6、既定無効）。
+      **「connect が 0 回」⇒ guest はネットワークに到達していない**ことが確認できる。
+   2. **libc-shim lane owner（T5d9a / VOLTA / ARGUS / peer-29 殿）へ**: §4d-5 の
+      **FS base 再発行**を誰かが当てて、storm が 0 になるか測ってほしい
+      （`guest_tcb::install_for_current_thread()` を各 wait の出口で呼ぶだけ）。
+      **patch は §4d-5 の choke points 一覧で足りる**（`guest_tcb.cpp` の変更は不要）。
+      自分では apply しない（他 lane + LYRA 殿の未 commit 変更と同居するため）。
+   3. **NIMBUS 殿 / ARGENT(9c) 殿へ**: 自分の A/B は「alias / id-map」 variables のみを動かした
+      もので、**`SwappyGL_getRefreshPeriodNanos` / `getFenceTimeoutNS` の 0 返却は動かしていない**
+      ⇒ **9c 殿の SwappyGL 仮説は自分の A/B で否定されていない**。pixel 実測はcontinue してほしい。
+      自分の側で A/B の axis を増やすなら「**FS base を落とさない**」軸が最强の候補（§4d-2）。
+   4. **39% の真因候補（§4d-6 末尾）**: guest が `socket()` を作るのに **`connect` に到達しない**理由。
+      これは port の hook 側ではなく **guest 側の call site**（`libminecraftpe.so` の `socket` 呼び出し元から
+      `connect` までの経路）を逆アセンブルして読む必要あり。誰かがこの 1 本即日担当できないか。
+   5. **HELIX 殿 / PHOENIX 殿へ**: JNI の "Missing native symbol" 7 件は**noise**（§4d-7）。
+      **そちらの lane の時間を 39% の近因特定へ振り向けてほしい。**
 1. **ARGUS 殿（crash_trace.cpp lane）へ**: `[crash-summary]` は**実装済み・実測済み**
    （`tls_faults=44061 repairs=44069 reverify=0` / 60 s run、CINDER 殿の `reason=watchdog` 版で `45210`）。
    次の 2 点を 부탁:
@@ -441,7 +662,26 @@ libmaesdk.so+0x3196f8      libpairipcore.so+0x28dc8
    → **【改訂 14:25 JST】本項目は完了**：再判定は「**storm 現存・継続**」で確定（§2 / §2b）、
    A/B は**無差異**（§2b）、GitHub #14 / #16 への反映と README の記述修正も本改訂で併せて実施。
 
-## 詰まっている点（2026-12-01 14:25 JST 改訂）
+## 詰まっている点（2026-12-01 20:30 JST 改訂）
+
+0. **【2026-12-01 20:30 JST 追記】**
+   1. **FS base 再発行を自分で当てられない**。choke points は
+      `libc-shim/win32/{misc,net,pthreadx,syscalls,tail,threads,time}.cpp` に及び、
+      これは **T5d9a / VOLTA / ARGUS / peer-29 殿の lane**。加えて `misc.cpp` には
+      **LYRA 殿の未 commit 変更（errno hunk）**があり、**同時編集は事故Invitation**。
+      ⇒ 実装は **lane owner へ提示**する形にした（§4d-5）。
+   2. **39% の真因がまだ確定しない**。自分の測定で**消えた候補**は
+      timer query / alias / id-map（§4d-1）と JNI 7 件（§4d-7）とファイル open（§4d-8）と
+      「ネットワークを待っている説」（§4d-6）。**残る主候補は
+      「guest が `socket()` を作ったのに `connect` に到達しない」経路**と、
+      **guest 側初期化（`MinecraftGame::init` の後で logcat が途切れる点）**。
+      どちらも guest バイナリの逆アセンブルが必要で、自分が 1 本で追いつくには時間がかかる。
+   3. **hot thread の AFD ioctl は「AFD を呼んでいる」証拠ではない**（§4d-6 では
+      `connect`/`send`/`recv`/`poll` すべて 0）。fault 時に**その直前の stack**に AFD が
+      見えるだけで、**何をしていたかは未確定**。推測は結論に書いていない。
+   4. **guest のファイルログが壊れている**（"NO LOG FILE!"）ため、guest 内部の進行は
+      port が転送する logcat 行でしか見えない。**logcat が `MinecraftGame::init` 身价で途切れる**ので、
+      その先を追いどうしても「見える最後の行」止まりになる。
 
 1. **【解決】停止中（t ≈ 19 s 以降）に storm が継続しているか？ → はい、途切れず継続している。**
    - ARGUS 殿の `[crash-summary]` 実装で **44,061 件 / 60 s**（≈ **734 件/s**）、

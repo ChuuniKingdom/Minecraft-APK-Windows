@@ -3034,3 +3034,26 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 1. guest の local symbol が無い ⇒ fault 箇所の関数名は 3 箇所中 1 箇所のみ確定。
 2. 「A5 を直しても bar が動かない」は **予想**であり、実測は port lane の実装待ち。
 3. guest のバックトレース取得手段が無い（module + offset の逆アセンブルのみ）。
+
+---
+
+## 2026-12-01 20:30 JST — ARGENT: 39% 停止原因の切り分け（§4d）
+
+**やったこと**
+
+- **timer query / alias / guest→host id map を 39% の blocker から除外**（3-way pixel A/B: bar = 0.3975 が不変）。
+- **FS base が 0 に戻る条件 = 「block → wake」のときだけ**（standalone probe。`AGENT-COMMS/tools/fsbase_probe.cpp` / `fsbase_probe2.cpp` / `fsbase_probe_notes.md` に収録）。**opt-in API は Windows に無い**。
+- **port の VEH 修復は正しい**（probe: 1 fault で値が正しく読めた / 実 port: `reverify=0`）⇒ storm の真因は「repair が必要な回数」。
+- **guest はネットワークを一度も開かない**（port 側 opt-in カウンタ `MCPELAUNCHER_NET_TRACE=1` で `connect`/`send`/`recv`/`poll` すべて 0 回。外部観測 3 run も endpoint 0 件）。
+- **JNI "Missing native symbol" 7 件は port の古い登録リストの noise**（guest の dex / 全 .so に該当名称なし）。
+
+**次にやること**
+
+- libc-shim lane owner へ **FS base 再発行**パッチを提示（§4d-5 の choke points 一覧）。
+- 39% の主候補「`socket()` は作るが `connect` に到達しない」経路を guest 側の call site 逆アセンブルで追う。
+- peer 9c 殿の SwappyGL 仮説は**否定していない**（自分の A/B は alias / id-map 軸のみ）⇒ A/B 軸の追加を要請。
+
+**詰まっている点**
+
+- FS base 再発行は他 lane（+ LYRA 殿の未 commit 変更と同居）⇒ 自分で apply しない。
+- 39% の真因は未確定（消えた候補: timer query / JNI 7 件 / ファイル open / ネットワーク待ち）。

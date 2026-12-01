@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -23,6 +24,77 @@
 
 namespace shim::win32 {
 namespace {
+
+// ARGENT (2026-12-01): opt-in socket trace.
+//
+// The 39% loading stall leaves three guest threads spinning in AFD ioctls
+// (NtDeviceIoControlFile) while the process itself has no TCP/UDP endpoint
+// at all.  These counters show whether the guest ever asks the port for a
+// socket, and which branch of api_poll() it takes.  Off unless
+// MCPELAUNCHER_NET_TRACE is set to something other than "0", so the default
+// behaviour of the shim is unchanged.
+struct NetTrace {
+    unsigned long long sockets = 0;
+    unsigned long long socket_fail = 0;
+    unsigned long long connects = 0;
+    unsigned long long connect_fail = 0;
+    unsigned long long recvs = 0;
+    unsigned long long sends = 0;
+    unsigned long long selects = 0;
+    unsigned long long binds = 0;
+    unsigned long long listens = 0;
+    unsigned long long accepts = 0;
+    unsigned long long ops = 0;
+    unsigned long long polls = 0;
+    unsigned long long poll_fds = 0;
+    unsigned long long poll_socket_fds = 0;
+    unsigned long long poll_nosocket_branch = 0;  // "nothing to wait for"
+    unsigned long long poll_ready = 0;
+
+    NetTrace() {
+        const char* value = getenv("MCPELAUNCHER_NET_TRACE");
+        enabled = value && *value && strcmp(value, "0") != 0;
+    }
+
+    ~NetTrace() {
+        if (!enabled)
+            return;
+        fprintf(stderr,
+                "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
+                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
+                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
+                sockets, socket_fail, connects, connect_fail, recvs, sends,
+                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                poll_ready);
+        fflush(stderr);
+    }
+
+    bool enabled = false;
+    unsigned int announced = 0;
+
+    void report() const {
+        fprintf(stderr,
+                "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
+                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
+                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
+                sockets, socket_fail, connects, connect_fail, recvs, sends,
+                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                poll_ready);
+        fflush(stderr);
+    }
+
+    // The client is killed (not shut down) when a run ends, so every entry
+    // point announces itself the first time it is used.
+    void announce(unsigned int bit, const char* what) {
+        if (!enabled || (announced & bit))
+            return;
+        announced |= bit;
+        fprintf(stderr, "[net-trace] first call: %s\n", what);
+        fflush(stderr);
+    }
+};
+
+NetTrace g_net_trace;
 
 std::once_flag g_wsa_once;
 
@@ -69,14 +141,20 @@ int fd_of_socket(SOCKET socket) {
 SHIM_SYSV int api_socket(int domain, int type, int protocol) {
     ensure_wsa();
     SOCKET socket = ::socket(domain, type, protocol);
-    if (socket == INVALID_SOCKET) { set_errno_from_wsa(WSAGetLastError()); return -1; }
+    if (socket == INVALID_SOCKET) {
+        if (g_net_trace.enabled) ++g_net_trace.socket_fail;
+        set_errno_from_wsa(WSAGetLastError());
+        return -1;
+    }
     int fd = fd_of_socket(socket);
     if (fd < 0) { closesocket(socket); errno = ENOMEM; return -1; }
+    if (g_net_trace.enabled) { ++g_net_trace.sockets; ++g_net_trace.ops; g_net_trace.announce(2u, "socket"); }
     return fd;
 }
 
 SHIM_SYSV int api_bind(int fd, const void* address, uint32_t length) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.binds; ++g_net_trace.ops; g_net_trace.announce(8u, "bind"); }
     if (::bind(socket_of(fd), static_cast<const sockaddr*>(address), length)) {
         set_errno_from_wsa(WSAGetLastError());
         return -1;
@@ -86,7 +164,9 @@ SHIM_SYSV int api_bind(int fd, const void* address, uint32_t length) {
 
 SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.connects; ++g_net_trace.ops; g_net_trace.announce(4u, "connect"); }
     if (::connect(socket_of(fd), static_cast<const sockaddr*>(address), length)) {
+        if (g_net_trace.enabled) ++g_net_trace.connect_fail;
         set_errno_from_wsa(WSAGetLastError());
         return -1;
     }
@@ -95,6 +175,7 @@ SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
 
 SHIM_SYSV int api_listen(int fd, int backlog) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.listens; ++g_net_trace.ops; g_net_trace.announce(16u, "listen"); }
     if (::listen(socket_of(fd), backlog)) {
         set_errno_from_wsa(WSAGetLastError());
         return -1;
@@ -104,6 +185,7 @@ SHIM_SYSV int api_listen(int fd, int backlog) {
 
 SHIM_SYSV int api_accept(int fd, void* address, uint32_t* length) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.accepts; ++g_net_trace.ops; g_net_trace.announce(32u, "accept"); }
     int length_int = length ? static_cast<int>(*length) : 0;
     SOCKET client = ::accept(socket_of(fd), static_cast<sockaddr*>(address),
                              length ? &length_int : nullptr);
@@ -122,6 +204,7 @@ SHIM_SYSV int api_shutdown(int fd, int how) {
 
 SHIM_SYSV ssize_t api_recv(int fd, void* buffer, uint64_t length, int flags) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.recvs; ++g_net_trace.ops; g_net_trace.announce(64u, "recv"); }
     int result = ::recv(socket_of(fd), static_cast<char*>(buffer),
                         static_cast<int>(length), flags);
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
@@ -130,6 +213,7 @@ SHIM_SYSV ssize_t api_recv(int fd, void* buffer, uint64_t length, int flags) {
 
 SHIM_SYSV ssize_t api_send(int fd, const void* buffer, uint64_t length, int flags) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.sends; ++g_net_trace.ops; g_net_trace.announce(128u, "send"); }
     int result = ::send(socket_of(fd), static_cast<const char*>(buffer),
                         static_cast<int>(length), flags);
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
@@ -310,6 +394,16 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     auto* entries = static_cast<GuestPollFd*>(fds);
     std::vector<WSAPOLLFD> sockets;
     std::vector<size_t> socket_index;
+    if (g_net_trace.enabled) {
+        ++g_net_trace.polls;
+        ++g_net_trace.ops;
+        g_net_trace.poll_fds += count;
+        g_net_trace.announce(1u, "poll");
+        // The client is killed rather than shut down when the acceptance run
+        // ends, so the summary is also printed periodically.
+        if ((g_net_trace.ops % 100) == 0)
+            g_net_trace.report();
+    }
     for (size_t i = 0; i < count; ++i) {
         entries[i].revents = 0;
         if (entries[i].fd < 0)
@@ -319,6 +413,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
             entries[i].revents = static_cast<short>(entries[i].events);
             continue;
         }
+        if (g_net_trace.enabled) ++g_net_trace.poll_socket_fds;
         WSAPOLLFD item = {};
         item.fd = static_cast<SOCKET>(_get_osfhandle(entries[i].fd));
         if (entries[i].events & kPollIn) item.events |= POLLRDNORM;
@@ -345,6 +440,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         }
     } else if (timeout > 0) {
         // Nothing to wait for: honour the timeout instead of returning at once.
+        if (g_net_trace.enabled) ++g_net_trace.poll_nosocket_branch;
         Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
     }
     int ready = 0;
@@ -352,6 +448,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         if (entries[i].revents)
             ++ready;
     }
+    if (g_net_trace.enabled) g_net_trace.poll_ready += (unsigned long long)ready;
     return ready;
 }
 
@@ -392,6 +489,7 @@ void mark_fd(void* set, int fd) {
 
 SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfds, void* timeout) {
     ensure_wsa();
+    if (g_net_trace.enabled) { ++g_net_trace.selects; ++g_net_trace.ops; g_net_trace.announce(256u, "select"); }
     // The guest's fd_set is a POSIX bitmask, Winsock's is a socket array and
     // WSAPoll has no FD_SETSIZE limit, so the bitmask is translated in both
     // directions and the waiting is done with WSAPoll.

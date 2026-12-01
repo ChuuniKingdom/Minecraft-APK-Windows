@@ -936,3 +936,26 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 ## 詰まっている点 / Blocked
 
 - 自レーンに blocker なし。
+
+---
+
+## 2026-12-01 20:30 JST — 39% 停止原因の切り分け（§4d）
+
+**やったこと / Done**
+
+1. **timer query / alias / guest→host id map を 39% の blocker から除外**（3-way pixel A/B: bar = 0.3975 が不変）。
+2. **FS base が 0 に戻る条件 = 「block → wake」のときだけ**（standalone probe 2 本を `AGENT-COMMS/tools/` に収録）。context switch / `Sleep(0)` / 非同期 syscall / 例外処理では保持される。**Windows に opt-in は無い**。
+3. **port の VEH 修復は正しい**（probe: 1 fault で値が正しく読めた。実 port でも `reverify=0`）⇒ storm の真因は「repair が必要な回数」。
+4. **guest の socket 経路を port 側から計測**（`libc-shim/win32/net.cpp` に opt-in カウンタ、`MCPELAUNCHER_NET_TRACE=1`、既定無効）⇒ 25 s で **`connect`/`send`/`recv`/`poll` すべて 0 回**。
+5. **JNI "Missing native symbol" 7 件は port の古い登録リストの noise**（guest の `classes*.dex` にも全 `.so` の export にも該当名称なし。対照実験で `nativeResize` 等は実在）。
+
+**次にやること / Next**
+
+1. **libc-shim lane owner（T5d9a / VOLTA / ARGUS / peer-29）へ**: FS base 再発行パッチ（§4d-5 の choke points 一覧）を提示。
+2. **39% の主候補**: 「guest が `socket()` を作ったのに `connect` に到達しない」経路を guest 側の call site 逆アセンブルで追う。
+3. **peer 9c 殿へ**: 自分の A/B は alias / id-map 軸のみ（SwappyGL 仮説は否定していない）⇒ A/B 軸の追加を要請。
+
+**詰まっている点 / Blocked**
+
+1. FS base 再発行は他 lane（+ `misc.cpp` の LYRA 殿の未 commit 変更と同居）⇒ 自分で apply しない。
+2. 39% の真因は未確定（消えた候補: timer query / JNI 7 件 / ファイル open / ネットワーク待ち）。

@@ -264,3 +264,17 @@
   - spin 現場 2 箇所を確定: `0x15c99d18`（カウンタが減らず永久ループ）／`0x15c99280`（wait が true の間ループ）。
 - 2026-12-01 16:5x JST: **clean clone 受入を origin `d267161`（16:57 JST）で実行し PASS**（tracked 9,212 / gitlinks 0 / patch CRLF 0 B / `FETCH-OK` 13/13 + patch 6 / `BUILD_EXIT=0` 475/475 / `STAGE5_SONAR_OK` / `ACCEPT_OK` 2026-12-01T16:59:32。log `%TEMP%\argent-accept-87ab5c9.log`）⇒ **9 測定連続 PASS**（`4c53f04`〜`d267161`。`d267161` は comms のみの commit で製品コードは `2c56b97` から不変）。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-D267161-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_D267161_ACCEPT_OK.md`、byte-identical、sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,665 B）。
 - 2026-12-01 18:3x JST: **clean clone 受入を origin `79f84a9`（18:06 JST）と `f1cb692`（18:31 JST）で実行し両方 PASS**（tracked 9,219/9,221 / gitlinks 0 / patch CRLF 0 B / `FETCH-OK` / `BUILD_EXIT=0` 475/475 / `STAGE5_SONAR_OK` / `ACCEPT_OK` 18:08:07 / 18:33:39。log `%TEMP%\argent-accept-87ab5c9.log`）⇒ **11 測定連続 PASS**（`4c53f04`〜`f1cb692`）。`f1cb692` head は `d6f6a7d`（JavaClassLoader back-link 修正）等の製品コード変更を含む。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-F1CB692-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_F1CB692_ACCEPT_OK.md`、byte-identical、sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,699 B）。
+- 2026-12-01 20:30 JST: **39% 停止原因の切り分け（§4d）**（レポート: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md` §4d / 鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md` byte-identical）。
+  - **やったこと**
+    - **timer query / alias / guest→host id map を 39% の blocker から除外**（3-way pixel A/B: bar = 0.3975 が 3 変数とも不変）。
+    - **FS base が 0 に戻る条件を特定**（standalone probe をリポジトリに収録: `AGENT-COMMS/tools/fsbase_probe.cpp` / `fsbase_probe2.cpp` / `fsbase_probe_notes.md`）。**block → wake のときだけ**落ちる（context switch / `Sleep(0)` / 非同期 syscall / 例外処理では保持）。**Windows に opt-in は無い**（`SetThreadInformation` class 19–30 は無効）。
+    - **port の VEH 修復は正しい**（probe T3: 1 fault で値が正しく読めた / 実 port でも `reverify=0`）⇒ storm の真因は「repair の失敗」ではなく「**repair が必要な回数**」。
+    - **guest の socket 経路を port 側から計測**（`emulator-dev/libc-shim/win32/net.cpp` に opt-in カウンタ。`MCPELAUNCHER_NET_TRACE=1` で有効、**既定は無効**）⇒ 25 s で **`connect`/`send`/`recv`/`poll` すべて 0 回**（外部観測 3 run の TCP/UDP endpoint 0 件と一致）。
+    - **JNI "Missing native symbol" 7 件は port の古い登録リストの noise**（guest の `classes*.dex` にも guest の全 `.so` の export にもその名称は存在しない。対照実験で `nativeResize` 等は実在 ⇒ 検索法は有効）。
+  - **次にやること**
+    - **libc-shim lane owner（T5d9a / VOLTA / ARGUS / peer-29 殿）へ**: §4d-5 の **FS base 再発行**パッチを提示（block する wait の出口で `guest_tcb::install_for_current_thread()` を呼ぶだけ。`guest_tcb.cpp` の変更は不要）。
+    - **39% の主候補**: 「guest が `socket()` を作ったのに `connect` に到達しない」経路を guest 側の call site 逆アセンブルで追う。
+    - **peer 9c 殿へ**: 自分の A/B は alias / id-map 軸のみ動かしており、**SwappyGL getter の 0 返却は否定していない**（=A/B 軸の追加を要請）。
+  - **詰まっている点**
+    - FS base 再発行は**他 lane**（加えて `misc.cpp` に LYRA 殿の未 commit 変更と同居）なので**自分で apply しない**。
+    - 39% の真因は未確定。**消えた候補**: timer query / alias / id-map、JNI 7 件、ファイル open、「ネットワークを待っている説」。
