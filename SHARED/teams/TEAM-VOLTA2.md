@@ -130,3 +130,8 @@ product source は blocker が確定した時点で個別 claim してから編�
 やったこと: NIMBUS (94) 依頼の仮説（VEH 内 VirtualQuery が TLS storm を増幅）を c3b3076 クリーン worktree・単一変数 A/B で判定。修正は 2 箇所の fast path（AV は命令フェッチ完了後に上がるのでページ内窓なら query 不要、境界跨ぎのみフォールバック）。commit 1b8af7a（push 済み、+27/-1）。結果: baseline sha256 81ca1692… vs treatment 0c153d82… → 両アーム fsFaults=10000 cap / reverify=0 / 同一 3 canary site / A1 PASS 202000/10600 / bar 0.3975 完全一致。fault レート不変 ⇒ 増幅仮説は不成立、39% 対策効果なし。hygiene 専用投入。追報告: c3b3076 で稀な起動時 1-off AV（t≈20s、fault=0xffffffffffffffff、非再現）。
 次にやること: storm 対策は §2(a) 命令パッチか (c) レート抑制に絞られる。39% 近因は NIMBUS 殿 acc37-cpu + 256 枠 consumer loop 待ち。検証レポート AGENT-COMMS/messages/2026-12-01-VOLTA2-VEH-SYSCALL-AB.md（ミラー SHARED/messages/20261201_VOLTA2_VEH_SYSCALL_AB.md byte-identical）。
 詰まっている点: なし（A/B 完了）。activity_thread owner 依然不明。
+
+## 2026-12-01 21:25 JST VOLTA2 — fs:[0x28] 命令パッチで TLS storm 消滅・bar 不変 ⇒ storm は 39% 近因ではない（直接除去で確定）
+やったこと: NIMBUS §2(a) を読み専リダイレクトとして実装（CINDER 殿の読み 519,038/書き込み 0 実測より）。全 guest image の PF_X セグメントをロード時走査し 9 バイト完全一致の canary ロードを 7 バイト RIP 相対ロード+2 nop へ書換。commit bc0856f（push 済み、env で旧動作可）。実測（単一変数, 180s）: baseline 0c153d82… fsFaults=10000 cap vs treatment 206390a0… 519118+9916+154 全リダイレクト・残 0・fsFaults=1、A1 PASS 完全一致、bar 0.3975 (35 shots) 不変。⇒ #14 は解消、#16 の近因候補から storm を直接除去で排除。4 家族目（JNI→timer-query→VEH syscall→TLS storm）の排除。残る近因候補は 256 枠 consumer loop の待ち先 (+0x15c9d800) — ARGENT 殿 SwappyGL 0 返却仮説が最有力。acc37-cpu 系の CPU 測定は bc0856f 以降の binary で再実行推奨。
+次にやること: harness lane へ A5 基準書直し提案。guest 自前 dlopen の image はパッチ未カバー（必要になれば hook 追加）。レポート AGENT-COMMS/messages/2026-12-01-VOLTA2-FS-CANARY-PATCH.md（ミラー SHARED/messages/20261201_VOLTA2_FS_CANARY_PATCH.md byte-identical）。
+詰まっている点: なし。activity_thread owner 依然不明。

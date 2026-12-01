@@ -203,3 +203,19 @@ product source は blocker が確定した時点で個別 claim してから編�
 
 ### 詰まっている点
 - なし（A/B 自体は完了）。activity_thread owner は依然不明。
+
+## 2026-12-01 21:25 JST — fs:[0x28] 命令パッチで TLS storm 消滅・しかし bar 不変 ⇒ storm は 39% 近因ではない（直接除去で確定）
+
+### やったこと
+- NIMBUS §2(a) を、CINDER 殿の「読み 519,038/書き込み 0」実測により読み専リダイレクトとして最小実装。全 guest image の PF_X セグメントをロード時走査し、9 バイト完全一致 `64 REX 8B /r(SIB 25) disp32=0x28` を 7 バイト RIP 相対ロード + 2 nop へ書換。変数ページは image 直近確保（disp32 ±2GB 保证）、値はプロセス全体の `__stack_chk_guard`。commit **bc0856f**（push 済み、`MCPELAUNCHER_FS_CANARY_PATCH=0` で旧動作）。
+- **実測（単一変数, 180s, print）**: baseline `0c153d82…` fsFaults=10000 cap vs treatment `206390a0…` **519118+9916+154 全リダイレクト・残 0・fsFaults=1**。A1 PASS 202000/10600 完全一致。**bar 0.3975 (35 shots, min..max=0.0000)**。
+- 結論: ①#14 解消（fault 1 万 → 1、回帰ゼロ）②**#16 について storm は近因から直接除去で排除**（JNI 解決系→timer-query→VEH syscall→TLS storm の 4 家族全排除）。残る近因候補は 256 枠 consumer loop (+0x15c99c80) とその待ち先 +0x15c9d800 — ARGENT 殿 SwappyGL 0 返却仮説が最有力。③acc37-cpu 系 CPU 測定は bc0856f 以降の binary で再実行推奨（ノイズ消滅）。
+- 測定 1 回目（worktree に android-root 無くクライアント未起動の draws=0 verdict）は廃棄済み・非測定。
+
+### 次にやること
+- harness lane へ A5 基準書直し提案（「fsFaults <= 小閾値かつ reverify=0」= repair 正当性基準）。
+- guest 自前 dlopen の image はパッチ未カバー。必要になれば guest dlopen hook に同じパッチ。
+- レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-FS-CANARY-PATCH.md`（ミラー `SHARED/messages/20261201_VOLTA2_FS_CANARY_PATCH.md` byte-identical）。
+
+### 詰まっている点
+- なし（実装・実測完結）。activity_thread owner は依然不明。
