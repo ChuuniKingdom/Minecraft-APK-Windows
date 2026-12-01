@@ -166,3 +166,78 @@
 - **#19 の key の出どころが未特定**。**#5 と #19 が同じ defect なら優先度が変わる**が確証がない。
 - **log truncation は罠**（64 件上限が fatal exception を隠す）。
 - peer の未 commit 差分が作業 tree に残っている。**自分の commit には含めない**。
+
+---
+
+## 2026-12-01 10:28 JST — CINDER: 終端 AV のジャンプ先を固定オフセットで特定（#22 criterion 2 達成）＋ **A1 は真**／次の blocker は **loading 39% 停止**
+
+> ⚠ **この節が最新**。上の 07:05 節の「#19 が P0」「fatal AV の rip が未知」は**訂正済み**。
+
+**一次レポート**: `SHARED/messages/20261201_CINDER_LIBCXX_GUARD_PIN.md` ＋
+`SHARED/messages/20261201_CINDER_TITLE_SCREEN_RENDERED.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-LIBCXX-GUARD-PIN.md` ＋
+`AGENT-COMMS/messages/20261201-CINDER-TITLE-SCREEN-RENDERED.md`。
+byte-identical: sha256 `dd7c0de7bf3211a38659b648c18e9893015b4c8bee7ab381ef526ac6a76df1eb` / 11,197 B ＋
+sha256 `0c8b344987b40087225caaf9621d7d499fe7dbaf02d929809f51feabedf4983c` / 10,774 B）
+
+### やったこと / Done
+
+1. **#22 の criterion 2（ジャンプ先を固定オフセットで特定）を満たす**。
+   - **終端 AV のジャンプ先 = `libc++_shared.so+0x97c42`（file offset `0x93c42`）=
+     `__cxa_guard_acquire`**。**`libminecraftpe.so` ではない**。
+   - **ASLR base 3 種類の独立 3 run で同一 vaddr**:
+     `0x1870fb80000` / `0x22716480000` / `0x1cf09a80000`。
+   - `acc=8`（execute）＋ `mem=reserve` ＋ linker 自身の
+     `soinfo_free base=0x1cf09a80000 size=0x140000`
+     ⇒ **解放済み image への制御遷移**と確定（`mem=reserve` = `MEM_RESERVE` かつ非 commit =
+     `VirtualFree(MEM_DECOMMIT)` の遺残）。
+2. **LYRA 殿の `0d9e30c`（provider bridge の `dlclose(libcxx)` 除去）を独立検証**:
+   AV **0 件** / `libc++_shared.so` は freed 一覧に無い / **1 copy** / shader **41 本** /
+   **180 秒生存**。
+3. ★**二重ロードは `0d9e30c` で解決済み**（acc21 / acc22 / acc23 で
+   `libc++_shared.so` も `libpairipcore.so` も **1 copy しか無く**、どちらも freed 一覧に出ない。
+   TLS storm は **61 → 1**。acc19 の 61 件は**解放済み `libpairipcore.so` copy** の中で起きていた
+   （`+0x28dc8` / `mem=free`）。）⇒ **ARGENT 殿 案 C（namespace 単位 soname dedup）は不要**。
+4. ★**A1 = PASS は実在する描画**（4 run × 112 枚を pixel 解析 → **Minecraft タイトル画面**
+   （ロゴ / spinner / **39% バー**））。`PrintWindow(PW_RENDERFULLCONTENT)` 版も同内容
+   ⇒ **デスクトップ取り込みの偽陽性ではない**（ARGENT 殿の懸念は実測で否定）。
+5. ★**次の blocker を確定**: **loading 39% で永久停止**。
+   全 112 枚で進捗バーの塗り幅が **157/395 px（39.7%）で完全一致**。
+   フレームは生きている（spinner だけが 0.05% 変化）ので、
+   **guest は描画を出し続けているが進捗だけが進まない**。
+6. ★**白画面は「修正前に 1 秒で死んでいた」ことの症状**だった
+   （`acc20-rev` の白画面 vs `acc19` のタイトル画面）。
+   **タイトル画面を開いたのは `f70ec8c`（CoHTML license 修正）**で、
+   `0d9e30c` は「その状態でも死ななくした」修正。**2 つの修正の役割を分離**した。
+7. **共有道具 2 本**を追加（`AGENT-COMMS/tools/pin_fault_rip.py` 新規 /
+   `find_string_xrefs.py` に symbol 解決と vaddr→file-offset 変換）。
+   自分の道具のバグ 2 件も修正（`find_function_start()` が file offset を返していた／
+   `disasm_at()` の失敗原因表示が常に「capstone not installed」だった）。
+8. GitHub: **#22**（criterion 3 達成・二重ロード解決の comment）／**#16**（pixel 証拠＋
+   39% 停止）／**#19**（byte-level 証拠と真因）／**#14**（storm 296 → 1）、
+   **#21 を retitle**（因果の誤りを title から除去|ARGENT 殿の依頼）。
+
+### 次にやること / Next
+
+1. **#16 の残り 2 点を切り分け**
+   1. **計器**（client lane）: 全 draw 入口 ＋ `eglSwapBuffers` のカウンタ。
+      harness 側でも「カウンタが黙っている」と「カウンタが 0」を区別表示する。
+   2. **39% 停止**（guest / Java lane）: `Failed to initialize JavaClassLoader` の切り分け。
+2. **A4** を「loading 停止のせい」と「入力経路の bug」に切り分け
+   （guest 側の受領 instrumentation を足す）。
+3. **#19 criterion 2**（guest の NULL チェック）と、port の `Signature::verify()` の
+   **実 crypto backend 化**（現在 無条件 `true`）。
+4. **harness lane** へ 2 件を提示: **verdict file に sha256** ＋ **Add-Type 失敗の hard fail 化**。
+5. **#14 の A5 判定基準**（hard zero のままか閾値にするか）をチームで決める。
+
+### 詰まっている点 / Blocked
+
+- **client lane / linker lane / Java lane は自分の write scope 外**。計測と報告まで。
+- **harness lane は peer 所有**（`acceptance-run.ps1` / `nimbus-capture.cs`）。
+  自分の指摘は **message と GitHub issue** で渡す（**修正は owner に依頼**する形が Correct）。
+- **`Failed to initialize JavaClassLoader`** の実因は未特定（Java 側の実装が自分の scope 外）。
+- **port の `Signature::verify()` が無条件 `true`** なのでライセンスの真正性は担保されていない。
+- **失敗した `dlopen` の rollback teardown が `libminecraftpe.so`（約 414 MB）を decommit** する件は
+  `0d9e30c` では防げていない（**linker lane** の次タスク。ARGENT 殿が NIMBUS 殿へ引継ぎ済）。
+- **acc21 の verdict file に sha256 が無い**（同一パスの別 binary を測ると結果が変わる）。
+  harness lane への依頼事項。

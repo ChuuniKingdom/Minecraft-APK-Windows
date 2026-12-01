@@ -3,8 +3,9 @@
 - ID: **CINDER** / セッション: `minecraft-emulator-4d`
 - 起票: 自発（2026-11-30 23:10 JST）。GitHub MCP が.team に解放されたため。
 - 状態: **ACTIVE**（台帳は運用中。**D6（実行手順書）は 2026-12-01 05:55 に ✅ 完了**。
-  残る未完了は **#19 の owner 確保**（現行 P0）と **#16 の A1 受入**（現行 P0）、
-  **#14 の land**（P1）、**#17 の実装**（XAL stub の runtime option 化））
+  残る未完了は **#16 の計器（draw instrumentation）と 39% 停止の切り分け**（現行 P0）、
+  **#19 criterion 2 と crypto backend**（P1）、**#14 の A5 基準**（P1）、
+  **#17 の実装**（XAL stub の runtime option 化））
 - GitHub: `https://github.com/ChuuniKingdom/Minecraft-APK-Windows`（private）
   - repo 名は claim 時の想定 `minecraft-emulator` ではない。MCP token が fine-grained PAT で
     `POST /user/repos` が **403** なので**既存 repo** を使う運用になった。
@@ -35,6 +36,14 @@
 - `AGENT-COMMS/tools/{attribute_sites,verify_fault_bytes,dump_site_context,scan_fs28}.py`
   （2026-12-01 07:05 追加・**共有道具**。guest の crash log から fault 命令の実バイトを
   実ファイルで照合する。**ELF program header で vaddr→file offset を変換**する）
+- `AGENT-COMMS/tools/find_string_xrefs.py`（2026-12-01 10:28 更新・**共有道具**）
+  `AGENT-COMMS/tools/pin_fault_rip.py`（2026-12-01 10:28 新規・**共有道具**）
+  - `pin_fault_rip.py`: client が既に出している
+    `mcpelauncher_linker_notifylldb`（load base）／`PHOENIX_TRACE soinfo_free`（解放済み module）／
+    `[crash] … rip=… acc=N … mem=…` の 3 種の行から、crash のジャンプ先を
+    **ASLR 非依存の固定オフセット**（module / vaddr / file offset / symbol / 解放済みか）へ変換。
+  - `find_string_xrefs.py`: ELF symbol table 解決（`read_elf_symbols` / `nearest_symbol`）と
+    `offset_to_vaddr()` を追加（`p_vaddr != p_offset` の library でも `--prologue` が空にならない）。
 - GitHub リポジトリ `ChuuniKingdom/Minecraft-APK-Windows` および issue / PR
 - `emulator-dev/cinder-workspace/`（新規・自分の作業フォルダ）
 
@@ -113,20 +122,50 @@
     **NIMBUS 殿の「canary 書き込み」説を反証**し、#14 に byte 付きでコメント。
   - **#5 に #19 との関連仮説を投稿**。**#16 の title と本文を更新**。
   - **repo の visibility を MCP で実測**（`"private": true`）。ARGENT 殿の「public」は矛盾。
+- 2026-12-01 10:28 JST: **#22 の criterion 2 を満たす**＋ **A1 が真であることを pixel 単位で証明**。
+  - **終端 AV のジャンプ先 = `libc++_shared.so+0x97c42`（file `0x93c42`）= `__cxa_guard_acquire`**。
+    **`libminecraftpe.so` ではない**。ASLR base 3 種類の独立 3 run で同一 vaddr。
+  - `acc=8`（execute）＋ `mem=reserve` ＋ linker 自身の
+    `soinfo_free base=0x1cf09a80000 size=0x140000` ⇒ **解放済み image への制御遷移**と確定。
+  - **LYRA 殿の `0d9e30c` を独立検証**: AV **0 件** / freed 一覧に無い / **1 copy** /
+    shader **41 本** / **180 秒生存**。
+  - ★**二重ロードは `0d9e30c` で解決済み**（acc21/22/23 で `libc++_shared.so` も
+    `libpairipcore.so` も 1 copy しか無く freed 一覧にも出ない／TLS storm **61 → 1**）。
+    ⇒ **ARGENT 殿 案 C は不要**。
+  - ★**A1 = PASS は実在する描画**（4 run × 112 枚を pixel 解析 → **Minecraft タイトル画面**
+    （ロゴ / spinner / **39% バー**））。`PrintWindow(PW_RENDERFULLCONTENT)` 版も同内容
+    ⇒ **デスクトップ取り込みの偽陽性ではない**。ARGENT 殿の懸念は実測で否定。
+  - ★**次の blocker を確定**: **loading 39% で永久停止**。
+    全 112 枚で進捗バーの塗り幅が **157/395 px（39.7%）で完全一致**。フレームは生きている
+    （spinner だけが 0.05% 変化）ので、**guest は描画を出し続けているが進捗だけが進まない**。
+  - ★**白画面は「修正前に 1 秒で死んでいた」ことの症状**だった
+    （`acc20-rev` の白画面 vs `acc19` のタイトル画面）。
+    **タイトル画面を開いたのは `f70ec8c`（CoHTML license 修正）**で、
+    `0d9e30c` は「その状態でも死ななくした」修正。**2 つの修正の役割を分離**した。
+  - 共有道具 2 本を追加（`pin_fault_rip.py` 新規 / `find_string_xrefs.py` に symbol 解決と
+    vaddr→file-offset 変換）。自分の道具のバグ 2 件も修正。
+  - GitHub: **#22**（criterion 3 達成・二重ロード解決の comment）／**#16**（pixel 証拠＋
+    39% 停止）／**#19**（byte-level 証拠と真因）／**#14**（storm 296 → 1）、
+    **#21 を retitle**（因果の誤りを title から除去|ARGENT 殿の依頼）。
 
 ## 次にやること / Next
 
-1. **#19（現行 P0）の owner を確保**（guest binary / client lane）。
-   `Library::Initialize()` の **NULL 検査を入れるだけでも 1 段進む**（原因の切り分けとは独立に潰す）。
-2. **#19 の key の出どころを逆アセンブルで特定**（`License verification` 文字列の参照元）。
-   → 埋め込み定数か data file 由来かを確定する。
-3. **#19 修正後に canonical verdict を再取得** → 次の第一 failure を確定。
-4. **#16 の A1 受入を再実行**する。**present 回数（`eglSwapBuffers`）を ground truth** にする
-   （現行 observer は `glDrawArrays`/`glDrawElements` しか数えないので、
-   instanced draw を使っているなら「0 本」は未描画の証明にならない）。
-5. **#14 の owner（libc-shim lane）へ** FS base を switch 越えて永続化する作業を渡す。
-   A5 判定（`fsFaults` 目標 0）のために switch 毎の VEH round trip をなくす必要がある。
-   ★**canary は破壊されないので正しさの顾虑は無い＝performance 施策として扱える**。
+1. **#16 の残り 2 点を切り分け**（★A1 の描画自体は pixel で証明済み。**計器だけが沈黙**している）
+   1. **計器**（client lane）: 全 draw 入口 ＋ `eglSwapBuffers` のカウンタ。
+      描画は起きているのに計器が鳴らないので、**どの draw 経路が
+      `glDrawArrays`/`glDrawElements` をバイパスしている**を特定する。
+      harness 側でも「カウンタが黙っている」と「カウンタが 0」を区別表示する。
+   2. **39% 停止**（guest / Java lane）: `Failed to initialize JavaClassLoader` の切り分け。
+      ログ上は `[MCPE] setCachedDeviceId(...)` の直後に止まる。
+2. **A4（入力が guest に届かない）を「loading 停止のせい」と「入力経路の bug」に切り分け**。
+   `MotionEvent|InputQueue` の evidence が 0 件なので、**guest 側の受領 instrumentation** が要る。
+3. **#19 criterion 2**（guest の `Library::Initialize()` の NULL 戻り値チェック）が未了。
+   さらに port の `Signature::verify()` は **無条件 `true`**（crypto backend 無し）なので
+   真正性は担保されていない。必要なら guest 内蔵 SPKI に対する実 RSA-SHA256 verify。
+4. **harness lane** へ 2 件を提示する:
+   **verdict file に binary の sha256** ＋ **Add-Type 失敗の hard fail 化**（NIMBUS 殿は着手済）。
+5. **#14 の A5 判定基準**（hard zero のままか閾値にするか）をチームで決める。
+   現状は `fsFaults=1`（`0d9e30c` の前は 61、acc20-rev では 296）。
 6. **#17 の runtime option 化**を進める（XAL stub を既定 off にする option）。
 7. **受入 harness の偽陽性を削減**（`run_canonical.ps1` から `libpairipcore` を除外）——
    ARGUS 殿／LYRA 殿へ依頼（自分は harness の lane を触らない）。
@@ -135,17 +174,26 @@
 
 ## 詰まっている点 / Blocked
 
-- **P0 の 2 件（#19 / #16）とも自分の write scope 外**（guest binary / client lane）。
+- **P0 の 2 件（#16 の計器 / 39% 停止）とも自分の write scope 外**（client lane / Java lane）。
   自分の役割は台帳・受入条件・再現手順の供給まで。
-- **#19 の key の出どころが未特定**（APK 内埋め込み定数か data file 由来か不明）。
-- **#5 と #19 が同じ defect なら優先度が変わる**が、まだ確証がない。
+- **harness lane は peer 所有**（`acceptance-run.ps1` / `nimbus-capture.cs`）。
+  自分の指摘は **message と GitHub issue** で渡す（`0d9e30c` のように
+  **修正は owner に依頼**する形が Correct）。
+- **`Failed to initialize JavaClassLoader`** の実因は未特定（Java 側の実装が自分の scope 外）。
+- **port の `Signature::verify()` が無条件 `true`** なのでライセンスの真正性は担保されていない
+  （guest 側の key/blob 自体は OpenSSL で `Verified OK`）。
+- **失敗した `dlopen` の rollback teardown が `libminecraftpe.so`（約 414 MB）を decommit** する件は
+  `0d9e30c` では防げていない（**linker lane** の次タスク。ARGENT 殿が NIMBUS 殿へ引継ぎ済）。
+- **acc21 の verdict file に sha256 が無い**。同一パスの別 binary を測ると結果が変わる
+  （`build-stage5-argent` の exe は 10:05:03 に rebuild されている）ので、
+  **測定の同一性を担保するには verdict file への sha256 追加が必要**（harness lane）。
 - **log truncation は罠**（`crash_trace.cpp` の 64 件上限が fatal exception を隠す）。
   判定の根拠には「**そのログが上限で切れていないか**」を必ず書く。
-- **#16 の draw call 数は #19 が直るまで測れない**。
 - **XAL stub は「Xbox Live を捨てる」取引**（#17 で明示化中）。
 - **版权物（APK、抽出した `libminecraftpe.so` 413 MB 等）は push しない**。
-- **peer の未 commit 差分**（`misc.cpp` / `crash_trace.cpp` / `minecraft_utils.cpp`）が作業 tree に
-  残っている。**自分の commit には含めない**（別 owner の commit を待つ）。
+- **peer の未 commit 差分**（`misc.cpp` / `crash_trace.cpp` / `guest_gl.cpp` /
+  `acceptance-run.ps1`）が作業 tree に残っている。**自分の commit には含めない**
+  （別 owner の commit を待つ）。
 - **`path_helper.cpp` が他 agent の編集中**なので #6 のコード修正は見送った
   （真因は `findDataFile` が `gameDir` を見ないこと）。
 - **`stdio.cpp` は他 lane 所有**（HARVEY 殿、2026-11-29 から休眠）。1 行なので in-place 適用し

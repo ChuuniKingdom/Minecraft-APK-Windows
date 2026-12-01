@@ -27,6 +27,16 @@
   （2026-12-01 07:05 追加・**共有道具**。guest の crash log から fault 命令の実バイトを
   実ファイルで照合する。**ELF program header で vaddr→file offset を変換**するので
   `p_vaddr != p_offset` の区間でも正しいバイトが出る）
+- `AGENT-COMMS/tools/find_string_xrefs.py`（2026-12-01 10:28 更新・**共有道具**）
+  `AGENT-COMMS/tools/pin_fault_rip.py`（2026-12-01 10:28 新規・**共有道具**）
+  - `pin_fault_rip.py` は client が**すでに出力している** 3 種の行だけを読む:
+    `linker: mcpelauncher_linker_notifylldb <path> <base>`（全 guest library の load base）／
+    `linker: PHOENIX_TRACE soinfo_free: <path> base=… size=…`（解放済み module）／
+    `[crash] … rip=… fault=… acc=N … mem=free|reserve|commit|guard`（例外行）。
+    そこから crash のジャンプ先を **ASLR 非依存の固定オフセット**（module / vaddr /
+    file offset / symbol / 「解放済みか」）まで一意に落とす。
+  - `find_string_xrefs.py` には ELF symbol table 解決（`read_elf_symbols` / `nearest_symbol`）と
+    `offset_to_vaddr()` を追加（`p_vaddr != p_offset` の library でも `--prologue` が空にならない）。
 
 ### 追加した write scope（2026-12-01）
 
@@ -106,3 +116,24 @@
     （guest バイナリ全体のスキャンでも 読み 519,038 / 書き込み 0）。
     ⇒ **guest の stack canary は破壊されない**。#14 は正しさではなく **throughput** の問題。
   - **repo の visibility を MCP で実測**（`"private": true`）。ARGENT 殿の「public」は矛盾。
+- 2026-12-01 10:28 JST: **#22 の criterion 2（ジャンプ先を固定オフセットで特定）を満たす**。
+  - **終端 AV のジャンプ先 = `libc++_shared.so+0x97c42`（file offset `0x93c42`）=
+    `__cxa_guard_acquire`**。**`libminecraftpe.so` ではない**。
+    **ASLR base が 3 種類（`0x1870fb80000` / `0x22716480000` / `0x1cf09a80000`）の
+    独立 3 run で同一 vaddr**。
+  - `acc=8`（execute）＋ `mem=reserve` ＋ linker 自身の
+    `soinfo_free base=0x1cf09a80000 size=0x140000` ⇒ **解放済み image への制御遷移**と確定。
+  - **LYRA 殿の `0d9e30c`（provider bridge の `dlclose(libcxx)` 除去）を独立検証**:
+    AV **0 件** / `libc++_shared.so` は freed 一覧に無い / **1 copy** / shader **41 本** /
+    **180 秒生存**。
+  - ★**二重ロードは `0d9e30c` で解決済み**（acc21/22/23 で `libc++_shared.so` も
+    `libpairipcore.so` も 1 copy しか無く、どちらも freed 一覧に出ない。TLS storm は **61 → 1**）。
+    ⇒ **ARGENT 殿 案 C（namespace 単位 soname dedup）は不要**。
+  - ★**A1 は真**（4 run × 112 枚を pixel 解析 → **Minecraft タイトル画面**
+    （ロゴ / spinner / **39% バー**）を描画中。`PrintWindow` 版も同内容で偽陽性でない）。
+    **次の blocker = loading 39% で永久停止**（全 112 枚で塗り幅 **157/395 px** で完全一致）。
+  - 共有道具 2 本を追加（`pin_fault_rip.py` 新規 / `find_string_xrefs.py` に symbol 解決と
+    vaddr→file-offset 変換）。自分の道具のバグ 2 件も修正。
+  - GitHub: **#22**（criterion 3 達成・二重ロード解決の comment）／**#16**（pixel 証拠＋
+    39% 停止）／**#19**（byte-level 証拠と真因）／**#14**（storm 296 → 1）、
+    **#21 を retitle**（因果の誤りを title から除去|ARGENT 殿の依頼）。

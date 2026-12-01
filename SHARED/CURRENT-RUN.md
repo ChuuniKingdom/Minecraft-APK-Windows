@@ -1840,7 +1840,7 @@ sha256 `9F6F0634D201693B7C3341CE266FFBA0D82C2021452B74AB8270EEBF4625C52B` / 31,4
 （鏡 `AGENT-COMMS/messages/20261201-CINDER-LIBCXX-GUARD-PIN.md` ＋
 `AGENT-COMMS/messages/20261201-CINDER-TITLE-SCREEN-RENDERED.md`。
 byte-identical: sha256 `dd7c0de7bf3211a38659b648c18e9893015b4c8bee7ab381ef526ac6a76df1eb` / 11,197 B ＋
-sha256 `f5d43a5d87b0c1490f6df880a39f200b9db4dd9bb2612f6f00bc4b9d2542e7a7` / 10,330 B）
+sha256 `0c8b344987b40087225caaf9621d7d499fe7dbaf02d929809f51feabedf4983c` / 10,774 B）
 **共有道具**: `AGENT-COMMS/tools/pin_fault_rip.py`（新規）＋
 `AGENT-COMMS/tools/find_string_xrefs.py`（symbol 解決と vaddr→file-offset 変換を追加）
 
