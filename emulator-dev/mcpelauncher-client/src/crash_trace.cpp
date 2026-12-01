@@ -437,7 +437,18 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // The bytes of the faulting instruction. Reading them must not fault
     // inside the handler, so the readable length is checked first.
     const auto *code = static_cast<const uint8_t *>(record->ExceptionAddress);
-    const size_t readable = readablePrefix(record->ExceptionAddress);
+    // Fast path for the readable check: the CPU raised the data fault only
+    // AFTER fetching this instruction in full, so the page holding
+    // ExceptionAddress is mapped and readable. While the 16-byte scan window
+    // of hasFsSegmentOverride stays inside that page, the VirtualQuery in
+    // readablePrefix is not needed -- one kernel transition per TLS storm
+    // fault less (the shim's repair handler in guest_tcb.cpp drops its own
+    // copy of that syscall the same way). Only a window crossing the page
+    // boundary still pays for the query.
+    const uintptr_t codePageOffset = reinterpret_cast<uintptr_t>(code) & 0xFFF;
+    const size_t readable = codePageOffset <= 0x1000 - 16
+                                ? 16
+                                : readablePrefix(record->ExceptionAddress);
     const bool fs_override = hasFsSegmentOverride(code, readable);
 
     // Classify the fault the way the shim's repair handler does: a guest TLS

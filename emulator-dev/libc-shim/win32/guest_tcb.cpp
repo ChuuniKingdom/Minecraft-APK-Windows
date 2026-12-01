@@ -139,6 +139,21 @@ bool has_fs_segment_override(const uint8_t* code, size_t available) {
 // not fault: an instruction that ends exactly at a page boundary would take
 // the process down inside the handler.
 size_t readable_prefix(const void* address, size_t wanted) {
+    // Fast path: the only caller passes the faulting instruction's address,
+    // and the CPU raised the data fault only AFTER fetching that instruction
+    // in full, so the page holding it is mapped and readable. When the whole
+    // scan window stays inside that page, the bytes are readable without
+    // asking the OS; only a window that crosses into the next page (an
+    // instruction ending within `wanted` bytes of the boundary) falls back to
+    // the VirtualQuery below.
+    //
+    // This handler runs once per TLS storm fault. A VirtualQuery here is a
+    // kernel transition per fault, and NIMBUS's storm localisation
+    // (2026-12-01, fault sites all `mov rax, qword ptr fs:[0x28]`) flagged
+    // in-VEH syscalls as a possible amplifier of the storm; the client's
+    // crash reporter drops its own copy of this syscall the same way.
+    const uintptr_t scan_start = reinterpret_cast<uintptr_t>(address);
+    if ((scan_start & 0xFFF) <= 0x1000 - wanted) return wanted;
     MEMORY_BASIC_INFORMATION info;
     if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return 0;
     if (info.State != MEM_COMMIT) return 0;
