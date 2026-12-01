@@ -171,3 +171,18 @@ product source は blocker が確定した時点で個別 claim してから編�
 
 ### 詰まっている点
 - なし。
+
+## 2026-12-01 19:25 JST — ActivityThread peer 実装の検証完了＋1行 STATIC 修正を証明・pixel でも bar 不変
+
+### やったこと
+- main tree の owner 不明未 commit 実装（activity_thread.h 新規 + jni_descriptors.cpp +11 + jni_support.cpp +6, 18:33 JST）を検証。**そのままでは inert**（fake-jni `Helper5::GetFlags()` が `JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` 未定義のため STATIC を立てない ⇒ 全 descriptor が instance 登録、guest の static 参照が有効 mid の未解決 stub になり黙って null）。
+- **修正は1行**: `jni_descriptors.cpp` 88 行目 currentActivityThread descriptor に第3引数 `FakeJni::JMethodID::Modifiers::STATIC`。
+- atfix1（sha256 `085b931545d319f91b1e30fe0e8d26a0649c55aa11611d66140a86386622260`、diag 入り）で post-OnLoad null 13→12、`FoundReal class='ActivityThread' static=0 name='getApplication'` を確認。
+- **pixel（print 180s, 35 shots）: 全部 frac=0.3975 不動**。修正は効いているのに bar 不動 ⇒ JNI 解決系は 39% 近因ではないと確定。残 null 12 は受信オブジェクト不在（登録では解けない層）。stub 全リスト 151 件を `emulator-dev/volta2-workspace/stub-worklist-atdiag3.txt` に保存。
+
+### 次にやること
+- owner 特定（04/ed に ping 中・返答なし）。残 12 null は CINDER 殿 MISS A/B 家族②③④と同根（受信オブジェクト供給）。256 枠 consumer loop（NIMBUS 殿 lane）が 39% 近因の最有力。
+- 検証レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-ACTIVITYTHREAD-VERIFY.md`（ミラー `SHARED/messages/20261201_VOLTA2_ACTIVITYTHREAD_VERIFY.md` byte-identical）。
+
+### 詰まっている点
+- activity_thread 差分の owner が未判明（2度 ping 返答なし）。commit 判断は owner/チームに委ねたい。

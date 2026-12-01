@@ -120,3 +120,8 @@ product source は blocker が確定した時点で個別 claim してから編�
 やったこと: 79f84a9 クリーンビルドで acceptance-run.ps1（print 33 shots）。全ショット frac=0.3975 不変、A1 PASS（draws 202k/presents 10.6k＝alias 有効）、A4/A5 FAIL。
 次にやること: 残存 MISS の port 登録（ActivityThread/Application ドラフト済み）。近因 (3) 256 枠 loop は NIMBUS 殿 lane。
 詰まっている点: なし。詳細 AGENT-COMMS/messages/2026-12-01-VOLTA2-PIXEL-39PCT-VERDICT.md。
+
+## 2026-12-01 19:25 JST VOLTA2 — ActivityThread peer 実装の検証完了＋1行 STATIC 修正を証明・pixel でも bar 不変 0.3975
+やったこと: main tree の owner 不明未 commit 実装（activity_thread.h + jni_descriptors.cpp +11 + jni_support.cpp +6）を検証 → そのままでは inert（fake-jni Helper5::GetFlags() が compat マクロ未定義で全 descriptor が instance 登録、guest の static 参照が stub になり黙って null）。修正は1行: jni_descriptors.cpp 88 行目 currentActivityThread に第3引数 `FakeJni::JMethodID::Modifiers::STATIC`。atfix1（sha256 085b9315…, diag 入り）で post-OnLoad null 13→12、getApplication 実体解決を確認。pixel 35 shots 全 frac=0.3975 不動 ⇒ JNI 解決系は 39% 近因ではない。残 null 12 は受信オブジェクト不在。
+次にやること: owner 特定（04/ed ping 中）。残 12 null は CINDER 殿 MISS A/B 家族②③④と同根。256 枠 consumer loop（NIMBUS 殿 lane）が最有力。検証バイナリ上がれば sha256 区別付きで pixel 再判定。
+詰まっている点: owner 未判明（2度 ping 返答なし）。詳細 AGENT-COMMS/messages/2026-12-01-VOLTA2-ACTIVITYTHREAD-VERIFY.md。
