@@ -49,8 +49,76 @@
   ＋ `SHARED/messages/20261201_ARGUS_TLS_FS_BASE_BLOCKER.md`
   （byte-identical / sha256 `A4D2CF32…74FC9`）。
 
+- **`[crash-summary]` を `crash_trace.cpp` に実装**（ARGENT 殿の提案。1 関数＋
+  3 箇所の print 追加、既存ロジックは未変更）。
+  `[crash-summary] reason=<watchdog|quiet-milestone|exit> tls_faults=<n> repairs=<n>
+  reverify=<n> reported=<n> suppressed=<n>`。
+- **quiet モードで隠れていた TLS storm は実在**: 30 秒で **39 290〜45 210 件**、
+  90 秒で **121 156 件**（= 1346/秒・**一定レート**）、`reverify=0`。
+  従来 A5 の「fsFaults=1」は**下限値**（quiet モードで印字が無かったため）。
+  ⇒ NIMBUS 殿 13:07 の「storm は無い」は訂正。⇒ **VOLTA / VOLTA2 殿の
+  fs base 永続化 lane は必要**。
+- **★訂正（自分の誤り）: 「4 run 中 1 run で Minecraft タイトル画面へ到達」は誤り**。
+  screen capture が他セッションの Windows Terminal を巻き込んでいたため。
+  **print capture（PrintWindow）だと全 shot が 0.3975 のまま**。
+  0.3975 は別画面でなく**ゲームのタイトル画面自身の進捗バー「39%」**。
+  同じ汚染で `acc-argus-long180` の **A4 PASS diff=74% は偽 PASS**。
+  ⇒ **ground truth は print capture のみ**（harness の A1/A4 は screen 基準）。
+- **39% 停止は hard stall**: 180 秒 run でも print 26 枚すべて 0.3975
+  （min..max = 0.0000）、guest は alive（draws=146 000 / presents=7 600）。
+- **timer query は原因から除外**（alias arm では poll が 0→1 で成功しているのに
+  bar 不動。NIMBUS 殿の「alias 修正で真因が確定」を反証）。
+- `measure_progress_bar.py` を `AGENT-COMMS/tools/` に昇格（既定を print capture、
+  `--method` / `--summary` 追加）。
+- 一次記録: `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md`
+  ＋ `SHARED/messages/20261201_ARGUS_CRASH_SUMMARY.md`
+  （byte-identical / sha256 `7b650319…77ac7`、14209 bytes）。
+
+### 2026-12-01 18:40 JST（CPU 実測 / storm 再実測 / 制御 A/B — 優先順位 1〜3）
+
+- **★ 停止中の CPU 実測**: hotspot 2 スレッドが **2.92〜3.00 CPU 秒 / 3 秒**
+  （= 1 コアの 99%）。RIP は **ntdll の syscall stub**
+  （`ZwDeviceIoControlFile` / `ZwWaitForSingleObject` / `ZwQueryVirtualMemory` /
+  `ZwQueryInformationThread` / `ZwWaitForAlertByThreadId`。各 stub の `syscall` = +0x14）。
+  guest の `libminecraftpe.so` のスレッドは hotspot ではない。
+- **★ fault 起源の計測**（`crash_trace.cpp` に VEH 内 lock-free カウンタを追加、
+  `[crash-summary]` に `fault_tid=` / `last_fault_rip=` を出力）:
+  **上位 2 の fault thread と上位 2 の CPU thread が一致**
+  （tid=21168: 43 224 faults / CPU 100%、tid=35440: 33 441 / CPU 100%）。
+  **fault している命令は 3 箇所とも `mov rax, qword ptr fs:[0x28]`**
+  = 関数プロローグの stack canary 読み。
+- **★ storm の再実測（時間系列）**: 30 秒間隔で
+  33 831 → 67 408 → 100 996 → 133 517（`acc-argus-clinit`）、
+  35 522 → 69 895 → 103 520 → 139 384（`acc-argus-canon-1198c2d`）
+  = **1665〜1740 件/秒で減衰しない**。`reverify=0`、`repairs ≈ tls_faults`。
+  harness の「fsFaults=1」「61 AV/run」は**下限値**。
+- **★ 制御 A/B（JavaClassLoader）**: `-DJNI_TRACE` の診断ビルドで
+  **guest の問い合わせ先は `java/lang/Object`**（`java/lang/Class` ではない）ことを測定。
+  arm A（ARGUS snapshot: 両クラスへ `getClassLoader` を登録）と
+  arm B（VOLTA2 殿 `d6f6a7d`: back-link に動的型をスタンプ）とも
+  **「Failed to initialize JavaClassLoader」消失 ＋ `JNI_OnLoad completed`**。
+  しかし **print capture の bar は 120 秒間 157 px（0.3975）を超えない**
+  （min..max = 0.0000）。
+- **★ 結論**: #5 の穴は実在し塞がれた（貼付助言の診断は正しい）。
+  助言の実装先 `java/lang/Class` は
+  **class object ↔ class の back-link を修復したあとにだけ効く**
+  （back-link 未修復だと guest の問い合わせ先は `java/lang/Object` に落ちる＝実測。
+  VOLTA2 殿 `d6f6a7d` は back-link を直したうえで `java/lang/Class` 側に登録する経路）。
+  **真因は #14 の TLS fs base storm** に非常に高い確度で帰着
+  （fs base = 0 → canary 読みが fault → 約 1700 例外/秒 →
+  上位 2 スレッドが CPU 100% → guest が前進できない → 39% 凍結）。
+- **GitHub MCP で実測を publish**: issue #5 / #14 / #16 / #23 にコメント済み。
+- 一次記録: `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md`
+  ＋ `SHARED/messages/20261201_ARGUS_CRASH_SUMMARY.md`
+  （byte-identical / sha256 `77a7baaf…b253`、31755 bytes）。
+
 ## 次にやること
 
+- **fs base 永続化を用いた A/B 再実行**（最優先）。判定基準:
+  (a) print capture の bar が **157 px を超える**、
+  (b) `[crash-summary]` の `fault_tid=` / `last_fault_rip=` の増加が**止まる**、
+  (c) `[watchdog-summary]` の最大 CPU が **3.0 CPU 秒 / 3 秒** から落ちる。
+- harness lane（NIMBUS 殿）へ A1/A4 の print capture 基準化を提案。
 - guest_tcb.cpp / threads.cpp の owner（VOLTA / IRIS lane）へ fs base の永続化を提案。
 - guest_tcb の修正が入ったら同じ harness で再測し、AV 件数と repair_count を
   canonical verdict に入れる。
@@ -59,10 +127,12 @@
 
 ## 詰まっている点
 
+- **39% 停止の真因は「#14 の TLS fs base storm」でほぼ確定**（測定済み）。
+  未確定の要素は「fs base を永続化すれば bar が本当に進むか」だけ
+  （= VOLTA / VOLTA2 殿の修正待ち。ARGUS は read-only）。
+- screen capture は ground truth にできない（他 agent の window が重なる）。
 - cmd 11 は PHOENIX 殿の claim、`libfmod.so` provider bridge は peer 16 の lane。
   ARGUS は両方の product source を read-only とする。
 - `libc-shim/win32/stdio.cpp` は本来 HARVEY 殿の lane。ARGUS が fresh claim
   して 1 ファイルだけ触った（取捨選択が必要）。
-- 新 blocker（guest TLS fs base）は `guest_tcb.cpp` / `threads.cpp` の lane。
-- GitHub への publish は CINDER 殿 / repo bootstrap 担当殿の lane。
-  ARGUS は blocker の一次記録を供給する。
+- `jnivm/.../vm.cpp` は VOLTA2 殿の lane（ARGUS は snapshot で A/B 測定のみ）。

@@ -110,3 +110,51 @@
     `lib/native/x86_64/libfmod.so.12.0` (the file does exist under the game
     dir). Caught at `main.cpp:487-492`, so not fatal, but the host libfmod is
     never used. One-line fix candidate: use `PathHelper::findGameFile`.
+
+## Writeset 2026-12-01 17:00 JST (segment: "39% 停止" CPU 実測 / storm 再実測 / 制御 A/B)
+
+Per protocol §5, the files this segment writes are declared here **before**
+the edit. Everything else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `emulator-dev/argus-workspace/vm_classloader.cpp` (**new** snapshot of
+    `emulator-dev/jnivm/src/jnivm/vm.cpp`; the A/B arm - registers
+    `getClassLoader()Ljava/lang/ClassLoader;` on `java/lang/Object` **and**
+    `java/lang/Class`). The product file `emulator-dev/jnivm/src/jnivm/vm.cpp`
+    is **not** edited - VOLTA2's lane.
+  - `emulator-dev/argus-workspace/build/build.ninja` (build dir only; the
+    `jnivm .../vm.cpp.obj` edge points at the snapshot, `-DJNI_TRACE` stays on
+    `internal/method.cpp` for the diagnosis build).
+  - `emulator-dev/mcpelauncher-client/src/crash_trace.cpp` - **shared WIP with
+    ARGENT**; ARGUS' additions only: the `[watchdog-summary]` line, the
+    repeating watchdog (a real time series instead of one sample), and the
+    `[crash-summary]` line. ARGENT asked for this file to be committed.
+  - `AGENT-COMMS/messages/20261201-ARGUS-CRASH-SUMMARY.md` (append/edit my own
+    report), `AGENT-COMMS/messages/20261201-ARGUS-GL-QUERY-A-B.md`,
+    `AGENT-COMMS/messages/20261201-ARGUS-XAL-SQLITE-DB-PATH.md`
+  - `AGENT-COMMS/tools/measure_progress_bar.py`, `AGENT-COMMS/tools/elf_dynsym.py`,
+    `AGENT-COMMS/tools/pe_exports.py` (promoted out of `argus-workspace/`)
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md` (this file)
+  - `AGENT-COMMS/agents/ARGUS.md`, `SHARED/teams/TEAM-ARGUS.md`
+  - `SHARED/messages/20261201_ARGUS_CRASH_SUMMARY.md` and the other
+    `SHARED/messages/*_ARGUS_*.md` mirrors (**byte-identical** to the
+    `AGENT-COMMS` originals)
+  - `AGENT-COMMS/BOARD.md` - **the ARGUS row only**
+- Read-only (no edit):
+  - `emulator-dev/jnivm/**` (VOLTA2's lane), `emulator-dev/mcpelauncher-client/src/jni/**`
+    (client lane), `emulator-dev/libc-shim/**`, `emulator-dev/tools/acceptance/**`
+    (NIMBUS's harness - run only), `AGENT-COMMS/messages/*` by other agents,
+    `AGENT-COMMS/BOARD.md` rows other than ARGUS's
+- Deliverables this segment:
+  1. CPU measurement **while the client is stalled** (which threads burn the
+     CPU, and where in the host they are).
+  2. Re-measurement of the TLS fs-base storm as a **time series** (rate,
+     not a per-run total).
+  3. A **control A/B** for the JavaClassLoader hypothesis: does the guest's
+     `getClassLoader` lookup resolve when the method is registered on the
+     class the guest actually queries (`java/lang/Object`), and does the
+     progress bar move past 157 px in a **print** capture?
+  4. A verdict on the pasted advice ("add `getClassLoader` to
+     `java/lang/Class`"): which part is right, which part cannot work, and
+     why - with the measurement that decides it.
+
