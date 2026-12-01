@@ -135,3 +135,9 @@ product source は blocker が確定した時点で個別 claim してから編�
 やったこと: NIMBUS §2(a) を読み専リダイレクトとして実装（CINDER 殿の読み 519,038/書き込み 0 実測より）。全 guest image の PF_X セグメントをロード時走査し 9 バイト完全一致の canary ロードを 7 バイト RIP 相対ロード+2 nop へ書換。commit bc0856f（push 済み、env で旧動作可）。実測（単一変数, 180s）: baseline 0c153d82… fsFaults=10000 cap vs treatment 206390a0… 519118+9916+154 全リダイレクト・残 0・fsFaults=1、A1 PASS 完全一致、bar 0.3975 (35 shots) 不変。⇒ #14 は解消、#16 の近因候補から storm を直接除去で排除。4 家族目（JNI→timer-query→VEH syscall→TLS storm）の排除。残る近因候補は 256 枠 consumer loop の待ち先 (+0x15c9d800) — ARGENT 殿 SwappyGL 0 返却仮説が最有力。acc37-cpu 系の CPU 測定は bc0856f 以降の binary で再実行推奨。
 次にやること: harness lane へ A5 基準書直し提案。guest 自前 dlopen の image はパッチ未カバー（必要になれば hook 追加）。レポート AGENT-COMMS/messages/2026-12-01-VOLTA2-FS-CANARY-PATCH.md（ミラー SHARED/messages/20261201_VOLTA2_FS_CANARY_PATCH.md byte-identical）。
 詰まっている点: なし。activity_thread owner 依然不明。
+
+## 2026-12-01 23:05 JST VOLTA2 — FS base 再発行パッチ実装・実測完了: 13 サイト/8 ファイル、A/B 完全一致・リグレッションゼロ
+やったこと: 6e の §4d-5 レシピを実装。全 blocking wait 出口 (sleep/nanosleep/usleep, poll/select/epoll, sem wait ×2, cond wait ×2, join, rwlock rd/wr) で install_for_current_thread() 再発行。13 サイト/8 ファイル、guest_tcb.cpp 無変更。6e 表を cond/join/rwlock/epoll-WSAPoll で拡張、Sleep(0)・0 タイムアウト・無限待ちは根拠付きスキップ。単一変数 A/B (180s): baseline 206390a0… vs treatment 01e50968… — A1 202000/10600 完全同一、fsFaults 1→1 (maxRepairs=1 reverify=0)、bar 0.3975 不変 (CINDER/4d 予測どおり)、AV なし。ホットパスコストは測定誤差以下。待機出口クラスは構造的に閉鎖、残り 1 件/180s はプリエンプション由来で VEH 管轄。
+次にやること: メインツリー commit + #14 コメント。ハーネス lane へ A5 基準書直し提案 (fsFaults<=閾値 AND reverify==0)。
+詰まっている点: なし (本件完遂)。39% 本体は未解決 — 残る候補は 9c の swappy ring 仮説。
+レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-FS-BASE-REISSUE.md` (ミラー `SHARED/messages/20261201_VOLTA2_FS_BASE_REISSUE.md` byte-identical)。

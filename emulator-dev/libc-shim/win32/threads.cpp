@@ -394,7 +394,9 @@ SHIM_SYSV int api_pthread_create(bionic_pthread_t* thread, const void* attr,
 }
 
 SHIM_SYSV int api_pthread_join(bionic_pthread_t thread, void** result) {
-    return ::pthread_join(static_cast<pthread_t>(thread), result);
+    int rc = ::pthread_join(static_cast<pthread_t>(thread), result);
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+    return rc;
 }
 
 SHIM_SYSV int api_pthread_detach(bionic_pthread_t thread) {
@@ -498,6 +500,7 @@ SHIM_SYSV int api_sem_wait(bionic_sem* sem) {
     }
     for (;;) {
         DWORD result = WaitForSingleObject(static_cast<HANDLE>(sem->handle), INFINITE);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result == WAIT_OBJECT_0) return 0;
         if (result != WAIT_ABANDONED) {
             errno = EINVAL;

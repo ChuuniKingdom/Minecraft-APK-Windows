@@ -60,6 +60,13 @@ bool move_repair_handler_last();
 // Allocates a bionic-shaped TCB for the calling thread, fills in the slots the
 // guest reads, and publishes it as the thread's FS base. Safe to call more
 // than once: it re-arms the existing TCB instead of allocating a new one.
+//
+// Windows x64 drops the user FS base whenever a thread blocks in the kernel
+// and is woken again (ARGENT's probes: AGENT-COMMS/tools/fsbase_probe*.cpp).
+// Guest threads block inside the shim's wait wrappers (sleep/nanosleep/usleep,
+// poll/select/epoll, sem/cond/rwlock waits, join), so each of those wrappers
+// calls this right after its wait returns: the TCB is re-armed without paying
+// the access-violation + vectored-handler round trip the drop would cost.
 bool install_for_current_thread();
 
 // The TCB published for the calling thread, or null when there is none.

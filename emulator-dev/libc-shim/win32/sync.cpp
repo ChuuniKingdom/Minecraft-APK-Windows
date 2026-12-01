@@ -2,6 +2,7 @@
 #include "abi.h"
 #include "bionic-internal.h"
 #include "errno_shim.h"
+#include "guest_tcb.h"
 #include "sync_table.h"
 
 #include <atomic>
@@ -56,7 +57,9 @@ SHIM_SYSV int api_cond_wait(bionic_cond* cond, internal::bionic_mutex* mutex) {
     auto* host_mutex = internal::get_mutex(mutex);
     if (!host_mutex) return ENOMEM;
     // The host reports Windows errno numbers, the guest expects Linux ones.
-    return guest_errno::from_host(pthread_cond_wait(host_cond, host_mutex));
+    int result = pthread_cond_wait(host_cond, host_mutex);
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+    return guest_errno::from_host(result);
 }
 
 SHIM_SYSV int api_cond_signal(bionic_cond* cond) {
@@ -78,7 +81,10 @@ SHIM_SYSV int api_rwlock_init(bionic_rwlock* lock, const void*) {
 
 SHIM_SYSV int api_rwlock_rdlock(bionic_rwlock* lock) {
     auto* host = get_rwlock(lock);
-    return host ? guest_errno::from_host(pthread_rwlock_rdlock(host)) : ENOMEM;
+    if (!host) return ENOMEM;
+    int result = guest_errno::from_host(pthread_rwlock_rdlock(host));
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+    return result;
 }
 
 SHIM_SYSV int api_rwlock_tryrdlock(bionic_rwlock* lock) {
@@ -88,7 +94,10 @@ SHIM_SYSV int api_rwlock_tryrdlock(bionic_rwlock* lock) {
 
 SHIM_SYSV int api_rwlock_wrlock(bionic_rwlock* lock) {
     auto* host = get_rwlock(lock);
-    return host ? guest_errno::from_host(pthread_rwlock_wrlock(host)) : ENOMEM;
+    if (!host) return ENOMEM;
+    int result = guest_errno::from_host(pthread_rwlock_wrlock(host));
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+    return result;
 }
 
 SHIM_SYSV int api_rwlock_trywrlock(bionic_rwlock* lock) {

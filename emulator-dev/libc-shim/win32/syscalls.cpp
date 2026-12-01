@@ -18,6 +18,7 @@
 //     behaves normally. A stale registry entry is detected by comparing the
 //     handle behind the fd with the one we recorded.
 #include "abi.h"
+#include "guest_tcb.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -263,10 +264,13 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
         snapshot = instance->entries;
     }
     if (snapshot.empty()) {
-        if (timeout > 0)
+        if (timeout > 0) {
             Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
-        else if (timeout < 0)
+            guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+        } else if (timeout < 0) {
             Sleep(100);
+            guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
+        }
         return 0;
     }
 
@@ -294,6 +298,7 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
     if (!sockets.empty()) {
         ULONG wait = timeout < 0 ? INFINITE : static_cast<ULONG>(timeout);
         int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), wait);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result < 0) {
             errno = EAGAIN;
             return -1;
@@ -302,6 +307,7 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
             revents[socket_index[i]] = sockets[i].revents;
     } else if (timeout > 0) {
         Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     }
 
     int ready = 0;

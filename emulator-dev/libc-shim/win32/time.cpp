@@ -1,5 +1,6 @@
 #include <libc_shim.h>
 #include "abi.h"
+#include "guest_tcb.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -85,6 +86,7 @@ SHIM_SYSV int api_nanosleep(const guest_timespec* request, guest_timespec* remai
     int64_t total_ns = request->sec * 1000000000LL + request->nsec;
     DWORD milliseconds = static_cast<DWORD>((total_ns + 999999LL) / 1000000LL);
     Sleep(milliseconds == 0 ? 1 : milliseconds);
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     if (remainder) {
         remainder->sec = 0;
         remainder->nsec = 0;

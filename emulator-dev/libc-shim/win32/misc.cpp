@@ -4,6 +4,7 @@
 // sigset_t, cmsghdr, mallinfo).
 #include "abi.h"
 #include "errno_shim.h"
+#include "guest_tcb.h"
 #include "path_rewrite.h"
 
 #include <algorithm>
@@ -460,6 +461,7 @@ SHIM_SYSV double api_difftime(int64_t a, int64_t b) {
 }
 SHIM_SYSV int api_usleep(uint64_t useconds) {
     Sleep(static_cast<DWORD>(useconds / 1000));
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     return 0;
 }
 SHIM_SYSV void api_tzset() {}
@@ -505,7 +507,13 @@ SHIM_SYSV int api_access(const char* path, int mode) {
     std::wstring wide = path_to_wide(path);
     if (wide.empty()) { errno = EINVAL; return -1; }
     DWORD attributes = GetFileAttributesW(wide.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES) return -1;
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        // The guest has to see why the lookup failed: a missing file (ENOENT)
+        // and a denied one (EACCES) mean different things to the caller.
+        DWORD last = GetLastError();
+        errno = (last == ERROR_FILE_NOT_FOUND || last == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+        return -1;
+    }
     if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY)) { errno = EACCES; return -1; }
     return 0;
 }

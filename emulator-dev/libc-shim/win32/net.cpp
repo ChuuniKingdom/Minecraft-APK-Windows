@@ -6,6 +6,7 @@
 // directly; only recvmsg (control-data packing) is unimplemented.
 #include "abi.h"
 #include "errno_shim.h"
+#include "guest_tcb.h"
 
 #include <cerrno>
 #include <algorithm>
@@ -424,6 +425,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     }
     if (!sockets.empty()) {
         int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), timeout);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result < 0) {
             set_errno_from_wsa(WSAGetLastError());
             return -1;
@@ -442,6 +444,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         // Nothing to wait for: honour the timeout instead of returning at once.
         if (g_net_trace.enabled) ++g_net_trace.poll_nosocket_branch;
         Sleep(static_cast<DWORD>(timeout > 100 ? 100 : timeout));
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     }
     int ready = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -538,6 +541,7 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     std::vector<bool> ready(all.size(), false);
     if (!sockets.empty()) {
         int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), timeout_ms);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result < 0) {
             set_errno_from_wsa(WSAGetLastError());
             return -1;
@@ -552,6 +556,7 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
         }
     } else if (timeout_ms > 0) {
         Sleep(static_cast<DWORD>(timeout_ms > 100 ? 100 : timeout_ms));
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     }
     // Regular files are always ready for reading and writing.
     for (size_t j = 0; j < all.size(); ++j) {

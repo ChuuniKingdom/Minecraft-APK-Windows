@@ -1,5 +1,6 @@
 // SIGMA: small fixed-argument closure gaps with no stdio or guest-varargs coupling.
 #include "abi.h"
+#include "guest_tcb.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -32,6 +33,7 @@ SHIM_SYSV uint32_t api_sleep(uint32_t seconds) {
         constexpr uint64_t chunk_limit = 0x7fffffff;
         const DWORD chunk = static_cast<DWORD>(remaining > chunk_limit ? chunk_limit : remaining);
         Sleep(chunk);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         remaining -= chunk;
     }
     return 0; // Windows does not deliver POSIX signals that interrupt Sleep.

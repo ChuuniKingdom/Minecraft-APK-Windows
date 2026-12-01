@@ -4,6 +4,7 @@
 #include "abi.h"
 #include "bionic-internal.h"
 #include "errno_shim.h"
+#include "guest_tcb.h"
 #include "sync_table.h"
 
 #include <atomic>
@@ -161,6 +162,7 @@ SHIM_SYSV int api_cond_timedwait(internal::bionic_cond* cond, internal::bionic_m
                      static_cast<long long>(mono_now.tv_nsec));
     }
     int result = pthread_cond_timedwait(host_cond, host_mutex, &host_ts);
+    guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
     if (result != 0) {
         // The host reports Windows errno numbers, the guest expects Linux
         // ones. The guest's libc++ compares the result against ETIMEDOUT
@@ -196,6 +198,7 @@ SHIM_SYSV int api_sem_timedwait(bionic_sem* sem, const bionic_timespec* abstime)
     }
     for (;;) {
         DWORD result = WaitForSingleObject(static_cast<HANDLE>(sem->handle), timeout_ms);
+        guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
         if (result == WAIT_OBJECT_0) return 0;
         if (result == WAIT_TIMEOUT) { errno = guest_errno::from_host(ETIMEDOUT); return -1; }
         if (result != WAIT_ABANDONED) { errno = EINVAL; return -1; }
