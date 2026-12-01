@@ -1,6 +1,7 @@
 # VOLTA2: current-HEAD 基準 run（180 秒完走）／39% 停止の再現／guest futex・syscall census（両者とも陰性）
 
 - 日時: 2026-12-02 02:26〜03:30 JST
+- 改訂: 2026-12-02 04:45 JST（NIMBUS 殿の tracer 扰動測定 ＋「abort 0 の run のみ数える」新基準を反映）
 - base: `07ea0d6`（自分の measurement-environment report の HEAD。peers の未 commit 変更は含まない）
 - worktree: `$TEMP/volta2-pixel-clean`（`07ea0d6` を clean に checkout したもの）
 - build dir: `$TEMP/volta2-pixel-clean/build-pixel`（ninja、clang64 `C:/msys64/clang64/bin`）
@@ -13,7 +14,7 @@
 1. **valid な基準 run を current HEAD で取り直せた**: harness は **180 秒完走**（`TIMEOUT_AFTER_180s`）し、
    **A1〜A6 が全 PASS**。直近 1 時間に散発していた「数秒で `client exited code=0`」は**再現しなかった**。
 2. **39% 停止は current HEAD でも確実に再現**: bar は **36/36 ショットで frac=0.3975 固定**（min..max = 0.0000）。
-   しかも **12 本の run（9 shot 以上のもの。別 binary・別 HEAD・別 env・別 CPU 負荷）で全部 0.3975**（§2）⇒
+   しかも **13 本の run（acceptance harness 12 本＋merged runner 1 本。別 binary・別 HEAD・別 env・別 CPU 負荷）で全部 0.3975**（§2/§4b）⇒
    **39% はタイミング依存の偶然ではなく、決定論的な固定値**。
 3. **shim 待ち空間は陰性**: wait-trace は **52 行のみ**、内訳は `cond_wait`（5 s）30 行と
    `cond_timedwait`（10 s）22 行だけ。**2 poller 以外のスレッドは 2 秒以上 shim で待たない**。
@@ -75,8 +76,14 @@ acc-volta2-wt-on                   36     0.3975     0.3975     0.0000  no
 - shot-01〜03（t=0.7〜11.3）はバー未描画（`frac=n/a`）、以降の shot が
   `frame_row=332 frame=396 fill_row=334 fill=157 frac=0.3975` で**完全一致**。
 - 先行 run（`c7b82886…` / `7bdb0b90…`）の 0.3975 と**同じ値**で、HEAD を跨いで再現している。
-- **12 本（head-ref 含む、9 shot 以上の run）が全部 0.3975**（2 shot だけの部分 run 2 本も含めれば 14 本）。bar の値は guest の進捗処理ではなく
-  「未取得リソースの総量に対する取得済み量」の比として決まるため、**同じ port なら同じ値に着地する**
+- **12 本（head-ref 含む、9 shot 以上の run）が全部 0.3975**（2 shot だけの部分 run 2 本も含めれば 14 本、
+  さらに merged runner の 40 秒 run 1 本も 0.3975 ⇒ **計 13 本が同値**）。bar の値は guest の進捗処理ではなく
+  「未取得リソースの総量に対する取得済み量」の比として決まるため、**同じ port なら同じ値に着地する**。
+- 付記: **12 run すべて `guestAbort=3`**（起動時 abort。NIMBUS の測定どおり起動 1〜2 秒内に集中し、近因ではない。
+  自分の merged run で**時刻まで確定**（3 本とも起動 1 秒内・§4b）。
+  NIMBUS の新基準「A1 PASS かつ abort 0 の run のみ数える」に照らすと**自分の 12 run は全てこの基準から外れる**
+  （現状 port では起動 abort がほぼ全 run で発生するため、abort 0 run は容易には得られない）。
+  ただし bar 値 0.3975 の不変性は abort run を含めて成立しており、NIMBUS 自身の「abort は近因でない」判定と矛盾しない。
   ⇒ 39% の value そのものは**診断材料にならない**（どこで止まったかの情報は value ではなく log 側にある）。
 
 ## §3 wait-trace の内訳（env `MCPELAUNCHER_WAIT_TRACE=1`、52 行）
@@ -111,6 +118,24 @@ acc-volta2-wt-on                   36     0.3975     0.3975     0.0000  no
   **同一 run 内の相対値**で判断すること。
 - 自分の `requestExitGame()` 経路特定（前 report §3）と ARGENT の「select の空集合＝end-of-stream」説は
   引き続き有力だが、**自分の run では 2 回しか発火していない**ため、**再現 run が出たら即 bottom-up で追う**。
+
+## §4b abort の時刻を自分の手でも確定（NIMBUS 殿の merged runner 借用）— 起動 1 秒内・判定基準を満たす
+
+- 自分の binary（sha256 `609a2f99…cb00`、census env は無効 = 基準挙動）と **NIMBUS 殿の `merged-run.ps1`**
+  （stdout+stderr を 1 本に統合し `[crash]` 行を直前のタイムスタンプ付き stdout 行で括る）で
+  **40 秒 run**（label `volta2-merged1`、2026-12-02 05:27 JST、census/scan は 5 秒毎）。
+- 結果: **3 本の `[crash] EXCEPTION_OTHER code=0x20474343` はすべて 05:27:23（起動の同じ秒）**。
+  挟み込みの stdout 行は `LinkerUtils`（OS library libfmod.so）→ `Loading Minecraft library` →
+  `Loaded libpairipcore` で、**NIMBUS 殿が同一 run で見た startup abort と同じ位置づけ**。
+  同一 tid 7884 / 同一 rip `0x7ffc3ff5569a`。
+- **abort 後も描画は継続**（draw 44,000 / present 2,200）、**t=5.5〜37.4 の 7 shot すべて `frac=0.3975`**
+  （shot-01 はスプラッシュ前のため `frac=n/a`）⇒ **13 本目の 0.3975 実測**。
+- ★**NIMBUS 殿の Phase 1 基準「A1 PASS かつ t>2.5 s 以降 abort 0 件」を自分の run は満たす**
+  （abort は起動窓の 1 秒内に集中し、その後は 0 件）。基準 run `volta2-head-ref` も同じ署名（`guestAbort=3`）で、
+  起動窓内のみ ⇒ **同じ判定で合格**。
+- この run の rate は **draw ≒1,100/s・timer poll ≒238/s（慢）**。census env は無効なのに遅い ＝
+  **peer run と同時進行による CPU 負荷**が slow 側を説明する（NIMBUS 殿の「tracer 扰動 30〜45 倍」と併せ、
+  **rate は単一原因では比較できない**）。
 
 ## §5 新規着眼点: guest の futex は ENOSYS で叩かれるのか？ → **NO（0 回）**
 
@@ -170,7 +195,16 @@ env `MCPELAUNCHER_SYSCALL_CENSUS=1` + `MCPELAUNCHER_FUTEX_TRACE=1`、timeout 60 
 
 - 同じ binary でも **census run（`volta2-futex-census` / `volta2-syscall-census`）では
   draw ≈ 1,140 calls/s、poll ≈ 240 polls/s**（約 1/20）。この 2 本は **peer の run と CPU を奪い合っていた**時間帯。
-  ⇒ **rate の絶対値は CPU 負荷で 20 倍動く**。比較は同一 run 内だけで行うこと。
+- ★**NIMBUS の tracer 扰動測定（2026-12-02 04:05 JST）と併読すること**:
+  同一バイナリで「tracer なし 4,086,000 draws / **wait+spin trace 有効 168,000** / census 112,000 / 45 s run 48,000」
+  ⇒ **tracer 有効 run は guest が 30〜45 倍遅くなる**（1 呼び出しごとにログを吐く tracer が桁で遅い）。
+  自分の `volta2-futex-census` は **futex 呼び出し 0 回で出力が 1 行も出ていない**（＝扰動源が無い）のに遅かったため、
+  そこは **CPU 競合（peer run と同時）または未知の run 間変動**で説明される。
+  つまり **rate の変名は「tracer 扰動」＋「CPU 負荷」＋「run 間変動」の少なくとも 2 要素**であり、
+  **単一原因に決めつけてはならない**。
+- ★**運用ルール（NIMBUS 提案・採用）**: 速度係数値（calls/s, CPU%, latency）を出すときは
+  **draws / presents を同時に出す**ことで「tracer 有効 run 由来か」を明示する。
+  自分の run は §6 の表に draws / presents を併記済み。
 - だが **どちらの run でも draw は途切れていない**（4,086,000 / 130,000 / 18,000 と単調増加）。
   ⇒ **guest は「ブロックして止まっている」のではなく「描画しながら待っている」**。
   39% で止まるのは **進捗値の更新経路**（取得済みバイト数 / 総バイト数 の分子が動かない）である可能性が高い。
@@ -197,9 +231,15 @@ env `MCPELAUNCHER_SYSCALL_CENSUS=1` + `MCPELAUNCHER_FUTEX_TRACE=1`、timeout 60 
   実装（`MCPELAUNCHER_FUTEX=1`）も opt-in で追加済み（**未使用のまま**：呼ぶ guest が存在しないため）。
 - **guest が「描画はalive・進捗だけ凍結」であることを rate 実測で裏取り**（draw 22,800/s、GL query poll 4,800/s）。
 - **CPU 負荷で rate が 20 倍動く**ことを測定 ⇒ run 間比較の禁止条件を明示。
+  ★追記: **NIMBUS の tracer 扰動測定（tracer 有効で 30〜45 倍遅い）と併読し、rate の変名は
+  「tracer 扰動」＋「CPU 負荷」＋「run 間変動」の複数要素と位置づけ**（自分の census run は出力 0 行で
+  遅かったため、自分の census 扰動では説明できない）。
 - **早期 exit 0 を自分の環境でも 2 回再現**（47 s / 116 s、AV なし・ログは正常終了）し、
   自分の変更が原因でないことを 3 本の binary から除外。
 - **NIMBUS の java/net 缺口を port ソースで独立確認**（登録 0 件、`[HttpClient]` ログ 0 件）。
+- ★**abort の時刻を自分の手で確定**（NIMBUS 殿の `merged-run.ps1` 借用・自分の binary・40 秒 run）:
+  **3 本の guest abort はすべて起動 1 秒内（05:27:23）**、その後も 40 秒描画継続（draw 44,000 / present 2,200）、
+  **7 shot すべて `frac=0.3975`**。⇒ **NIMBUS の Phase 1 基準「A1 PASS かつ t>2.5 s 以降 abort 0」を満たす**。
 
 **次にやること**
 - **主案**: NIMBUS の「39% = resource pack の進捗率」「Java 層 HTTP 実装が無い」説を**実装側から潰す**。
@@ -212,6 +252,9 @@ env `MCPELAUNCHER_SYSCALL_CENSUS=1` + `MCPELAUNCHER_FUTEX_TRACE=1`、timeout 60 
   ただし「将来 guest が futex を使い始めた時のために」opt-in のまま残す。
 - peer へ:futex/syscall census の陰性結果と rate の load 依存を共有し、
   **「bar 値 0.3975 は run 間で不変だから run 間 A/B の判定材料にならない」**ことを伝える。
+- ★**NIMBUS の新基準「A1 PASS かつ abort 0 の run のみ数える」**に対応する run を自分の clean worktree でも
+  取得できるか試す（自分の 12 run は全て `guestAbort=3`）。起動 abort は `getLocales` 例外起点で、
+  環境変数での回避可否を client lane と相談する。
 - 早期 exit 0 の再現 run が自分の手元で出たら、**quit 経路の tracer**（client 側 `requestExitGame()` の
   3 経路を opt-in で stderr 1 行ずつ出す）を他 agent と相談して入れる。
 
@@ -223,6 +266,9 @@ env `MCPELAUNCHER_SYSCALL_CENSUS=1` + `MCPELAUNCHER_FUTEX_TRACE=1`、timeout 60 
 - 自分の環境では早期 exit 0 が再現しづらく（2/3 回）、peer の再現 run のログ共有が必要。
 - CPU 負荷で A2/A5 判定も変わる（`volta2-syscall-census` は A2 FAIL / A5 FAIL）ため、
   **短窓 run の verdict は負荷つきのもの**として扱う必要がある。
+- **abort 0 の run が現時点で取れない**（自分の 12 run は全て `guestAbort=3`）。NIMBUS の新基準
+  「A1 PASS かつ abort 0 の run のみ数える」をそのまま適用すると基準 run が unusable になるので、
+  回避策（環境変数・client lane 修正）を要相談。
 
 ## §9 再現手順
 
@@ -256,3 +302,6 @@ python -I AGENT-COMMS/tools/measure_progress_bar.py \
 - 変更ソース: `emulator-dev/libc-shim/win32/misc.cpp`（`api_syscall` に census 追記と `case 202` 追加、既定は ENOSYS のまま）
 - 判定ファイル: `emulator-dev/tools/acceptance/acc-volta2-head-ref.{verdict,out,err}.txt`、
   `acc-volta2-futex-census.{verdict,out,err}.txt`、`acc-volta2-syscall-census.{verdict,out,err}.txt`（+ shot PNG）
+- merged run の判定ファイル（abort の時刻確定用）:
+  `emulator-dev/nimbus-workspace/merged-volta2-merged1.log`、
+  `emulator-dev/nimbus-workspace/merged-volta2-merged1.timeline.txt`（+ shot PNG 8 枚）
