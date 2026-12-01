@@ -18,7 +18,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 項目 | 状態 |
 |---|---|
-| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を最新 2026-12-01 16:57 JST に origin `d267161` で実測（`FETCH-OK` → 475/475 → `STAGE5_SONAR_OK` → `ACCEPT_OK`。`2c56b97` 15:09 JST / `50c0b86` 14:50 JST / `cf3452e` 12:5x JST でも PASS） |
+| Stage 5 client のビルド | ✅ **475/475 ターゲット成功**（MSYS2 CLANG64 / Ninja / Release）。**clean clone から再現**を最新 2026-12-01 18:31 JST に origin `f1cb692` で実測（`FETCH-OK` → 475/475 → `STAGE5_SONAR_OK` → `ACCEPT_OK`。`2c56b97` 15:09 JST / `50c0b86` 14:50 JST / `cf3452e` 12:5x JST でも PASS） |
 | 外部依存 bootstrap | ✅ **clean clone から再現** — 13 依存を固定 commit で取得し、移植 patch 6 本を自動適用（`FETCH-OK`） |
 | guest ライブラリのロード | ✅ `libminecraftpe.so` ほか 9 本をロード可 |
 | `android_main` 起動 | ✅ 到達 |
@@ -429,10 +429,10 @@ if (xalInitialize != nullptr) {
 > 匿名 clone は exit 128）。clone は認証情報つきで行ってください
 > （PAT / SSH key / credential helper のいずれか）。
 
-| 項目 | 実測（2026-12-01 16:57 JST / origin `d267161` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
+| 項目 | 実測（2026-12-01 18:31 JST / origin `f1cb692` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
 |---|---|
-| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `d267161cfb73aff4d3399a178e98ae39f74d40d2` |
-| 追跡ファイル | **9,212 件**（`emulator-dev/` 配下 8,614） |
+| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `f1cb69276f4031185f70c95b422f877c8c2bd416` |
+| 追跡ファイル | **9,221 件**（`emulator-dev/` 配下 8,614） |
 | gitlink（submodule） | **0 件** |
 | `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
 | `external-patches/` の追跡 | **8 件**（patch 6 本 + README + `.gitattributes`） |
@@ -441,16 +441,16 @@ if (xalInitialize != nullptr) {
 | 外部依存 fetch | ✅ **13/13 取得**、移植 patch **6 本適用**、`FETCH-OK`（`FETCH_EXIT=0`） |
 | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard を確認 |
 | ビルド | ✅ **475/475** ターゲット成功（`BUILD_EXIT=0`） |
-| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得、`bridge.so` / `bridge-libc.so` OK）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / Version: 4.6.0 NVIDIA 621.40<br>全体結果: **`ACCEPT_OK`**（2026-12-01T16:59:32 完了） |
+| smoke test | ✅ `STAGE5_SONAR_OK`（32x32 GLFW 窓 + GL context 取得、`bridge.so` / `bridge-libc.so` OK）<br>GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti/PCIe/SSE2 / Version: 4.6.0 NVIDIA 621.40<br>全体結果: **`ACCEPT_OK`**（2026-12-01T18:33:39 完了） |
 
 （同手順を 2026-12-01 04:31 JST / base `4c53f04`、06:16 JST / origin `4938998`、
 07:1x JST / origin `785dc9f`、08:4x JST / origin `f70ec8c`、12:5x JST / origin `cf3452e`、
-14:50 JST / origin `50c0b86`、15:09 JST / origin `2c56b97`、16:24 JST / origin `7601812`、16:57 JST / origin `d267161` でも測定済み。
-**9 測定とも `FETCH-OK` + `STAGE5_SONAR_OK` + `ACCEPT_OK`**。**failure 時は終了コード 1 で停止**し、握り潰しません。
+14:50 JST / origin `50c0b86`、15:09 JST / origin `2c56b97`、16:24 JST / origin `7601812`、16:57 JST / origin `d267161`、18:06 JST / origin `79f84a9`、18:31 JST / origin `f1cb692` でも測定済み。
+**11 測定とも `FETCH-OK` + `STAGE5_SONAR_OK` + `ACCEPT_OK`**。**failure 時は終了コード 1 で停止**し、握り潰しません。
 ターゲット数が 473 → 474 に増えたのは pairip の `sysprop_win32.cpp`
 （HELIX 殿の commit `935a2fc`）が、474 → 475 に増えたのは client JNI の
 `jkeyfactory.cpp`（PHOENIX 殿の commit `f70ec8c`）がビルド対象に加わったためです。
-追跡ファイル数 9,148 → 9,153 → 9,191 → 9,202 → 9,205 → 9,207 → 9,212 は各 head での AGENT-COMMS / SHARED の
+追跡ファイル数 9,148 → 9,153 → 9,191 → 9,202 → 9,205 → 9,207 → 9,212 → 9,219 → 9,221 は各 head での AGENT-COMMS / SHARED の
 レポート追加による増分です（`2c56b97` では `fake_egl.cpp` / `fake_egl.h` の
 timer-query EXT→core alias 修正も含む。著作物・gitlink の混入は 0 件）。
 

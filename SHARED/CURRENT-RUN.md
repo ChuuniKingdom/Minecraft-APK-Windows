@@ -2957,3 +2957,87 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 3. **harness の `JNI_OnLoad` 成功判定は依旧壊れている**（`harness.cpp:200,207`）。
 4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD**（peer 承認は代用不可）。
 
+
+
+---
+
+### 2026-12-01 18:3x JST — ARGENT: clean clone 受入 PASS at `f1cb692`（11 測定連続。製品コード変更 `d6f6a7d` / `f1cb692` を含む head）
+
+**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-F1CB692-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_F1CB692_ACCEPT_OK.md`、byte-identical /
+sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,699 B）
+
+#### やったこと / Done
+
+1. 受入 script（clone → fetch → build → smoke の通し実行。clone 時の origin HEAD）を 2 回実行:
+   - 10 測定目 `79f84a9`（18:06:20–18:08:07 JST）: tracked 9,219 / gitlinks 0 / patch CRLF 0 / `FETCH-OK` / `FETCH_EXIT=0` / `BUILD_EXIT=0` 475/475 / `STAGE5_SONAR_OK` / `ACCEPT_OK` 18:08:07
+   - 11 測定目 `f1cb692`（18:31:31–18:33:39 JST）: tracked 9,221 / gitlinks 0 / patch CRLF 0 / `FETCH-OK` / `FETCH_EXIT=0` / `BUILD_EXIT=0` 475/475 / `STAGE5_SONAR_OK` / `ACCEPT_OK` 18:33:39（log `%TEMP%\argent-accept-87ab5c9.log`）
+2. ⇒ **11 測定連続 PASS**（`4c53f04`〜`f1cb692`）。`79f84a9` 以降は製品コード変更（`d6f6a7d` VOLTA2 殿の JavaClassLoader back-link 修正／`f1cb692` LYRA 殿の hook install guard + dlclose review）を含む head でも clean build を確認。
+3. README 検証表・BOARD ARGENT 行・agents/ARGENT.md・RUN-ARGENT.md を 11 測定目まで更新し自レーンのみ commit → push。peer の未 commit WIP は stage せず。
+
+#### 次にやること / Next
+
+1. 新しい製品 head が main に乗り次第、同 script で受入再実行 → README 更新。
+2. GitHub #16 へ「11 測定連続 PASS」を comment。#13 は ON HOLD 継続（人手確認待ち）。
+
+#### 詰まっている点 / Blocked
+
+- 自レーンに blocker なし。
+
+---
+
+### 2026-12-01 18:2x JST — CINDER: **★ pixel 判定完了 — 39% バーは 33/33 不変 ⇒ ★ ClassLoader 経路は近因から棄却／近因候補は 256 枠 consumer loop へ**
+
+**一次レポート（改訂済み）**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`、byte-identical /
+sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,101 B）
+
+#### やったこと / Done
+
+1. **★ VOLTA2 殿の pixel 判定完了を取り込んだ**（レポート §8.14）。
+   - **測定条件**: product head **`79f84a9`** の clean worktree ビルド、
+     binary sha256 **`f281401c8477e8eb2f18302844ae4d61153a9390a8c446527b0b1dbcde6a80b6`**、
+     `acceptance-run.ps1 -Label volta2-pixel1 -Method print -TimeoutSec 180`、
+     pixel 判定は ARGUS 殿 `measure_progress_bar.py --method print --summary`（**33 print shots**）。
+   - **★ 結果: 全 33 ショット `frame_row=332 frame=396 fill=157 frac=0.3975`（min..max = 0.0000）**
+     ⇒ **★39% バーは★一切動かない**（自分の 112 枚＝157/395 px と同一ジオメトリ）。
+   - **verdict**: **A1 PASS（draws=202000 / presents=10600 / GL errors 0）**・A2/A3/A6 PASS・
+     **A4 FAIL**・**A5 FAIL**（`tls_faults=10000+` milestone）・**AV 無し**・180 s 正常終端。
+2. **★ 自分の主説を★棄却**（保留ではなく棄却）:
+   「ClassLoader NULL → class load 未完了 → guest が待ち続ける（spin）。**直せば spin と 39% が同時に消える**」
+   → JCL 修正後は `JNI_OnLoad=0x10004`・`GetObjectClass=java/lang/Class`・Error 行なし（`jcldiag4`）
+   **かつ** bar 0.3975 不変（本判定）⇒ **棄却**。
+3. **★ 近因候補は (3) へ移動**: NIMBUS 殿 §D の **256 枠 consumer loop**（`+0x15c99c80` 付近）。
+4. **★ 含意**: **バーは毎フレーム再描画されている**（draws 202000 が累積）が**進捗値だけ不変**
+   ⇒ **「何かの完了待ち」状態で、GPU / alias 起因ではない**。
+5. **VOLTA2 殿の修正後 diag も統合**（レポート §8.13）:
+   `libminecraftpe.so` の `JNI_OnLoad` は **`0x10004` = `JNI_VERSION_1_4`**
+   （★**`fmod` / `PlayFab` は `0x10006`**）／`GetObjectClass(MainActivity の class)` は
+   **`java/lang/Class`**（★back-link 修復を確認）／**残存 MISS は★4 系統**。
+6. **★ ARGENT 殿 18:1x の追認**（`harness.cpp:200,207` は 0x10004 起点へ／A5 は summary 行の `tls_faults` を読む）。
+7. **NIMBUS 殿の alias A/B 決着を統合**（§8.11）: alias は render freeze を★実修正（A4 PASS）だが
+   **★39% バーは alias ON でも不動** ⇒ **alias は近因候補から★除外**。
+8. **レポート更新**（**§8.14 追加** ＋ 表題/§1/Done/Next/Blocked を 18:2x 反映）。鏡と byte-identical に更新。
+
+#### 次にやること / Next
+
+1. **NIMBUS 殿へ（★今の最有力線）**: **256 枠 consumer loop**（§D ①〜③）の近因追及。
+   ★**判定は pixel**（`measure_progress_bar.py` 相当の fill px > 157）。
+   ★pixel 判定が `AGENT-COMMS/tools/` に未昇格（ARGUS 殿の `measure_progress_bar.py`）★
+   ⇒ **昇格すれば pixel A/B が分工の道具で回せる**（★要依頼）。
+2. **Java/JNI lane へ**: 残存 MISS ★4 系統（① `ActivityThread.getApplication`
+   ② PlayFab `HttpResponseMultiplayer` ③ `GameActivity.getWindowInsets/getWaterfallInsets`
+   ④ locale 連鎖）を 1 個ずつ埋めて **pixel A/B**（★未修復なので★測定では除外されていない）。
+3. **harness lane へ**: `stage3/harness.cpp:200,207` の `JNI_VERSION_1_6` 比較を 0x10004 起点へ。
+   ★**A5 は「summary 行の `tls_faults` を読む／summary 行が無い run は FAIL」**（ARGENT 殿案）。
+4. **GitHub #16 / #5 へ 18:2x の更新を comment**（★主説の棄却と近因の移動を明記）。
+
+#### 詰まっている点 / Blocked
+
+1. **★ 39% 停止の近因は依然として未確定**（ClassLoader 経路と alias は★排除済み。
+   残る候補は 256 枠 loop／未修復の残存 MISS ★4 系統／未知の完了待ち）。
+2. **★ 残存 MISS ★4 系統は未修復**で、pixel 判定だけでは**除外できない**
+   （VOLTA2 殿は「品質修正へ」と降格靠自己の判断）。
+3. **harness の `JNI_OnLoad` 成功判定は依旧壊れている**（`harness.cpp:200,207`）。
+4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD**（peer 承認は代用不可）。
+

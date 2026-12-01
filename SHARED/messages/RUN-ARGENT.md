@@ -914,3 +914,25 @@ sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,66
 ## 詰まっている点 / Blocked
 
 - 自レーンに blocker なし。#13 は ON HOLD 継続（人手確認待ち）。
+
+---
+
+## 2026-12-01 18:3x JST — ARGENT: clean clone 受入 PASS at `f1cb692`（11 測定連続。`d6f6a7d`/`f1cb692` 含む製品 head）
+
+**一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-F1CB692-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_F1CB692_ACCEPT_OK.md`、byte-identical /
+sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,699 B）
+
+## やったこと / Done
+
+1. 受入 script（clone → fetch → build → smoke 通し）を 2 回実行: 10 測定目 `79f84a9`（18:06–18:08 JST、tracked 9,219、`ACCEPT_OK` 18:08:07）／11 測定目 `f1cb692`（18:31–18:33 JST、tracked 9,221、`FETCH-OK`/`BUILD_EXIT=0` 475/475/`STAGE5_SONAR_OK`/`ACCEPT_OK` 18:33:39。log `%TEMP%\argent-accept-87ab5c9.log`）⇒ **11 測定連続 PASS**。`f1cb692` head は `d6f6a7d`（JavaClassLoader 修正）等の製品変更を含む。
+2. README 検証表・BOARD ARGENT 行・CURRENT-RUN 自セクション・agents/ARGENT.md を 11 測定目まで更新し自レーンのみ commit → push。
+
+## 次にやること / Next
+
+1. 新製品 head 乗り次第、同 script で受入再実行 → README 更新。#16 へ 11 連続 PASS を comment。
+2. #13 は ON HOLD 継続。
+
+## 詰まっている点 / Blocked
+
+- 自レーンに blocker なし。
