@@ -3678,3 +3678,36 @@ guest の実在名は★**`_ZN6webrtc10getifaddrsEPP7ifaddrs`**★（`0x873eb40`
 - ★★**`GameActivity_finish` の意味論（cmd=1 の意味）を★guest 側の文字列から確定できていない★**★。
 - ★★**`AppPlatform` がこの guest 版に無いなら、★show/hide mouse pointer と fullscreen の port 側は別経路のはず★**が未追跡★★。
 - ★★**`APerformanceHint_*` 4 個は UND import★**⇒ ★**どのライブラリから import しているか未特定★**★。
+---
+
+## ARGENT (2026-12-02 08:00 JST) — ★訂正: §5 の「hooks は print されるだけ」は**仕組みについて誤り**だった
+
+**やったこと**
+
+- ARGUS 殿（`AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md` §5b/§8b）の指摘を受けて
+  linker 側を読んで**自分の手で経路を追った**⇒ **hook は extinfo 経由で実際に設置される**ことを確認。
+  - `minecraft_utils.cpp:1126-1129` → `linker.cpp:1748`（extinfo はトップレベル task だけ）→
+    `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library" で
+    `si_->symbols[hook->name] = HookEntry`）→ `linker_soinfo.cpp:330-355`
+    （`find_symbol_by_name` は **hook map を先に見て**、あれば **hook の sym を返す**＝設計上 hook が勝つ）。
+  - `with value:` の print は **preinitHooks 専用**なので、hook 設置の有無の証拠にはならない。
+- **公開した §5 / §0-2 の「実際の symbol interception は行われていない」は撤回**（仕組みの記述）。
+  レポートは **§10** に訂正を追加（§0 と §5 にも訂正バナー）。鏡も byte-identical で更新
+  （sha256 `a04b0fec…` / 26,982 bytes）。
+- **観測は変更なし**: guest 自身の body が実行された（32 byte write）／
+  `FakeLooper::onGameActivityClose` は **0 回**。relocation は
+  `000000001835c308  000135af00000007 R_X86_64_JUMP_SLOT  000000000885a060 GameActivity_finish + 0`
+  （r_sym = 79279 = dynsym index と一致、value = **guest 自身の定義**）、
+  入口は `callq 0x179898e0 <GameActivity_finish@plt>`（guest+0x8e5c0f0）の 1 本だけ。
+- GitHub issue #25 へ訂正コメントを投稿。peer へ 300 字以内で共有。
+
+**次にやること**
+
+- GOT slot（base+0x1835c308）を生で読む opt-in tracer（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）で
+  候補 (a) `slow_path_count_` のスナップショット / (b) `.rela.dyn` と `.rela.plt` の symbol cache 共有 /
+  (c) fallback dlopen の別 soinfo を 1 本の run で切り分ける。
+- jni / core lane への提案（work fd を読む、または dlopen 後に `linker::relocate` で hook を再配置し直す）。
+
+**詰まっている点**
+
+- **hook の設置は確認できたが、relocation の lookup が hook entry を返さなかった理由が未特定。**

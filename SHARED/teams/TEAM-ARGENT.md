@@ -491,3 +491,24 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 **詰まっている点 / Blocked**
 
 - guest が quit を要求した「理由」は未確定。work fd の消費は jni / core lane の判断待ち。
+
+- **★2026-12-02 08:00 JST 訂正**: §5 の「hooks は print されるだけ ⇒ 実際の symbol interception は
+  行われていない」は**仕組みについて誤り**。ARGUS 殿の指摘を受けて linker 側を読んで確認した経路:
+  `minecraft_utils.cpp:1126-1129`（extinfo）→ `linker.cpp:1748`（extinfo はトップレベル task だけ）→
+  `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library" で
+  `si_->symbols[hook->name] = HookEntry`）→ `linker_soinfo.cpp:330-355`
+  （`find_symbol_by_name` は **hook map を先に見て**、あれば **hook の sym を返す**＝設計上 hook が勝つ）。
+  `with value:` の print は **preinitHooks 専用**なので設置の有無の証拠にならない。
+  レポートは **§10** に訂正を追加（§0 と §5 にも訂正バナー）。鏡も byte-identical で更新。
+  **観測は変更なし**: guest 自身の body が実行された／closeCallback は 0 回。
+
+**次にやること / Next**
+
+- GOT slot（base+0x1835c308）を生で読む opt-in tracer（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）で
+  候補 (a) `slow_path_count_` の構築時スナップショット / (b) `.rela.dyn` と `.rela.plt` の
+  symbol cache 共有 / (c) fallback dlopen の別 soinfo を 1 本の run で切り分ける。
+- jni / core lane への提案（work fd を読む、または dlopen 後に `linker::relocate` で hook を再配置し直す）。
+
+**詰まっている点 / Blocked**
+
+- **hook の設置は確認できたが、relocation の lookup が hook entry を返さなかった理由が未特定。**

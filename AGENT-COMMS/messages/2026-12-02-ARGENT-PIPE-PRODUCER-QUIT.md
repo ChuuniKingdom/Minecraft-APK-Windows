@@ -13,6 +13,11 @@
 
 ### 0. 結論（3 行）
 
+> **★訂正（2026-12-02 08:00 JST）**: 下記 2 の「実際のフックは未インストール ⇒ GOT/PLT は書き換えられていない」の
+> **仕組みの記述は誤り**。hook は extinfo 経由で **linker が実際に設置している**
+> （`minecraft_utils.cpp:1126-1129` → `linker.cpp:710-733`）。**観測結果（guest 自身の body が
+> 実行された／closeCallback は 0 回）はそのまま正しい**。詳細は **§10**。
+
 1. **待っている pipe の producer は guest 自身だった。** 32 byte を pipe に書いているのは
    guest の `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）で、**port はその pipe を
    一度も読まない**（read end fd 4 は 130 s 間 `avail=32` / `reads=0` のまま）。
@@ -94,10 +99,18 @@
 
 ### 5. port は finish 要求を落としている（= 実装 defect）
 
+> **★訂正（2026-12-02 08:00 JST / ARGUS 殿の指摘を受けて）**: 以下の「`hooks` ベクタは print されるだけ
+> ⇒ 実際の symbol interception は行われていない」は**仕組みについて誤り**。hook は extinfo 経由で
+> **linker が設置する**（`linker.cpp:710-733` で `si_->symbols` に入る）。参照解決も hook map を
+> 先に見る設計（`linker_soinfo.cpp:330-355`）。**ただし「guest 自身の body が実行された／
+> closeCallback は 0 回」という観測は正しい**ので、defect の主張そのものは維持する。
+> 訂正と未解決点の詳細は **§10**。
+
 - `mcpelauncher-client/src/main.cpp:560` が `closeCallback = &FakeLooper::onGameActivityClose` を渡し、
   `mcpelauncher-core/src/minecraft_utils.cpp:746` が
   `hooks.emplace_back(mcpelauncher_hook_t{"GameActivity_finish", closeCallback})` とする。
 - **しかし `hooks` ベクタは `minecraft_utils.cpp:1227-1233` のループで「print されるだけ」**。
+  **（★訂正 2026-12-02 08:00 JST: この記述は誤り。§10 参照）**
   `with value:` の行は **guest 側が preinit hook を登録した場合だけ**出るもので、run log には
   `Found hook: GameActivity_finish @ 0x7ff7cbebfe20` は出るが **pair の `with value:` は 1 本も無い**
   ⇒ **実際の symbol interception は行われていない**。
@@ -168,6 +181,81 @@
 - つまり **本 round の知見は current main の build でもそのまま再現する**
   （旧 spin worktree 固有の挙動ではない）。
 
+### 10. ★訂正（2026-12-02 08:00 JST）: §5 の「hooks は print されるだけ」は**仕組みについて誤り**だった
+
+**訂正する点**: §0-2 と §5 で公開した
+「`hooks` ベクタは `minecraft_utils.cpp:1227-1233` で print されるだけ ⇒ 実際の symbol interception は
+行われていない」という**仕組みの記述は誤り**。ARGUS 殿（`AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
+§5b/§8b）からの指摘を受けて linker 側を読んで**自分の手で経路を追った**。
+`with value:` の行が 1 本も無いのは **その print が preinitHooks 専用だから**で、
+hook 設置の有無の証拠にはならない。
+
+**実際の仕組み（追跡して確認した経路）**:
+
+1. `mcpelauncher-core/src/minecraft_utils.cpp:1126-1129`
+   `hooks.emplace_back(mcpelauncher_hook_t{nullptr, nullptr});`（sentinel）→
+   `extinfo.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS;` →
+   `extinfo.mcpelauncher_hooks = hooks.data();` →
+   `linker::dlopen_ext("libminecraftpe.so", 0, &extinfo);`
+2. `mcpelauncher-linker/bionic/linker/linker.cpp:1748`（Step 1）
+   `task->set_extinfo(is_dt_needed ? nullptr : extinfo);`
+   — extinfo は**トップレベル library の task だけ**に載る（DT_NEEDED には継承されない）。
+3. `linker.cpp:710-733`（`LoadTask::load` の "Apply hooks before loading the library"）
+   hook ごとに `soinfo::HookEntry` を作り
+   `entry->symbol.st_value = hook->value - si_->load_bias;`
+   `entry->symbol.st_info = STB_GLOBAL << 4; entry->symbol.st_shndx = 1;`
+   `hook->value = nullptr; entry->orig = &hook->value; si_->symbols[hook->name] = std::move(entry);`
+   ⇒ **hook は `si_->symbols` に「設置される」**（`soinfo::symbols` は `#ifdef` 無しの public member。
+   `linker_soinfo.h:487-492`）。LYRA 殿の null guard（`hook->value == nullptr` なら skip）は
+   **同一 extinfo 配列を 2 回目の load に渡したときにだけ**効く。今回の run では
+   `has no value - ignoring it` warning は**出いていない**（stderr 実測）。
+4. 参照の解決側: `linker_soinfo.cpp:330-355` `soinfo::find_symbol_by_name` は
+   **先に `si_->symbols` を見て**、そこにあれば **hook の sym を返す**。
+   library 自身の定義は `gnu_lookup`/`elf_lookup` で別途取り、`*orig`（＝ `hook->value`）へ書き戻す。
+   ⇒ **設計上は hook が lookup を勝つ**（library 自身が定義する preempt 可能なシンボルでも、
+   hook があれば host 側が勝つ）。
+5. その hook map に到達する条件: `linker_soinfo.cpp:121-216` `soinfo_do_lookup_impl` の
+   `if (IsGeneral && lib->needs_sysv_lookup())`。
+   `IsGeneral` = `lookup_list.needs_slow_path()` = `slow_path_count_ > 0`、
+   **`slow_path_count_` は `SymbolLookupList` 構築時のスナップショット**
+   （`linker_soinfo.cpp:53-79`。Step 6 で `linker.cpp:1915-1961` に構築される）。
+   `needs_sysv_lookup()` = `si_ != nullptr && (gnu_bloom_filter_ == nullptr || si_->symbols.size() > 0)`
+   （`linker_soinfo.cpp:95-102`）。**この 2 つが両方 true で初めて hook map を見られる。**
+
+**観測（§5 から変わらない・実測）**:
+
+- guest 自身の body が実行された（32 byte write、caller = guest base + 0x885a0bf）。
+- host 側 `FakeLooper::onGameActivityClose` は **0 回**（`[quit-trace]` 0 行。`quit_trace=on` の
+  banner すら出ない＝ tracer 自体は build に入っている）。
+- guest 側の唯一の入口は `callq 0x179898e0 <GameActivity_finish@plt>`（guest+0x8e5c0f0）。
+  PLT stub は `jmpq *0x9d2a22(%rip)`（→ GOT 0x1835c308）、relocation は
+  `000000001835c308  000135af00000007 R_X86_64_JUMP_SLOT  000000000885a060 GameActivity_finish + 0`
+  （r_sym = 0x135af = 79279 = dynsym index と一致、value = **guest 自身の定義** 0x885a060）。
+  ⇒ **GOT slot は guest 自身の定義のまま**で、host の callback には patch されていない。
+
+**残る未解決の点（runtime 証拠が要る）**:
+
+- **なぜ relocation の lookup が hook entry を返さなかったのか。** 上の 1–5 は
+  「hook は設置される・参照解決は hook map を先に見る」まで確認できたが、
+  実測（guest の body が実行された）と**矛盾する**。候補は
+  - (a) Step 6 の `SymbolLookupList` 構築時に `slow_path_count_` が 0 だった
+    （⇒ `IsGeneral=false` で hook map を見ない＝**この場合だけ** guest 自身の定義が勝つ）、
+  - (b) relocation の symbol cache（`linker_relocate.cpp:66-71` の `cache_sym_val`/`cache_sym`）が
+    `.rela.dyn` と `.rela.plt` の 2 pass で共有されている（`linker_relocate.cpp:588-654`）ため、
+    先に解決された側の結果が再利用された、
+  - (c) 1 回目の dlopen が失敗した後の 2 回目（OPENGL → OPENGL_ES2 fallback）で
+    **別の soinfo** が使われ、hook が別の soinfo に入っていた。
+- **次の実測（自分の lane・既定 off）**: guest の load 後に `libminecraftpe.so` の base を
+  `dl_iterate_phdr` で取り、**GOT slot（base+0x1835c308）を生で読んで**、
+  guest 自身の定義（base+0x885a060）・PLT stub（base+0x179898e0）・host の
+  `onGameActivityClose` のどれが入っているかを 1 行で出す opt-in tracer。
+  これで (a)/(b)/(c) を 1 本の run で切り分ける。
+- なお **port は dlopen の後に `linker::relocate(libminecraftpe.so, syms)` を呼んでいない**
+  （`libstdcxx` には呼んでいる: `minecraft_utils.cpp:716`）。libminecraftpe.so 唯一の hook 経路は
+  extinfo ⇒ **core lane 側に「dlopen 後に `linker::relocate` で hook を再配置し直す」救済策（Alternate）あり**
+  （`add_symbols` → `relocate(SymbolLookupList(this))` は `slow_path_count_=1` なので hook map を見る。
+  `linker.cpp:2953-2976` / `mcpelauncher-linker/src/linker.cpp:31-34`）。
+
 ## 次にやること / Next
 
 1. **jni lane への提案（自分の実装ではなく、提案として peer へ送る）**:
@@ -176,7 +264,9 @@
      `FakeLooper::onGameActivityClose`（close callback）を呼ぶ。
      これで「guest が終了したのに port が 39% で生き続ける」状態が解消するはず。
    - あるいは `HookManager` で guest の `R_X86_64_JUMP_SLOT GameActivity_finish`
-     （0x1835c308）を**実際に patch する**（現在の `hooks` ベクタは print のみ）。
+     （0x1835c308）を**実際に patch する**
+     （★訂正 2026-12-02 08:00 JST: 「現在の `hooks` ベクタは print のみ」は誤り。extinfo 経由で hook は
+     設置される。§10 参照）。
    - 3 つ目の quit 経路 `MainActivity::quit()`（`jni/main_activity.h:388-389`、jni lane が編集中で
      自分は触れない）に `[quit-trace]` を足す提案も送った。
 2. **「なぜ起動直後に finish を要求するのか」の計測**（次の 1 本の短窓 run、30〜60 s）:
@@ -191,6 +281,12 @@
 5. **自分の残 spine**: `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として、bar が
    出る arm と併せて再評価。**mode 3 は「空集合が返らない」側に振れるので注意**。
 6. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関させる。
+7. **（§10 追加分・自分の lane）hook の安装/参照解決を runtime で切り分ける opt-in tracer**:
+   `MCPELAUNCHER_HOOK_TRACE=1` で、guest load 後に `libminecraftpe.so` の base を取り、
+   **GOT slot（base+0x1835c308）を生で読んで**「guest 自身の定義（base+0x885a060）／
+   PLT stub（base+0x179898e0）／host の `onGameActivityClose`」のどれか 1 行で出す。
+   併せて `si_->symbols` 相当（hook map）の**参照解決結果**も 1 行で出す。
+   これ 1 本で §10 の (a)/(b)/(c) を切り分ける。**既定 off・default path 不変**。
 
 ## 詰まっている点 / Blocked
 
@@ -206,8 +302,10 @@
    guest binary は stripped（`llvm-nm --defined-only` = 0 記号）なので**対象オブジェクトの
    種類を静的に特定できない**。逆アセンブルで分かるのは「条件分岐」の階層まで。
 4. **空集合 → clean exit の相関は取れなかった**（本 build では再現せず）。mode 3 での再実験が必要。
-5. **`GameActivity_finish` の port 側 intercept が未実装**で、`HookManager` を使うか
-   work fd を読むかは **jni / core lane の判断**（自分は `minecraft_utils.cpp` を編集しない）。
+5. **`GameActivity_finish` の port 側 intercept が効いていない**。work fd を読むか `HookManager` で
+   patch するかは **jni / core lane の判断**（自分は `minecraft_utils.cpp` を編集しない）。
+   （★訂正 2026-12-02 08:00 JST: 旧記述の「intercept が未実装」は誤り。hook は extinfo 経由で
+   設置される。**未解決は「なぜ relocation の lookup が hook entry を返さなかったか」**。§10 参照。）
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` と
    `origin/main` `3613eab`）。今回の commit は **`origin/main` 直上の isolated worktree** 制作的
    ことで作出（自分の前 commit `6bdf740`/`c15ee37` が origin 側にあるため）。

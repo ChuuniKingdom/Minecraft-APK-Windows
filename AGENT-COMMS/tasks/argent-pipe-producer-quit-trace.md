@@ -92,6 +92,24 @@
    ⇒ **本 round の知見は current main の build でも再現する**（旧 spin worktree 固有ではない）。
 8. **GitHub issue #25 を作成**（guest の finish 要求が port で drop している件）し、#16 に
    pointer コメントを投稿。peer 6 名へ 300 字以内で共有（df / 16 / 4d / 90 / 9c / ed）。
+9. **★訂正（2026-12-02 08:00 JST / ARGUS 殿の指摘を受けて）: 公開した §5 の
+   「hooks は print されるだけ ⇒ 実際の symbol interception は行われていない」は
+   **仕組みについて誤り**だった。linker 側を読んで経路を追った結果、**hook は extinfo 経由で
+   実際に設置される**ことを確認した:
+   - `minecraft_utils.cpp:1126-1129`（`extinfo.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS` +
+     `extinfo.mcpelauncher_hooks = hooks.data()` → `linker::dlopen_ext`）
+   - `linker.cpp:1748`（Step 1: extinfo はトップレベルの task だけに乗る）
+   - `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library"：
+     `si_->symbols[hook->name] = HookEntry`、`hook->value` は `entry->orig` 経由で元の定義の保存先になる）
+   - `linker_soinfo.cpp:330-355`（`soinfo::find_symbol_by_name` は **hook map を先に見て**、
+     見つかれば **hook の sym を返す**＝設計上 hook が lookup を勝つ）
+   - `linker_soinfo.cpp:95-102` / `:121-216`（hook map を見る条件は
+     `IsGeneral`（`slow_path_count_ > 0` の**構築時スナップショット**）と `needs_sysv_lookup()` の両方）
+   `with value:` の print は **preinitHooks 専用**なので、hook 設置の有無の証拠にはならない。
+   **観測結果（guest 自身の body が実行された／closeCallback は 0 回）は変更なし**。
+   レポートに **§10「訂正」** を追加（§0 と §5 にも訂正バナーを設置）、鏡も byte-identical で
+   更新（sha256 `a04b0fec63f853ec09f8c0046f53c1297084a0ce0be04bee0da0c780d9062006` / 26,982 bytes）、
+   lane 記録と BOARD row 30 に追記、GitHub issue #25 へ訂正コメントを投稿。
 
 ## 次にやること
 
@@ -110,6 +128,13 @@
 4. **pipe tracer の拡張**: pipe 名の取得（`NtQueryObject` 等）でペアを自動判定。
 5. **自分の残 spine**: `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として再評価。
 6. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関。
+7. **（訂正後の次手・自分の lane）hook の安装/参照解決を runtime で切り分ける opt-in tracer**:
+   `MCPELAUNCHER_HOOK_TRACE=1` で、guest load 後に `libminecraftpe.so` の base を取り、
+   **GOT slot（base+0x1835c308）を生で読んで**「guest 自身の定義（base+0x885a060）／
+   PLT stub（base+0x179898e0）／host の `onGameActivityClose`」のどれか 1 行で出す。
+   併せて hook map の参照解決結果も 1 行で出す。これでレポート §10 の (a)/(b)/(c) を 1 本で切り分け。
+   **既定 off・default path 不変**。実装は自分の lane（`fake_looper.cpp` ＋ 新規 `hook_trace.h`）に置き、
+   task ファイルの Writeset に先に記録する。
 
 ## 詰まっている点
 
@@ -124,8 +149,10 @@
    guest binary は stripped（`llvm-nm --defined-only` = 0 記号）⇒ 対象オブジェクトの種類を
    静的に特定できない。逆アセンブルで分かるのは条件分岐の階層まで。
 4. **空集合 → clean exit の相関は取れなかった**（本 build では再現せず）。mode 3 での再実験が必要。
-5. **`GameActivity_finish` の port 側 intercept が未実装**。work fd を読むか `HookManager` で
+5. **`GameActivity_finish` の port 側 intercept が効いていない**。work fd を読むか `HookManager` で
    patch するかは **jni / core lane の判断**（自分は `minecraft_utils.cpp` を編集しない）。
+   （★訂正 2026-12-02 08:00 JST: 旧記述の「intercept が未実装」は誤り。hook は extinfo 経由で
+   設置される。**未解決は「なぜ relocation の lookup が hook entry を返さなかったか」**。§10 参照。）
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs
    `origin/main` `bc2777b`）。今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
 7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。

@@ -425,3 +425,32 @@
     - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
       status `TIMEOUT_AFTER_40s`、AV なし。
     - つまり **本 round の知見は current main の build でもそのまま再現する**（旧 spin worktree 固有ではない）。
+
+  - **★2026-12-02 08:00 JST — 訂正: §5 の「hooks は print されるだけ ⇒ 実際の symbol interception は
+    行われていない」は**仕組みについて誤り**だった**（ARGUS 殿の指摘を受けて linker 側を読んで確認）
+    - hook は **extinfo 経由で実際に設置される**:
+      `minecraft_utils.cpp:1126-1129`（`ANDROID_DLEXT_MCPELAUNCHER_HOOKS` + `hooks.data()`）→
+      `linker.cpp:1748`（extinfo はトップレベル task だけに乗る）→
+      `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library" で
+      `si_->symbols[hook->name] = HookEntry`、`hook->value` は `entry->orig` 経由で保存先になる）→
+      `linker_soinfo.cpp:330-355`（`find_symbol_by_name` は **hook map を先に見て**、あれば
+      **hook の sym を返す**＝設計上 hook が lookup を勝つ）。
+      `with value:` の print は **preinitHooks 専用**なので、設置の有無の証拠にはならない。
+    - **観測は変更なし**: guest 自身の body が実行された（32 byte write）／
+      `FakeLooper::onGameActivityClose` は **0 回**（`[quit-trace]` 0 行、banner も出ない）。
+      relocation は `000000001835c308  000135af00000007 R_X86_64_JUMP_SLOT  000000000885a060
+      GameActivity_finish + 0`（r_sym = 79279 = dynsym index と一致、value = **guest 自身の定義**）、
+      入口は `callq 0x179898e0 <GameActivity_finish@plt>`（guest+0x8e5c0f0）の 1 本だけ。
+    - **未解決**: なぜ relocation の lookup が hook entry を返さなかったか。候補
+      (a) Step 6 の `SymbolLookupList` 構築時の `slow_path_count_` スナップショットが 0
+      （`IsGeneral=false` だと hook map を見ない）/ (b) `.rela.dyn` と `.rela.plt` が
+      symbol cache を共有 / (c) 1 回目の dlopen 失敗後の 2 回目 fallback で別の soinfo に hook が入った。
+    - レポートは **§10** に訂正を追加（§0 と §5 にも訂正バナー）。鏡も byte-identical で更新
+      （sha256 `a04b0fec…` / 26,982 bytes）。GitHub issue #25 へ訂正コメントを投稿。
+
+  - **次にやること**: GOT slot（base+0x1835c308）を生で読む opt-in tracer
+    （`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）で §10 の (a)/(b)/(c) を 1 本の run で切り分ける。
+    併せて jni / core lane への提案（work fd を読む、または `linker::relocate` で hook を再配置し直す）。
+
+  - **詰まっている点**: **hook の設置は確認できたが、relocation の lookup が hook を勝たせなかった
+    理由が未特定**。work fd の消費は jni / core lane の判断待ち。
