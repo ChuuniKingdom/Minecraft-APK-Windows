@@ -4,7 +4,9 @@
 // sigset_t, cmsghdr, mallinfo).
 #include "abi.h"
 #include "errno_shim.h"
+#include "guest_futex.h"
 #include "guest_tcb.h"
+#include "syscall_census.h"
 #include "wait_trace.h"
 #include "path_rewrite.h"
 
@@ -855,6 +857,10 @@ SHIM_SYSV int api_ioctl(int, unsigned long long request, void* argument) {
 SHIM_SYSV int64_t api_syscall(long number, long long a1, long long a2, long long a3,
                               long long a4, long long a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    // VOLTA2: the census of the guest's own syscall() traffic.  It answers
+    // whether the guest reaches this function at all (gettid has to show up)
+    // and which Linux syscalls the port leaves unanswered.
+    syscall_census::note(number);
     // LYRA 2026-12-01: gettid/getpid must return the real ids.
     //
     // The guest's libc++ __cxa_guard_acquire identifies the thread that owns
@@ -876,6 +882,17 @@ SHIM_SYSV int64_t api_syscall(long number, long long a1, long long a2, long long
             return static_cast<int64_t>(GetCurrentThreadId());
         case 39:   // SYS_getpid
             return static_cast<int64_t>(GetCurrentProcessId());
+        case guest_futex::kNrFutex: {
+            // VOLTA2: the guest's futex.  The census runs either way; the
+            // implementation is opt-in (MCPELAUNCHER_FUTEX=1), so the default
+            // behaviour is still ENOSYS below.
+            const void* caller = SHIM_FUTEX_CALLER();
+            if (guest_futex::implement_enabled()) {
+                return guest_futex::dispatch(a1, a2, a3, a4, a5, caller);
+            }
+            guest_futex::count(a2, caller);
+            break;
+        }
         default:
             break;
     }
