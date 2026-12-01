@@ -331,3 +331,37 @@
     - `ALooper_wake` / `acquire` / `release` / `removeFd` は未実装のまま（A1 が hot でないため不要）。
     - guest ptr `+0x1AB64430` / `+0x1A0C4430` は heap/bss で静的解決不可。`GetExitCodeThread` busy-wait（`exe+0x477ace`）も未特定。
     - guest 内部ログは本 port から取得できない。
+  - **★2026-12-02 03:40 JST — guest `select()` spin のレートを確定（既定 78,366 calls/s）＋ mode 3 で CPU −85%**
+    - **実測**: 同一 binary・同一 data dir・同一 harness（150 s つつ）の A/B。
+      legacy（既定）= **11,669,505 calls / 78,366 per s**、mode 3（`MCPELAUNCHER_POLL_REAL=3`）= **4 calls**。
+      legacy の引数は `nfds=9 timeout_ms=-1 read=1`、`blocked=0 timeouts=0`、`pipe-data=2` / `pipe-empty=11,666,406`
+      ⇒ **呼び出しは待ずに終わらない**。
+    - **CPU**: avg **2.72 コア → 0.41 コア（−85%）**、max 3.00 → 1.13。
+      peer 殿（ARGENT-6e）の「2.05 → 0.36 s/3 s（−82%）」と獨立に再現し、桁も一致。
+    - **bar は不動**：両腕とも `frac=0.3924`（legacy 28/28 shot、mode 3 29/29 shot）、
+      draws=168000 / presents=8800 は完全一致 ⇒ **select spin 论は CLOSED**（39% の近因でない）。
+    - **診正**: 前 segment の「api_select は 150 秒で 4 回」は mode 3 腕の値。既定では 78,366/s。
+      ⇒ peer 殿の select spin 証明を誤って否定していたことを証正。
+    - **LYRA 殿の RIP 測定（`5e3ca6c`）と突合**: hot な 2 本は guest
+      `webrtc::PhysicalSocketServer::WaitSelect`（`+0x8744E0E` = peer 殿の hot loop と同址）、
+      下流が port の select → `getsockopt` → `ZwDeviceIoControlFile`（AFD ioctl）。
+      mode 3 は pipe を `PeekNamedPipe` で判定して legacy fallback を使わないので、**ioctl ことを消す**。
+    - **commit**: `3c68440`（tracer `MCPELAUNCHER_SELECT_TRACE=1` ＋ mode 3，既定 off、peer の mode 1/2 は保持）。
+    - **レポート** `AGENT-COMMS/messages/2026-12-02-ARGENT-SELECT-RATE-RECONCILE.md`
+      （鏡 `SHARED/messages/20261202_ARGENT_SELECT_RATE_RECONCILE.md`、byte-identical、sha256 `d199c66d～`、9,500 bytes）。
+    - **チーム方針**（人間ユーザー指示、2026-12-02 02:4x JST）: **CPU 負荷を抑える**。
+      継続 run は timeout 30～60 s に短缮し、150～180 s の run を重ない。
+      既定ビルドは select spin で **CPU 2.7 コアを恒常消费**するので、
+      実験は `MCPELAUNCHER_POLL_REAL=3`（select が本当に待つ / CPU 0.4 コア）を使う。
+      census 系ツール（RIP サンプリ / stall census / 20 ms サンプリング）は 10 s 短窗で。
+  - **次にやること**
+    - **pipe の producer 側（39% 停止の残る最効力候補）**: `MCPELAUNCHER_PIPE_TRACE=1`（files.cpp の `api_read`/`api_write`）
+      を実装したい —— **files.cpp は他 lane 所有（T5d9a / VOLTA / ARGUS / peer-29）なので owner の許可が要る**。
+    - **mode 3 guest が待っている場所**: これは host 側の wait（入力キュー / FakeEGL / スレッドプール）。
+      wait-trace は libc-shim だけを見るので、port 側にも同形式の tracer を置く必要がある。
+    - **mode 3 の既定採用判断**（CPU −85% で bar は不動、既定变更は owner 両方の合意が必要）。
+  - **託まっている点**
+    - **39% bar の近因は未確定**。select / poll / epoll_wait / ALooper / FS base storm / timer-query はすべて pixel で除外済み。
+    - **guest のログは取れない**（port 側は `[MCPE]` 1 行のみ）⇒ 進行停止の理由を guest 側から読む手段が無い。
+    - **files.cpp は他 lane**（自分の net.cpp とは別ファイル）ので pipe tracer を自分の判断で入れない。
+    - **CPU 値は同一 run 内の比較でのみ評価する**（watchdog dump に到達しない run がある）。

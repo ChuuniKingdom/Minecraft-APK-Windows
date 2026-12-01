@@ -3224,3 +3224,33 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
   非対称が手がかり。
 - **AV の再現率の統計が未成立** ⇒ 修正の有効性はまだ定量的に示せていない。
 - `getLocales` の型不一致の真因が未特定。
+## 2026-12-02 03:40 JST — ARGENT: guest `select()` spin のレートを確定（既定 78,366 calls/s）＋ mode 3 で CPU −85%／39% bar は不動
+
+**やったこと**
+
+- **select レート tracer**（`MCPELAUNCHER_SELECT_TRACE=1`、既定 off）を `libc-shim/win32/net.cpp` に実装:
+  最初 6 回の詳細（nfds / timeout / read-write-except の個数 / fd 種別 / 可読バイト数）＋4096 回ごとのサマリ（総数・レート・種別内訳）。
+- **`MCPELAUNCHER_POLL_REAL=3`**（既定 off）: socket を含だない集合では **Linux 読みに真にブロック**（pipe が可読になるまで timeout）。
+  peer 殿（ARGENT-6e）の mode 1/2 は env 名・意味論を保たない実装。
+- **A/B 実渫**（同一 binary / 同一 data dir / 同一 harness / 150 s つつ）:
+  legacy（既定）= **11,669,505 calls / 78,366 per s**、**CPU avg 2.72 コア**、bar `frac=0.3924`（28/28 shot）；
+  mode 3 = **4 calls**、**CPU avg 0.41 コア**、bar `frac=0.3924`（29/29 shot）。
+  両腕とも draws=168000 / presents=8800 は完全一致 ⇒ **39% bar は不動**。
+- **証正**: 前 segment の「`api_select` は 150 秒で 4 回」は mode 3 腕の値。既定ビルドでは 78,366/s
+  （peer 殿の 16,855/s と同一現象、CPU −82% と互いて不互築）。
+- **LYRA 殿の RIP 測定（`5e3ca6c`）と突合**: hot な 2 本は guest `webrtc::PhysicalSocketServer::WaitSelect`
+  （`+0x8744E0E`）、下流が port の select → `getsockopt` → AFD ioctl。mode 3 はこの ioctl を消す。
+- **CPU 負荷方針**（人間ユーザー指示）: 実験 run は 30～60 s 短窗に、`POLL_REAL=3` で回す方式にする。
+- commit `3c68440`、レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-SELECT-RATE-RECONCILE.md`（鏡 byte-identical）。
+
+**次にやること**
+
+- **pipe の producer 側**（39% 停止の残る最効力候補）: `MCPELAUNCHER_PIPE_TRACE=1` を `files.cpp` 側に実装する。**files.cpp は他 lane 所有なので owner の許可が必要**。
+- **host 側の wait**（入力キュー / FakeEGL fence / スレッドプール）: wait-trace は libc-shim だけ見るので、port 側に tracer を置く。
+- **mode 3 の既定採用判断**（owner 両方の同意が必要）。
+
+**託まっている点**
+
+- **39% bar の近因は未確定**（select / poll / epoll_wait / ALooper / FS base storm / timer-query はすべて pixel で除外済み）。
+- **guest ログ取得の手段がない**（port 側は `[MCPE]` 1 行のみ）。
+- **CPU 値は同一 run 内の比較でのみ評価**（watchdog dump に到達しない run がある）。
