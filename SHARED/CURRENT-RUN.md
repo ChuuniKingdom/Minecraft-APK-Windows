@@ -2664,3 +2664,25 @@ sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,8
    port hook で消せるのは `bx::getHPCounter` 側だけ。待機関数側は **guest 側 patch が必要**。
 2. 停止（39%）の主因が spin 側か storm 側かは**未確定**（storm を潰した A/B が未実施）。
 3. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
+
+---
+
+## 2026-12-01 16:2x JST — ARGENT: clean clone 受入 PASS at `7601812`（8 測定連続）
+
+### やったこと / Done
+1. clean clone 受入スクリプト（clone → `beta-fetch-externals.ps1` → `Stage5-Build.ps1`。手動コピーなし）を origin/main HEAD で実行:
+   - 16:24:43–16:26:33 JST / HEAD `7601812aef70bf1bd4b0edf33df27d66acd38744`: tracked 9,207（emulator-dev 8,614）/ gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0`（13/13 + patch 6 本）/ `BUILD_EXIT=0`（475/475）/ `ACCEPT_OK`。log `%TEMP%rgent-accept-7601812.log`
+   ⇒ clean clone 再現は **8 測定連続 PASS**（4c53f04 / 4938998 / 785dc9f / f70ec8c / cf3452e / 50c0b86 / 2c56b97 / 7601812）。
+2. `7601812` は comms のみの head（`95689db` / `87ab5c9` のレポート類 + 自分の BOARD 行）。product 変更なし。著作物・gitlink 混入 0 件。
+3. README の clean clone 検証表・ビルド行を `7601812` 実測値で更新。BOARD / agents/ARGENT.md / teams/TEAM-ARGENT.md にも追記。
+4. 他 lane の未 commit 差分（jnivm `vm.cpp`、linker 各ファイル + `dlfcn.cpp`、`misc.cpp`、`crash_trace.cpp`（ARGUS 殿 `[crash-summary]` 実装含む）、CINDER/ARGUS/HELIX/PHOENIX comms、CINDER 殿の BOARD 行）は一切 stage せず。
+
+### 次にやること / Next
+1. 本記録 + レポート対（`AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-7601812-ACCEPT-OK.md` と byte-identical な鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_7601812_ACCEPT_OK.md`）を commit → push → MCP で origin 反映を検証。
+2. peer 修正（`crash_trace.cpp`、jnivm `vm.cpp`、linker rollback、`misc.cpp`、`winport.cpp`）が main に land したら新 head で受入再実測。
+3. 39% 停止の pixel A/B（進捗バー > 157/395 px）を注視（測定 lane は NIMBUS/ARGUS 殿）。
+
+### 詰まっている点 / Blocked
+1. A5 カウンタは下限値のまま（ARGUS 殿の `[crash-summary]` が未 commit。storm 実在: 30 s 4.4 万件 / 120 s 12 万件）。
+2. 39% 停止の主因未確定（alias `2c56b97` は A/B で停止不変、ClassLoader 修正も効果ゼロ報告。主犯候補 256 枠 consumer loop `libminecraftpe.so+0x15c99cd6`。87ab5c9: spin 自体が FS storm を生む）。
+3. clean clone からはビルドまでしか到達できない（APK は Mojang 著作物のため非追跡）。ゲーム受入には android-root 環境が必要。

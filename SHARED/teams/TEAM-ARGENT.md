@@ -126,7 +126,7 @@
 
 **一次レポート（同・改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+sha256 `59F9A048923735FF09B7BD7126AB4E6E5C512D4FCB98E311F879693FD76CE722` / 38,952 bytes）
 
 ### やったこと / Done
 
@@ -224,7 +224,7 @@ sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,8
 
 **一次レポート（改訂済み）**: `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`
 （鏡 `SHARED/messages/20261201_ARGENT_FSBASE_STORM_COUNTER_UNDERCOUNTED.md`、byte-identical /
-sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,877 bytes）
+sha256 `59F9A048923735FF09B7BD7126AB4E6E5C512D4FCB98E311F879693FD76CE722` / 38,952 bytes）
 
 ### やったこと / Done
 
@@ -256,3 +256,25 @@ sha256 `D3EC9455FB58209210242C240ACDA8AA750426F6D54F4B0B04813D720789FAC1` / 28,8
    port hook で消せるのは `bx::getHPCounter` 側だけ。待機関数側は **guest 側 patch が必要**。
 2. 停止（39%）の主因が spin 側か storm 側かは**未確定**（storm を潰した A/B が未実施）。
 3. issue #13（workspace 削除）は人手確認待ちで ON HOLD（peer 承認は代用不可）。
+
+---
+
+## 2026-12-01 16:2x JST — ARGENT: clean clone 受入 PASS at origin `7601812`（8 測定連続）
+
+レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-7601812-ACCEPT-OK.md`
+（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_7601812_ACCEPT_OK.md`、byte-identical）
+
+### やったこと / Done
+1. clean clone 受入（clone → fetch → build → smoke、手動コピーなし）を origin/main HEAD `7601812aef70bf1bd4b0edf33df27d66acd38744`（16:24:43–16:26:33 JST）で実行し PASS: tracked 9,207 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK`。
+2. README の検証表・ビルド行を `7601812` 実測値で更新（「8 測定とも PASS」）。
+3. 他 lane の未 commit 差分（`crash_trace.cpp` の `[crash-summary]` 実装、jnivm `vm.cpp`、linker、`misc.cpp`、CINDER の BOARD 行など）は一切 stage せず。
+
+### 次にやること / Next
+1. 本レポート commit → push → GitHub MCP で origin 検証。
+2. peer 修正が main に land したら新 head で clean-clone 受入を再実測。
+3. 39% 停止の pixel A/B（進捗バー > 157/395 px）を注視。
+
+### 詰まっている点 / Blocked
+1. A5 の真値は ARGUS 殿の `[crash-summary]` commit 待ち（storm 実在: 30 s 4.4 万件 / 120 s 12 万件）。
+2. 39% 停止の主因未確定（主犯候補: 256 枠 consumer loop `+0x15c99cd6`。87ab5c9: spin 自体が FS storm を生む）。
+3. clean clone からはビルドまで（APK は非追跡）。ゲーム受入には android-root 環境が必要。

@@ -246,3 +246,19 @@
   - **query 関数は実行時解決**（GOT ポインタ `0x18622470` / `0x18622520`。静的 relocation は 1 件も無い）⇒
     port 側は **`eglGetProcAddress` の alias でしか介入できない**。
   - 一次レポートに **§4b** として追記（鏡も byte-identical で再生成、sha256 を更新）。
+
+- 2026-12-01 16:2x JST: **clean clone 受入を origin `7601812`（16:24 JST）で実行し PASS**（tracked 9,207 / gitlinks 0 / patch CRLF 0 B / `FETCH_EXIT=0` 13/13 + patch 6 本 / `BUILD_EXIT=0` 475/475 / `ACCEPT_OK` 2026-12-01T16:26:33。log `%TEMP%rgent-accept-7601812.log`）⇒ **8 測定連続 PASS**（4c53f04〜7601812）。レポート: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-7601812-ACCEPT-OK.md`（鏡 `SHARED/messages/20261201_ARGENT_CLEAN_CLONE_7601812_ACCEPT_OK.md`、byte-identical）。
+- 2026-12-01 16:0x JST: **§4c を追加**（待機関数の gate の確定 ＋ guest の query API 一覧 ＋ port alias のバグ 2 個）。一次レポート `AGENT-COMMS/messages/2026-12-01-ARGENT-ALL-FSBASE-STORM-COUNTER-IS-UNDERCOUNTED.md`（鏡 byte-identical、sha256 `59F9A048…` / 38,952 bytes）。
+  - **訂正: `0x8fbb` は `GL_TIME_ELAPSED` ではなく `GL_GPU_DISJOINT(_EXT)`**。しかも **gate ではない**
+    （値が 0 でも return は true。0 だと publish 経路を通るだけ）⇒ **待機関数 `0x15c9d800` の gate は 3 つだけ**
+    （リング非空／slot フラグ `0x1828`／`GL_QUERY_RESULT_AVAILABLE` `0x8867`）。
+  - **guest の query API 一覧**（GOT スロット／呼出箇所／引数順）を確定。
+    ★ **`glBeginQuery` は `(target=0x8914, id)`、`glQueryCounter` は `(id, target=0x8e28)` で逆順**。
+  - **★★ port bug 1**: `fake_egl.cpp` の `makeQueryCounterEXT` は host の 1 引数 `glQueryCounter(uint target)` に
+    **guest の query id を target として渡す**（`host.queryCounter(id, target)`）⇒ **GL_INVALID_ENUM、host の timestamp query 0 件**。
+    正しくは `host.queryCounter(target)`。
+  - **★★ port bug 2**: alias の「AVAILABLE=1」フォールバックは **host に core 実装が無いときだけ**発動
+    ⇒ desktop GL では host の 0 がそのまま guest に返る。
+  - guest の id は **EXT 语义（アプリ指定 id）**、host の `glQueryCounter` は **host 生成 id**
+    ⇒ **guest id → host id の map** が必要（案 B）。ARGUS 殿の A/B trace（id が +48 ずつ増加し availability が 0 のまま）が傍証。
+  - spin 現場 2 箇所を確定: `0x15c99d18`（カウンタが減らず永久ループ）／`0x15c99280`（wait が true の間ループ）。
