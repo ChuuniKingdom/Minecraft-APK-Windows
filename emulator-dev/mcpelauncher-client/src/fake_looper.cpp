@@ -17,12 +17,48 @@
 
 #include <game_window_manager.h>
 #include <log.h>
+#include <windows.h>
 #ifdef MCPELAUNCHER_ENABLE_ERROR_WINDOW
 #include <errorwindow.h>
 #endif
 
 JniSupport *FakeLooper::jniSupport;
 thread_local std::unique_ptr<FakeLooper> FakeLooper::currentLooper;
+
+// ARGENT 2026-12-02: opt-in trace of the guest's quit request.
+//
+// The client exits with code 0 when the guest asks to quit (peer VOLTA2's
+// report: the exit is a guest-initiated clean exit through requestExitGame()).
+// Which guest path asked for it was unknown, so the two entry points that
+// live in this file name themselves.
+//
+//   MCPELAUNCHER_QUIT_TRACE=1
+//     [quit-trace] path=ANativeActivity_finish tid=1234 uptime_ms=14210
+//
+// The third entry point (MainActivity::quit() in jni/main_activity.h) is in
+// the jni lane, which another agent is editing, so it is not hooked here.
+static bool quitTraceArm() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_QUIT_TRACE");
+        return value && value[0] && strcmp(value, "0") != 0;
+    }();
+    static bool announced = false;
+    if (enabled && !announced) {
+        announced = true;
+        fprintf(stderr, "[quit-trace] quit_trace=on\n");
+        fflush(stderr);
+    }
+    return enabled;
+}
+
+static void quitTrace(const char* path) {
+    if (!quitTraceArm())
+        return;
+    const unsigned long long uptime = GetTickCount64();
+    fprintf(stderr, "[quit-trace] path=%s tid=%lu uptime_ms=%llu\n",
+            path, GetCurrentThreadId(), uptime);
+    fflush(stderr);
+}
 
 void FakeLooper::initWindow() {
     if(!currentLooper) {
@@ -65,6 +101,7 @@ void FakeLooper::initHybrisHooks(std::unordered_map<std::string, void *> &syms) 
     };
 
     syms["ANativeActivity_finish"] = (void *)+[](ANativeActivity *native) MCPE_CLIENT_GUEST_ABI {
+        quitTrace("ANativeActivity_finish");
         FakeJni::JniEnvContext ctx(*(FakeJni::Jvm *)native->vm);
         auto activity = std::dynamic_pointer_cast<MainActivity>(ctx.getJniEnv().resolveReference(native->clazz));
         activity->quitCallback();
@@ -72,6 +109,7 @@ void FakeLooper::initHybrisHooks(std::unordered_map<std::string, void *> &syms) 
 }
 
 void MCPE_CLIENT_GUEST_ABI FakeLooper::onGameActivityClose(GameActivity *native) {
+    quitTrace("onGameActivityClose");
     FakeJni::JniEnvContext ctx(*(FakeJni::Jvm *)native->vm);
     auto activity = std::dynamic_pointer_cast<MainActivity>(ctx.getJniEnv().resolveReference(native->javaGameActivity));
     activity->quitCallback();

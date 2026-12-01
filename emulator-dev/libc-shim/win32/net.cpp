@@ -7,6 +7,7 @@
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_tcb.h"
+#include "pipe_trace.h"
 #include "spin_trace.h"
 #include "wait_trace.h"
 
@@ -564,7 +565,13 @@ int poll_real_mode() {
 bool select_trace_enabled() {
     static int v = [] {
         const char* e = getenv("MCPELAUNCHER_SELECT_TRACE");
-        return (e && e[0] == '0') ? 0 : 1;
+        // ARGENT 2026-12-02: the tracer is opt-in.  The old test (off only
+        // for the value "0") also turned it on when the variable was not set
+        // at all, which put classify_fd() - a PeekNamedPipe or a getsockopt,
+        // that is an AFD ioctl - on every descriptor of every select() of
+        // every run, on the default path.  Only an explicit value turns the
+        // tracer on now.
+        return (e && e[0] && e[0] != '0') ? 1 : 0;
     }();
     return v == 1;
 }
@@ -642,6 +649,9 @@ void poll_throttle(ULONGLONG started, unsigned long slice_ms) {
 
 SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     wait_trace wt("poll");
+    // ARGENT 2026-12-02: the guest call site has to be captured here, inside
+    // the shim function: a helper's return address would point into the shim.
+    const void* caller = SHIM_CALLER_ADDRESS();
     if (!fds || count == 0)
         return 0;
     ensure_wsa();
@@ -670,7 +680,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         entries[i].revents = 0;
         if (entries[i].fd < 0)
             continue;
-        if (trace_fd < 0 && spin_trace_enabled()) {
+        if (trace_fd < 0 && (spin_trace_enabled() || pipe_trace_enabled())) {
             // ARGENT 2026-12-02: the first descriptor of the set, for the
             // opt-in trace - it says *what* the guest waits on (a pipe with
             // no data, a socket, a regular file).
@@ -683,6 +693,8 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
                        : kind == FdKind::Socket ? 1
                        : kind == FdKind::Other ? 0 : 3;
             trace_avail = kind == FdKind::Pipe ? static_cast<long>(avail) : -1;
+            if (kind == FdKind::Pipe)
+                pipe_trace_note_pipe(trace_fd);
         }
         if (real_mode) {
             bool has_data = false;
@@ -719,10 +731,18 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
     }
 
     // ARGENT 2026-12-02: name the guest call site (opt-in).
-    spin_trace_caller("poll", SHIM_CALLER_ADDRESS(),
+    spin_trace_caller("poll", caller,
                       static_cast<unsigned long>(count),
                       static_cast<unsigned long>(sockets.size()),
                       trace_fd, trace_kind, trace_avail);
+
+    // ARGENT 2026-12-02: scan the descriptor table for pipes every so often,
+    // so the pipes the guest only *waits* on are found as well (opt-in).
+    {
+        static unsigned long snapshots = 0;
+        if (pipe_trace_enabled() && ((++snapshots % 200) == 0))
+            pipe_trace_snapshot();
+    }
 
     if (!sockets.empty()) {
         int wait_ms = timeout;
@@ -813,6 +833,11 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
             ++ready;
     }
     if (g_net_trace.enabled) g_net_trace.poll_ready += (unsigned long long)ready;
+    // ARGENT 2026-12-02: an empty result is the evidence for the guest's
+    // clean-exit hypothesis (peer VOLTA2): a guest that waits for a pipe
+    // which never becomes readable may read the empty set as end-of-stream.
+    if (ready == 0)
+        spin_trace_empty("poll", caller, timeout);
     return ready;
 }
 
@@ -853,6 +878,9 @@ void mark_fd(void* set, int fd) {
 
 SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfds, void* timeout) {
     wait_trace wt("select");
+    // ARGENT 2026-12-02: the guest call site has to be captured here, inside
+    // the shim function: a helper's return address would point into the shim.
+    const void* caller = SHIM_CALLER_ADDRESS();
     ensure_wsa();
     if (g_net_trace.enabled) { ++g_net_trace.selects; ++g_net_trace.ops; g_net_trace.announce(256u, "select"); }
     // The guest's fd_set is a POSIX bitmask, Winsock's is a socket array and
@@ -928,7 +956,7 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
                              kind == FdKind::Pipe ? avail : 0ul);
             }
         }
-        if (trace_fd < 0 && spin_trace_enabled()) {
+        if (trace_fd < 0 && (spin_trace_enabled() || pipe_trace_enabled())) {
             // ARGENT 2026-12-02: the first descriptor of the set, for the
             // opt-in trace.
             bool has_data = false;
@@ -940,6 +968,8 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
                        : kind == FdKind::Socket ? 1
                        : kind == FdKind::Other ? 0 : 3;
             trace_avail = kind == FdKind::Pipe ? static_cast<long>(avail) : -1;
+            if (kind == FdKind::Pipe)
+                pipe_trace_note_pipe(fd);
         }
         if (real_mode) {
             bool has_data = false;
@@ -980,10 +1010,18 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     }
 
     // ARGENT 2026-12-02: name the guest call site (opt-in).
-    spin_trace_caller("select", SHIM_CALLER_ADDRESS(),
+    spin_trace_caller("select", caller,
                       static_cast<unsigned long>(all.size()),
                       static_cast<unsigned long>(sockets.size()),
                       trace_fd, trace_kind, trace_avail);
+
+    // ARGENT 2026-12-02: scan the descriptor table for pipes every so often,
+    // so the pipes the guest only *waits* on are found as well (opt-in).
+    {
+        static unsigned long snapshots = 0;
+        if (pipe_trace_enabled() && ((++snapshots % 200) == 0))
+            pipe_trace_snapshot();
+    }
 
     if (!sockets.empty()) {
         int wait_ms = timeout_ms;
@@ -1098,6 +1136,11 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     }
     if (trace_select && (trace_call % 4096) == 0)
         select_trace_report("summary", (unsigned long long)all.size());
+    // ARGENT 2026-12-02: an empty result is the evidence for the guest's
+    // clean-exit hypothesis (peer VOLTA2): a guest that waits for a pipe
+    // which never becomes readable may read the empty set as end-of-stream.
+    if (total == 0)
+        spin_trace_empty("select", caller, timeout_ms);
     return total;
 }
 

@@ -1039,3 +1039,64 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 2. **mode 1 の CPU 値の再現性が低い**（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
 3. `ALooper_wake` 等の未実装残件、guest ptr `+0x1AB64430` / `+0x1A0C4430` の静的解決、`GetExitCodeThread`
    busy-wait（`exe+0x477ace`）の port 内ソースは未特定のまま。
+
+---
+
+## ★2026-12-02 06:20 JST — pipe の producer 側を特定（`GameActivity_finish` が 32 byte）／port が finish 要求を drop／空集合カウンタ（df 殿提案）
+
+**やったこと / What was done**
+
+1. **pipe の producer 側を特定した**（本 round の headline）。
+   - guest の fd テーブル上の pipe は 4 本 = 8 fd。p1 (4,5)(6,7)(9,10)(11,12) /
+     p2 (4,5)(6,7)(8,9)(11,12)（番号は run で 1 つずれるが構造は同じ）。
+   - **(4,5) = GameActivity の work fd**: fd 5 に **32 byte を 1 回だけ** write したのは guest の
+     `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）。
+     **read end fd 4 は 130 s 間 reads=0 / avail=32 のまま** ⇒ **誰も読んでいない**。
+   - (6,7) = guest `GameActivity_onCreate` の `pipe@plt`（+0x180）が作る自己テスト pipe（1 byte write×3 / read×3）。
+   - (9,10)/(11,12) = **webrtc Signaler** の 2 本。**select spin の対象は signaler pipe の read end**
+     （ARGUS / LYRA 殿の runtime-RIP `webrtc::PhysicalSocketServer::WaitSelect` = guest+0x8744e0e と一致）。
+2. **guest は起動直後に「activity を finish してよい」と要求している**:
+   `GameActivity_finish@plt` の call は 413 MB 全体で **1 本だけ** = guest+0x8e5c0f0。
+   enclosing function は guest の **`android_main`**（guest+0x8e5b160、「android_main starting」をログする）。
+   `android_main` の唯一の呼び出し元は **guest+0x88600d2 = `GameActivity_onCreate` +0x1252**。
+3. **port はその要求を落としている**（実装 defect）: `minecraft_utils.cpp:746` の `hooks` 登録は
+   `:1227-1233` で **print のみ** ⇒ `with value:` の行が無く、guest の
+   `R_X86_64_JUMP_SLOT GameActivity_finish`（0x1835c308）は未 patch ⇒
+   **closeCallback は 1 度も呼ばれていない**（`[quit-trace]` 0 行で実測）。
+   `jni/main_activity.cpp:579` の `JGameActivity::finish()` は空スタブ。
+4. **df 殿提案（空集合返却回数）の実装と答え**: `spin_trace.h` に `SpinTraceStat::empty` と
+   `spin_trace_empty()` を追加。baseline 腕は **EMPTY 0 行**、`POLL_REAL=2` 腕は **1 スレッド 2000 回**。
+   **⇒ どちらの腕も `[quit-trace]` 0 行で 130 s 生存（timeout）**
+   ⇒ **本 build では空集合だけでは clean exit しない**（finish 要求は起動直後で時系列が逆）。
+5. **自分の欠陥を修正**: `select_trace_enabled()` が環境変数未設定でも ON だった（前 commit `6bdf740`）ため
+   既定 path に AFD ioctl が入っていた。**既定 off** に修正。
+6. **opt-in 計器**（既定 off）: `pipe_trace.h`（新規）/ `spin_trace.h` / `net.cpp` / `files.cpp`（+18 行）/
+   `fake_looper.cpp`（+38 行、quit 経路）。
+7. レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
+   （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、sha256 `0db0b99c…`）。
+
+**次にやること / Next**
+
+1. **jni / core lane への提案**: work fd を実際に読んで 32 byte コマンドで closeCallback を呼ぶ、
+   あるいは `HookManager` で 0x1835c308 を patch。`MainActivity::quit()` に `[quit-trace]`。
+2. **「なぜ起動直後に finish を要求する」の計測**（次の 1 本は 30〜60 s 短窓）:
+   JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の時刻ログ。
+3. **mode 3 での空集合 ⇒ clean exit の再実験**（df 殿提案の続き）。
+4. `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として再評価。
+5. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関。
+
+**詰まっている点 / Blocked**
+
+1. **guest が quit を要求した「理由」は未確定**（Play Integrity 完了がコメントアウト &
+   `requestIntegrityToken()` がランダム UUID、という source 上の整合はあるが runtime 証拠が要る）。
+2. **`files.cpp` は自分の lane ではない**（peer 16 殿より「files.cpp は自分の lane 外」との連絡）。
+   write 側の捕捉に **+18 行・既定 off** で入れた。触らない方針なら `net.cpp` 側へ縮退。
+   **どちらを優先するか明示してほしい**。
+3. `android_main` の finish 条件は guest の仮想関数呼び出しで、guest が stripped
+   （`llvm-nm --defined-only` = 0 記号）⇒ 対象オブジェクトの種類は静的に特定できない。
+4. **空集合 → clean exit の相関は取れなかった**（mode 3 での再実験が必要）。
+5. **work fd を読むか `HookManager` で patch するかは jni / core lane の判断**
+   （自分は `minecraft_utils.cpp` と `jni/**` を編集しない）。
+6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs `origin/main` `bc2777b`）。
+   今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
+7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。

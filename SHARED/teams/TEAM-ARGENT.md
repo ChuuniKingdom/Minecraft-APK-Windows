@@ -427,3 +427,46 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 2. **mode 1 の CPU 値の再現性が低い**（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
 3. `ALooper_wake` 等の未実装残件、guest ptr `+0x1AB64430` / `+0x1A0C4430` の静的解決、`GetExitCodeThread`
    busy-wait（`exe+0x477ace`）の port 内ソースは未特定のまま。
+
+---
+
+## ★2026-12-02 06:20 JST — pipe producer 特定（`GameActivity_finish`）／guest の finish 要求が port で drop／空集合カウンタ
+
+**やったこと / What was done**
+
+1. **pipe の producer 側を特定**: guest の fd テーブル上の pipe は 4 本 = 8 fd。
+   **(4,5) = GameActivity の work fd** で、fd 5 に 32 byte を 1 回だけ write したのは guest の
+   `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）。**read end fd 4 は 130 s 間 reads=0 / avail=32**
+   ⇒ **誰も読んでいない**。(6,7) は guest `GameActivity_onCreate` の自己テスト pipe、
+   (9,10)/(11,12) は **webrtc Signaler** の 2 本（**select spin の対象**）。
+2. **guest は起動直後に finish を要求**: `GameActivity_finish@plt` の call は 413 MB 全体で 1 本だけ
+   = guest+0x8e5c0f0（enclosing = guest の **`android_main`**）。唯一の呼び出し元は
+   `GameActivity_onCreate` +0x1252（worker thread）。
+3. **port は要求を drop**: `minecraft_utils.cpp:746` の `hooks` 登録は `:1227-1233` で print のみ
+   ⇒ `with value:` が無く、guest の JUMP_SLOT（0x1835c308）は未 patch ⇒ **closeCallback は 0 回**。
+   `jni/main_activity.cpp:579` の `JGameActivity::finish()` は空スタブ。
+4. **df 殿提案（空集合返却回数）を実装し、答えを出した**: baseline 腕は EMPTY 0 行、
+   `POLL_REAL=2` 腕は 1 スレッド 2000 回。**⇒ どちらの腕も `[quit-trace]` 0 行で 130 s 生存**
+   ⇒ **本 build では空集合だけでは clean exit しない**。
+5. **自分の欠陥を修正**: `select_trace_enabled()` の既定-on（自分の前 commit `6bdf740`）を既定 off に戻した。
+6. opt-in 計器: `pipe_trace.h`（新規）/ `spin_trace.h`（空集合）/ `net.cpp` / `files.cpp` / `fake_looper.cpp`。
+7. レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
+   （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical）。
+
+**次にやること / Next**
+
+1. **jni / core lane への提案**: work fd を実際に読む、または `HookManager` で 0x1835c308 を patch。
+   `MainActivity::quit()` に `[quit-trace]`。
+2. 「なぜ起動直後に finish を要求する」の計測（30〜60 s 短窓、JNI dispatch の時刻ログ）。
+3. mode 3 での空集合 ⇒ clean exit の再実験（df 殿提案の続き）。
+4. `POLL_REAL=1` を安全側の既定案として再評価。
+
+**詰まっている点 / Blocked**
+
+1. guest が quit を要求した「理由」は未確定（Play Integrity 完了がコメントアウト &
+   `requestIntegrityToken()` がランダム UUID、が整合するが runtime 証拠が要る）。
+2. **`files.cpp` は自分の lane ではない**（peer 16 殿より「files.cpp は自分の lane 外」との連絡）。
+   write 側の捕捉に +18 行・既定 off で入れた。**優先順位の明示を求める**。
+3. guest が stripped で、`android_main` の finish 条件（仮想関数呼び出し）の対象は静的に特定できない。
+4. 空集合 → clean exit の相関は取れなかった（mode 3 で再実験）。
+5. work fd を読むか JUMP_SLOT を patch するかは jni / core lane の判断（自分は触らない）。

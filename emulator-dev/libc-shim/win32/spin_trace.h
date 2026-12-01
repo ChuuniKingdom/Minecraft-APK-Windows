@@ -47,6 +47,32 @@ inline bool spin_trace_enabled() {
     return on;
 }
 
+// Per (call site, thread) counters.  The map is shared by spin_trace_caller()
+// and spin_trace_empty() so that the empty-set count belongs to the same call
+// site as the call rate.
+struct SpinTraceStat {
+    unsigned long calls = 0;
+    ULONGLONG started = 0;
+    // ARGENT 2026-12-02: how often this call site got an *empty* set back.  A
+    // guest that waits for a pipe which never becomes readable may treat the
+    // empty set as end-of-stream and quit (peer VOLTA2's clean-exit
+    // hypothesis), so the count and the time of the last empty set are the
+    // evidence for that.
+    unsigned long empty = 0;
+    ULONGLONG last_empty = 0;
+};
+
+inline std::mutex& spin_trace_mutex() {
+    static std::mutex* m = new std::mutex();
+    return *m;
+}
+
+inline std::map<std::pair<const void*, unsigned long>, SpinTraceStat>& spin_trace_stats() {
+    static std::map<std::pair<const void*, unsigned long>, SpinTraceStat>* m =
+        new std::map<std::pair<const void*, unsigned long>, SpinTraceStat>();
+    return *m;
+}
+
 // fd0/fd0_kind/fd0_avail describe the first descriptor of the set:
 //   fd0_kind: 0 = other, 1 = socket, 2 = pipe, 3 = invalid
 //   fd0_avail: bytes waiting in the pipe, -1 when the descriptor is not a pipe
@@ -55,15 +81,9 @@ inline void spin_trace_caller(const char* api, const void* caller,
                               int fd0 = -1, int fd0_kind = -1, long fd0_avail = -1) {
     if(!spin_trace_enabled())
         return;
-    struct Stat {
-        unsigned long calls = 0;
-        ULONGLONG started = 0;
-    };
-    static std::mutex mutex;
-    static std::map<std::pair<const void*, unsigned long>, Stat> stats;
     const unsigned long tid = GetCurrentThreadId();
-    std::lock_guard<std::mutex> lock(mutex);
-    Stat& stat = stats[std::make_pair(caller, tid)];
+    std::lock_guard<std::mutex> lock(spin_trace_mutex());
+    SpinTraceStat& stat = spin_trace_stats()[std::make_pair(caller, tid)];
     if(stat.started == 0)
         stat.started = GetTickCount64();
     ++stat.calls;
@@ -88,6 +108,34 @@ inline void spin_trace_caller(const char* api, const void* caller,
                      api, tid, (unsigned long long)(uintptr_t)caller, count, fds, sockets,
                      fd0, kind, fd0_avail,
                      (unsigned long long)elapsed, rate);
+        std::fflush(stderr);
+    }
+}
+
+// ARGENT 2026-12-02: a wait that returned an *empty* set.
+//
+// The legacy shim never returns an empty set (every non-socket descriptor is
+// reported as ready), so this only fires in the honest-readiness arm - and
+// then it is the evidence for the guest's clean exit: a guest that waits for
+// a pipe which never becomes readable may read the empty set as
+// end-of-stream and quit.
+//
+// The line is printed for the first few empty sets of a call site and then
+// every 1000th, so a spinning guest cannot flood the log.
+inline void spin_trace_empty(const char* api, const void* caller, int timeout_ms) {
+    if(!spin_trace_enabled())
+        return;
+    std::lock_guard<std::mutex> lock(spin_trace_mutex());
+    SpinTraceStat& stat = spin_trace_stats()[std::make_pair(caller, GetCurrentThreadId())];
+    const unsigned long count = ++stat.empty;
+    stat.last_empty = GetTickCount64();
+    if(count <= 5 || (count % 1000) == 0) {
+        std::fprintf(stderr,
+                     "[spin-trace] api=%s tid=%lu caller=0x%llx EMPTY sets=%lu "
+                     "calls=%lu timeout_ms=%d at_ms=%llu\n",
+                     api, GetCurrentThreadId(),
+                     (unsigned long long)(uintptr_t)caller, count, stat.calls, timeout_ms,
+                     (unsigned long long)stat.last_empty);
         std::fflush(stderr);
     }
 }

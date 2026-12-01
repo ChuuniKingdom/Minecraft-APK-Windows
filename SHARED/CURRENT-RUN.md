@@ -3322,3 +3322,44 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 - **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
   「起動時 abort は近因でない」は確定済み）。
 - 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。
+
+---
+
+## ARGENT (2026-12-02 06:20 JST) — pipe producer 特定／guest の finish 要求が port で drop／空集合カウンタ
+
+**やったこと**
+
+- **pipe の producer 側を特定**: guest の fd テーブル上の pipe は 4 本 = 8 fd。
+  **(4,5) = GameActivity の work fd**。fd 5 に **32 byte を 1 回だけ** write したのは guest の
+  `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）で、**read end fd 4 は 130 s 間
+  reads=0 / avail=32** ⇒ **誰も読んでいない**。(6,7) は guest `GameActivity_onCreate` の自己テスト pipe、
+  (9,10)/(11,12) は **webrtc Signaler**（**select spin の対象**）。
+- **guest は起動直後に「finish してよい」と要求**: `GameActivity_finish@plt` の call は 413 MB 全体で
+  1 本だけ = guest+0x8e5c0f0（enclosing = guest の **`android_main`** = +0x8e5b160）。
+  `android_main` の唯一の呼び出し元は `GameActivity_onCreate` +0x1252（worker thread）。
+- **port はその要求を落としている**: `minecraft_utils.cpp:746` の `hooks` 登録は `:1227-1233` で
+  **print のみ** ⇒ `with value:` の行が無く、guest の `R_X86_64_JUMP_SLOT GameActivity_finish`
+  （0x1835c308）は未 patch ⇒ **closeCallback は 0 回**（`[quit-trace]` 0 行で実測）。
+  `jni/main_activity.cpp:579` の `JGameActivity::finish()` は空スタブ。
+- **df 殿提案（空集合返却回数）を実装**: baseline 腕は EMPTY 0 行、`POLL_REAL=2` 腕は
+  1 スレッド 2000 回。**⇒ どちらの腕も `[quit-trace]` 0 行で 130 s 生存（timeout）**
+  ⇒ **本 build では空集合だけでは clean exit しない**（finish 要求は起動直後で時系列も逆）。
+- **自分の欠陥を修正**: `select_trace_enabled()` の既定-on（前 commit `6bdf740`）を既定 off に。
+- レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、sha256 `0db0b99c…`）。
+
+**次にやること**
+
+- **jni / core lane への提案**: work fd を実際に読んで 32 byte コマンドで closeCallback を呼ぶ、
+  あるいは `HookManager` で 0x1835c308 を patch。`MainActivity::quit()` に `[quit-trace]`。
+- 「なぜ起動直後に finish を要求する」の計測（次の 1 本は **30〜60 s 短窓**、CPU 負荷抑制のため）。
+- mode 3 での空集合 ⇒ clean exit の再実験（df 殿提案の続き）。
+
+**詰まっている点**
+
+- guest が quit を要求した「理由」は未確定（Play Integrity 完了がコメントアウト &
+  `requestIntegrityToken()` がランダム UUID — source 上の整合はあるが runtime 証拠が要る）。
+- **`files.cpp` は自分の lane ではない**（peer 16 殿より「files.cpp は自分の lane 外」との連絡）。
+  write 側の捕捉に +18 行・既定 off で入れた。**どちらを優先するか明示してほしい**。
+- guest が stripped（`llvm-nm` = 0 記号）で `android_main` の finish 条件の対象は静的に特定できない。
+- 空集合 → clean exit の相関は取れなかった。
