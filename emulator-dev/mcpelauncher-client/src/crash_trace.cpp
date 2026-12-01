@@ -37,11 +37,13 @@
 #include <dbghelp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <process.h>
+#include <utility>
 #include <vector>
 
 // The shim's guest thread control block. Its repair handler is supposed to
@@ -102,6 +104,33 @@ unsigned g_quiet_repairable = 0;
 bool g_full = false;
 bool g_fullChecked = false;
 
+// Which thread faults, and where.
+//
+// The repairable TLS faults are a tight fault loop: the guest touches its
+// thread-local storage, the FS base is 0, the fault is repaired, and the
+// guest immediately touches it again.  That loop is the only candidate for
+// the "the client spins on 100% CPU while the progress bar is frozen"
+// symptom, so the summary has to name the thread that faults and the guest
+// address it faults at -- the watchdog dump says which threads burn CPU, and
+// this says whether the same thread is the one faulting.
+//
+// The vectored handler must not take a lock (a fault can arrive while the
+// thread holds one), so this is a small lock-free table: the thread id is
+// hashed into it and every slot keeps its own count.
+constexpr size_t kFaultTableSize = 64;
+std::atomic<uint64_t> g_fault_tids[kFaultTableSize];
+std::atomic<uint64_t> g_fault_counts[kFaultTableSize];
+std::atomic<uint64_t> g_fault_last_rip{0};
+std::atomic<uint64_t> g_fault_last_tid{0};
+
+void noteRepairableFault(DWORD tid, uintptr_t rip) {
+    const size_t slot = static_cast<size_t>(tid) % kFaultTableSize;
+    g_fault_tids[slot].store(tid, std::memory_order_relaxed);
+    g_fault_counts[slot].fetch_add(1, std::memory_order_relaxed);
+    g_fault_last_tid.store(tid, std::memory_order_relaxed);
+    g_fault_last_rip.store(rip, std::memory_order_relaxed);
+}
+
 // One line with the counters that the quiet mode hides.
 //
 // The quiet mode counts the repairable TLS faults instead of printing them,
@@ -122,13 +151,37 @@ bool g_fullChecked = false;
 void printCrashSummary(const char *reason) {
     fprintf(stderr,
             "[crash-summary] reason=%s tls_faults=%u repairs=%llu reverify=%llu "
-            "reported=%u suppressed=%u\n",
+            "reported=%u suppressed=%u",
             reason,
             g_quiet_repairable,
             (unsigned long long) shim::win32::guest_tcb::repair_count(),
             (unsigned long long) shim::win32::guest_tcb::reverify_count(),
             g_reported,
             g_suppressed);
+    // The threads that faulted the most, and the last faulting address (a
+    // guest address: the guest libraries are mapped by the linker, so it is
+    // resolved against the linker's load log).
+    std::vector<std::pair<unsigned long long, unsigned long long>> byCount;
+    for (size_t i = 0; i < kFaultTableSize; ++i) {
+        const unsigned long long count =
+                g_fault_counts[i].load(std::memory_order_relaxed);
+        if (count == 0) continue;
+        byCount.emplace_back(count,
+                             g_fault_tids[i].load(std::memory_order_relaxed));
+    }
+    std::sort(byCount.begin(), byCount.end(),
+              [](const std::pair<unsigned long long, unsigned long long> &a,
+                 const std::pair<unsigned long long, unsigned long long> &b) {
+                  return a.first > b.first;
+              });
+    for (size_t k = 0; k < byCount.size() && k < 3; ++k) {
+        fprintf(stderr, " | fault_tid=%llu faults=%llu",
+                byCount[k].second, byCount[k].first);
+    }
+    fprintf(stderr, " | last_fault_tid=%llu last_fault_rip=0x%llx",
+            (unsigned long long) g_fault_last_tid.load(std::memory_order_relaxed),
+            (unsigned long long) g_fault_last_rip.load(std::memory_order_relaxed));
+    fprintf(stderr, "\n");
     fflush(stderr);
 }
 
@@ -401,6 +454,11 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // exists to bound the log, and the whole point of this mode is that the
     // fatal crash -- the one fault worth printing -- is never the one the
     // budget runs out on.
+    if (repairable) {
+        noteRepairableFault(GetCurrentThreadId(),
+                            reinterpret_cast<uintptr_t>(record->ExceptionAddress));
+    }
+
     if (repairable && quietRepairableFaults()) {
         ++g_quiet_repairable;
         if (g_quiet_repairable == 1) {

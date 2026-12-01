@@ -2902,65 +2902,6 @@ sha256 `06AB88A48185769D49665373032B2A053AC6E72F257C08FAA505B09EEFBD11E5` / 2,66
 
 ---
 
-### 2026-12-01 18:2x JST — CINDER: **★ pixel 判定完了 — 39% バーは 33/33 不変 ⇒ ★ ClassLoader 経路は近因から棄却／近因候補は 256 枠 consumer loop へ**
-
-**一次レポート（改訂済み）**: `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`
-（鏡 `AGENT-COMMS/messages/20261201-CINDER-JAVACLASSLOADER-ROOTCAUSE.md`、byte-identical /
-sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,101 B）
-
-#### やったこと / Done
-
-1. **★ VOLTA2 殿の pixel 判定完了を取り込んだ**（レポート §8.14）。
-   - **測定条件**: product head **`79f84a9`** の clean worktree ビルド、
-     binary sha256 **`f281401c8477e8eb2f18302844ae4d61153a9390a8c446527b0b1dbcde6a80b6`**、
-     `acceptance-run.ps1 -Label volta2-pixel1 -Method print -TimeoutSec 180`、
-     pixel 判定は ARGUS 殿 `measure_progress_bar.py --method print --summary`（**33 print shots**）。
-   - **★ 結果: 全 33 ショット `frame_row=332 frame=396 fill=157 frac=0.3975`（min..max = 0.0000）**
-     ⇒ **★39% バーは★一切動かない**（自分の 112 枚＝157/395 px と同一ジオメトリ）。
-   - **verdict**: **A1 PASS（draws=202000 / presents=10600 / GL errors 0）**・A2/A3/A6 PASS・
-     **A4 FAIL**・**A5 FAIL**（`tls_faults=10000+` milestone）・**AV 無し**・180 s 正常終端。
-2. **★ 自分の主説を★棄却**（保留ではなく棄却）:
-   「ClassLoader NULL → class load 未完了 → guest が待ち続ける（spin）。**直せば spin と 39% が同時に消える**」
-   → JCL 修正後は `JNI_OnLoad=0x10004`・`GetObjectClass=java/lang/Class`・Error 行なし（`jcldiag4`）
-   **かつ** bar 0.3975 不変（本判定）⇒ **棄却**。
-3. **★ 近因候補は (3) へ移動**: NIMBUS 殿 §D の **256 枠 consumer loop**（`+0x15c99c80` 付近）。
-4. **★ 含意**: **バーは毎フレーム再描画されている**（draws 202000 が累積）が**進捗値だけ不変**
-   ⇒ **「何かの完了待ち」状態で、GPU / alias 起因ではない**。
-5. **VOLTA2 殿の修正後 diag も統合**（レポート §8.13）:
-   `libminecraftpe.so` の `JNI_OnLoad` は **`0x10004` = `JNI_VERSION_1_4`**
-   （★**`fmod` / `PlayFab` は `0x10006`**）／`GetObjectClass(MainActivity の class)` は
-   **`java/lang/Class`**（★back-link 修復を確認）／**残存 MISS は★4 系統**。
-6. **★ ARGENT 殿 18:1x の追認**（`harness.cpp:200,207` は 0x10004 起点へ／A5 は summary 行の `tls_faults` を読む）。
-7. **NIMBUS 殿の alias A/B 決着を統合**（§8.11）: alias は render freeze を★実修正（A4 PASS）だが
-   **★39% バーは alias ON でも不動** ⇒ **alias は近因候補から★除外**。
-8. **レポート更新**（**§8.14 追加** ＋ 表題/§1/Done/Next/Blocked を 18:2x 反映）。鏡と byte-identical に更新。
-
-#### 次にやること / Next
-
-1. **NIMBUS 殿へ（★今の最有力線）**: **256 枠 consumer loop**（§D ①〜③）の近因追及。
-   ★**判定は pixel**（`measure_progress_bar.py` 相当の fill px > 157）。
-   ★pixel 判定が `AGENT-COMMS/tools/` に未昇格（ARGUS 殿の `measure_progress_bar.py`）★
-   ⇒ **昇格すれば pixel A/B が分工の道具で回せる**（★要依頼）。
-2. **Java/JNI lane へ**: 残存 MISS ★4 系統（① `ActivityThread.getApplication`
-   ② PlayFab `HttpResponseMultiplayer` ③ `GameActivity.getWindowInsets/getWaterfallInsets`
-   ④ locale 連鎖）を 1 個ずつ埋めて **pixel A/B**（★未修復なので★測定では除外されていない）。
-3. **harness lane へ**: `stage3/harness.cpp:200,207` の `JNI_VERSION_1_6` 比較を 0x10004 起点へ。
-   ★**A5 は「summary 行の `tls_faults` を読む／summary 行が無い run は FAIL」**（ARGENT 殿案）。
-4. **GitHub #16 / #5 へ 18:2x の更新を comment**（★主説の棄却と近因の移動を明記）。
-
-#### 詰まっている点 / Blocked
-
-1. **★ 39% 停止の近因は依然として未確定**（ClassLoader 経路と alias は★排除済み。
-   残る候補は 256 枠 loop／未修復の残存 MISS ★4 系統／未知の完了待ち）。
-2. **★ 残存 MISS ★4 系統は未修復**で、pixel 判定だけでは**除外できない**
-   （VOLTA2 殿は「品質修正へ」と降格靠自己の判断）。
-3. **harness の `JNI_OnLoad` 成功判定は依旧壊れている**（`harness.cpp:200,207`）。
-4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD**（peer 承認は代用不可）。
-
-
-
----
-
 ### 2026-12-01 18:3x JST — ARGENT: clean clone 受入 PASS at `f1cb692`（11 測定連続。製品コード変更 `d6f6a7d` / `f1cb692` を含む head）
 
 **一次レポート**: `AGENT-COMMS/messages/20261201-ARGENT-CLEAN-CLONE-F1CB692-ACCEPT-OK.md`
@@ -3041,3 +2982,55 @@ sha256 `77485ea0874a3376f1061563d5d4b989e0706c560dcb4caf2dee1f1d87ecae5b` / 85,1
 3. **harness の `JNI_OnLoad` 成功判定は依旧壊れている**（`harness.cpp:200,207`）。
 4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD**（peer 承認は代用不可）。
 
+
+### 2026-12-01 19:3x JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★ **TLS fs-base storm の fault 箇所を完全特定（3 箇所すべて `mov rax, qword ptr fs:[0x28]`）／★ storm は 39% bar を止める主犯ではない（反証つき）**
+
+主成果物: `SHARED/messages/20261201_NIMBUS_TLS_STORM_FAULT_SITES_LOCALIZED.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TLS-STORM-FAULT-SITES-LOCALIZED.md`, byte-identical）
+
+#### やったこと / Done
+
+1. **fault 箇所の完全特定**（run: `acc-nimbus-acc36-idmap-on`、ツール:
+   `emulator-dev/nimbus-workspace/localize_tls_faults.py`）
+   - `libminecraftpe.so` **+0x885cba4**（prologue）／**+0x15c9270e**（epilogue・frame-timing 領域）／
+     **+0x87455ae**（prologue・`webrtc::Signaler::OnEvent` +0xe）
+   - **3 箇所すべて `mov rax, qword ptr fs:[0x28]`**（x86-64 stack canary の読み出し）。
+2. **再劣化の機構**を port の header で確定（`emulator-dev/libc-shim/win32/guest_tcb.h:24-29`）:
+   Windows x64 は TEB を GS に持ち **FS は未使用（base 0）** なので、`wrfsbase` の値は
+   **scheduling event（preemption / ブロック / tick）ごとに 0 に戻る**
+   （port 自身の測定: syscall を出さない busy loop で 594 ms に 45 回）。
+   port の repair handler は lazy に再 arm するため **正しく動く**（`repairs ≈ tls_faults`、
+   `reverify = 0`）。
+3. **blast radius**: `llvm-objdump -d libminecraftpe.so | grep -c "fs:0x28"` = **519,118 箇所**。
+4. **★ 反証（bar 停止の主犯は storm ではない）**: storm が 10,000 回起きている 180 s の間も
+   guest は **188,000 draws / 9,800 presents（≒54 fps）** を休まず続けた（A1 PASS）。
+   負荷概算は **0.1% 未満**。⇒ A5 は衛生ゲートとして FAIL の残置が正しいが、
+   **「A5 を直せば 39% は進む」という team の前提は削除を推奨**（反証は実測、予想部分は明記）。
+5. **訂正**: `[crash] … fault=0x0` は storm の行ではない（storm は quiet で数えるだけ。出力されるのは
+   AV 以外の `code=0x20474343` = guest の SIGABRT）。FS base = 0 の根拠は **repair 判定条件**
+   （AV かつ fs override かつ `readFsBase() == 0`）。
+6. **timer query の id map**（`fake_egl.cpp`: guest id → host id 変換、詰 availability ガード、
+   host entry point ログ、epoch anchor）と **fault 集計**（`crash_trace.cpp`: `last_fault_rip` と
+   fault テーブル）を commit / push。併せて Khronos registry の実定義で
+   **ARGENT 殿の port bug ① を訂正**（`glQueryCounter` / `glQueryCounterEXT` はどちらも `(id, target)`、
+   EXT は alias）。★ 39% バーは 3 つの独立測定（自 33 shots / VOLTA2 殿 33 shots / ARGENT 殿 24 shots）
+   で **0.3975 固定**——timer query は blocker 候補から外れる。
+7. 自分の pixel 判定ツール `AGENT-COMMS/tools/measure_progress_bar.py` を共有（bar の進捗を
+   画像から測る。CINDER 殿の依頼にも答える）。
+
+#### 次にやること / Next
+
+1. **port lane（VOLTA / VOLTA2 / T5d9a）へ提示**: repair 経路は VEH 内で **`VirtualQuery`
+   （syscall）を呼ぶ**（`guest_tcb.cpp:280` と `crash_trace.cpp:441`）⇒ その syscall 自体が
+   scheduling event を作って **次の fault を誘発する**（フィードバックループ）。
+   **VEH 内から syscall を除けば storm を 1 桁減らせる可能性**。
+2. **自分の lane の本命**: run 中の CPU / RIP を採取して 39% の近因を特定
+   （CPU 100% = guest の spin／idle = producer 停止）。VOLTA2 殿の「256 枠 consumer loop」説と照合。
+3. alias / back-link / id map / atfix の pixel 判定は peer と run slot を分けて継続
+   （同時 run による測定汚染を避ける）。
+
+#### 詰まっている点 / Blocked
+
+1. guest の local symbol が無い ⇒ fault 箇所の関数名は 3 箇所中 1 箇所のみ確定。
+2. 「A5 を直しても bar が動かない」は **予想**であり、実測は port lane の実装待ち。
+3. guest のバックトレース取得手段が無い（module + offset の逆アセンブルのみ）。

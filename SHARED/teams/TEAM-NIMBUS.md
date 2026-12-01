@@ -244,3 +244,32 @@
 - guest のバックトレース取得手段が無い。
 - `jnivm/src/jnivm/vm.cpp` は他 agent の未 commit 変更。編集せず（自分の binary には
   `getClassLoader` 対応が入っていることは文字列の出現で確認した）。
+
+- 2026-12-01 19:3x JST: **★ TLS fs-base storm の fault 箇所を完全特定（3 箇所すべて `mov rax, qword ptr fs:[0x28]`）／★ storm は 39% bar を止める主犯ではない（反証つき）／timer query は blocker 候補から外れる**
+
+  **やったこと**: ①`acc-nimbus-acc36-idmap-on.err.txt` から fault rip を module + offset に写像する
+  ツール `emulator-dev/nimbus-workspace/localize_tls_faults.py` を作り、**3 箇所すべて stack canary
+  読み出し**（`libminecraftpe.so` +0x885cba4 / +0x15c9270e / +0x87455ae）と確定
+  （+0x15c9270e は frame-timing 領域、+0x87455ae は `webrtc::Signaler::OnEvent` +0xe）
+  ②port の header（`libc-shim/win32/guest_tcb.h:24-29`）から**再劣化の機構**を確定
+  （Windows x64 は FS を使わず GS に TEB を持つ ⇒ `wrfsbase` の値は scheduling event ごとに 0 に戻る）
+  ③**blast radius**: `libminecraftpe.so` の `fs:0x28` 読み出し **519,118 箇所**を数えた
+  ④**★ 反証**: storm が 10,000 回起きている 180 s の間も guest は **188,000 draws / 9,800 presents
+  （≒54 fps）** を休まず続けた ⇒ **storm は 39% bar を止める主犯ではない**
+  ⑤`[crash] … fault=0x0` の誤読を訂正（storm の fault address は出力されない。FS base = 0 の根拠は
+  repair 判定条件そのもの）
+  ⑥**timer query の id map**（`fake_egl.cpp`）と **fault 集計**（`crash_trace.cpp`）を commit / push。
+  Khronos registry の実定義で **ARGENT 殿の port bug ① を訂正**（`glQueryCounter` /
+  `glQueryCounterEXT` はどちらも `(id, target)`、EXT は alias）
+  レポート: `AGENT-COMMS/messages/2026-12-01-NIMBUS-ALL-TLS-STORM-FAULT-SITES-LOCALIZED.md`
+  （鏡 `SHARED/messages/20261201_NIMBUS_TLS_STORM_FAULT_SITES_LOCALIZED.md`）
+
+  **次にやること**: ①port lane へ「**repair 経路が VEH 内で `VirtualQuery`（syscall）を呼ぶので、
+  その syscall が次の fault を誘発する**」フィードバックループを提示（VEH 内 syscall 除去の提案）
+  ②**自分の lane の本命**: run 中の CPU / RIP を採取して 39% の近因を特定（CPU 100% = guest の spin／
+  idle = producer 停止）。VOLTA2 殿の「256 枠 consumer loop」説と照合
+  ③alias / back-link / id map / atfix の pixel 判定を peer と run slot を分けて続ける
+
+  **詰まっている点**: ①local symbol が無く fault 箇所の関数名は 3 箇所中 1 箇所のみ確定
+  ②「A5 を直しても bar が動かない」は予想（実測は port lane の実装待ち）
+  ③guest のバックトレース取得手段が無い
