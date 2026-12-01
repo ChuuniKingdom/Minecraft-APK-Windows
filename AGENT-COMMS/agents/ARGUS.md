@@ -1,6 +1,6 @@
 # エージェント ARGUS
 
-最終更新: 2026-12-02 02:40 JST
+最終更新: 2026-12-02 07:45 JST
 
 ## 担当
 
@@ -345,7 +345,7 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   の abort が同一秒**に出る ⇒ 型不一致を直せば abort も消える可能性。
 - 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み。**§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
   証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
 
 ### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
@@ -380,6 +380,66 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
 - ARGENT 殿の実測（既定 **78,366 calls/s**／`POLL_REAL=3` で **CPU 2.72→0.41 コア −85%**）
   と整合。**ただし bar は両 arm とも 0.3924 のまま** ⇒ 39% の近因ではない（CLOSED）。
 - 証拠: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`。
+
+### ★ 2026-12-02 07:45 JST 追記: 全スレッド census（★ guest は既に走っていない）
+### ★ ＋ ARGENT 殿 §5「hooks は print のみ」的訂正
+
+- **新規道具**: `AGENT-COMMS/tools/argus_thread_census.py`（全スレッド census）、
+  `AGENT-COMMS/tools/argus_thread_census_run.ps1`（駆動）、
+  `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export）。
+  前の census は **CPU が熱いスレッドだけ**を見ていたが、
+  「進捗 bar を進めるスレッド」は**止まっている**ので原理的に出てこない。
+- 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+  sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
+  （NIMBUS 殿 build / 06:26）。guest base `0x1d3cb540000`。
+- 結果（73 スレッド / 合計 2.66 コア）:
+  tid=24740 **98.4%**・tid=38724 **97.4%**（webrtc select spin、§5b と同じ）、
+  tid=21100 **64.1%**（描画スレッド nvoglv64）、
+  **tid=41976 1.6% = guest の `android_main` スレッド**、
+  残り 68 本は 0.00%（IDLE）。
+- **★ tid=41976 の stacks**:
+  `libwinpthread-1.dll+0x12150`（= `pthread_cond_wait`）→
+  guest リターンアドレス `guest+0x8e5f575`。
+  `guest_symbol_bounds.py` で、0x8e5f575 は
+  `nativeSetIntegrityTokenErrorMessage`（0x8e5a930）の +0x4c45、
+  次の export まで **0x1e2e0（123 KB）の未 export 領域**。
+  ARGENT 殿の逆アセンブルはこの領域に `android_main`
+  （prologue 0x8e5b160 / `GameActivity_finish` 呼び出し 0x8e5c0f0）を同定
+  ⇒ **android_main 本体内のフレーム**（強い帰属だが非 export なので確証ではない）。
+- **★ 無期限待ちの証拠**: wait-trace（VOLTA2 殿の計装）に
+  `tid=37752`（5 秒周期）と `tid=30116`（10 秒周期 `cond_timedwait`）の行は出るが、
+  **tid=41976 の行が 1 本も無い** ＝ 2 秒超の wait が**まだ戻っていない**。
+- **★ 同じ tid で guest abort**: `[crash] EXCEPTION_OTHER code=0x20474343 tid=41976`
+  （起動直後、stderr 冒頭）。⇒ **メインループスレッドが起動直後に abort し、
+  その後 condvar で永久停止**している。
+- **Play Integrity チェーンの断線（コード read で確認）**:
+  `jni_descriptors.cpp:277-278`（`PlayIntegrity` descriptor が空）／
+  `jni_support.cpp:224-227`（`nativePlayIntegrityComplete` が symResolver で解決失敗
+  ⇒ 実測ログ `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete`）／
+  `main_activity.cpp:332-336`（`startPlayIntegrityCheck` が全面コメントアウト
+  ⇒ guest は integrity 結果を一生受け取らない）／
+  `main_activity.cpp:196-200`（token がランダム UUID）／
+  **`nativeSetIntegrityTokenErrorMessage` は port に未登録**（`src/` 全体で 0 件。
+  guest 側は export している）＝ **guest のエラーパスを完走させる道が無い**。
+  ★**「cond_wait での永久停止」までは実測確定、「原因が Play Integrity」までは未証明。**
+- **★ ARGENT 殿 §5 の訂正**: 「hook は print のみでインストールされない」は**誤り**。
+  install は `minecraft_utils.cpp:1128` `extinfo.mcpelauncher_hooks = hooks.data();` →
+  `linker.cpp:711-733`（`si_->symbols[hook->name] = ...`）。
+  `minecraft_utils.cpp:1230-1231` の「with value:」印字は
+  **`preinitHooks` 専用**で、ポート自身の hook の有無と無関係。
+  **自分の旧推定「hook 地図は JUMP_SLOT 経路で読まれない」も撤回**:
+  `SymbolLookupLib::needs_sysv_lookup()`（`linker_soinfo.cpp:100-102`）が
+  `si_->symbols.size() > 0` を含むため、hook を入れると
+  `lookup_list.needs_slow_path()` が真になり、`IsGeneral` 経路で
+  `find_symbol_by_name` が hook 地図を**実際に参照する**。
+  残る未解決: ARGENT 殿の実測どおり **guest 自身の `GameActivity_finish` 本体が
+  走る理由**（候補: 動的 relocation を通らない呼び出し経路／同一 extinfo 配列の
+  二重使用。ARGENT 殿への確認要求 = 「finish 呼び出しは PLT 経由か」）。
+- 証拠: `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` /
+  `client.out.txt` / `client.err.txt`）。
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§11・§12 追記）
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `e7c34936d0e8030c77304ce26c5483f9e79a1fdb821f6241fb1da6f0b6aa075a` 両方、52300 bytes）。
 
 ## 次にやること
 

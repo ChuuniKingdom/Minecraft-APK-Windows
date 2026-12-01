@@ -52,6 +52,30 @@ build 2026-12-02 01:29:40 JST（canonical build / 私の isolated tree）
    receiver の `dynamic_cast<Configuration*>` が失敗する）。
    自分の旧提案は撤回済み、正案は **§8b**（案 A: static 化 / 案 B: 継承 /
    案 C: 18 フィールド登録＋`SDK_INT` の不整合）。
+5. **★ 2026-12-02 07:35 追記（§11）— 初めて「止まっているスレッド」を見た。**
+   全スレッド census（73 スレッド）により、**CPU ランキングには原理的に出てこない
+   「走っていないスレッド」を発見**：
+   - **tid=41976 = guest の `android_main` スレッド**が
+     **`pthread_cond_wait` で無期限待ち**（wait-trace に行が無く、
+     復帰しているスレッドだけ 5 s / 10 s 周期の行が出る）。
+     スタックに guest のリターンアドレス `guest+0x8e5f575`
+     （未 export 領域。ARGENT 殿の逆アセンブルでは `android_main` 本体）。
+   - **同じ tid で guest abort `code=0x20474343`** が起動直後に発生。
+   - ⇒ **「bar を進める guest のメインループスレッドが起動直後に abort し、
+     その後 condvar で永久停止している」**という観測が得られた。
+     描画スレッド 64% CPU・webrtc select spin 2 本 100% CPU は
+     いずれも**副作用**（メインループ停止後の残存処理）。
+   - コード読解で **Play Integrity チェーンの主要 4 箇所が断線**
+     （＋1 箇所が誤値。§11.4）＝ guest が integrity を成立できずエラーパスへ
+     → `GameActivity_finish` → メインループ終了、という筋が整合。
+     **「cond_wait での永久停止」までは実測確定、「原因が Play Integrity」までは未証明。**
+6. **★ ARGENT 殿 §5「hooks は print のみ」的訂正（§12）**:
+   hook は **installed される**（`minecraft_utils.cpp:1128` →
+   `linker.cpp:711-733`）。「with value:」印字は preinitHooks 専用で、
+   ポート自身の hook の有无とは無関係。
+   **自分の「hook 地図は JUMP_SLOT 経路で読まれない」という旧推定も撤回**
+   （`needs_sysv_lookup()` が `si_->symbols.size() > 0` を含むため、
+   hook を入れると slow path が有効化され、hook が symbol 解決で選ばれる）。
 
 ### 1. 測定の構造（3 系統）
 
@@ -425,7 +449,7 @@ run5 `client.out.txt`:
 | ARGENT (-9c) | 既定 build の **select 呼び出し率 78,366 calls/s**（150 秒で 11,669,505 回 / blocked=0）。`MCPELAUNCHER_POLL_REAL=3` で **CPU 2.72 → 0.41 コア（−85%）**、**bar は 0.3924 のまま** | select spin は実 bug／**近因ではない**（私の census と独立に一致） |
 | LYRA (-16) | `webrtc::PhysicalSocketServer::WaitSelect` → port select/getsockopt → `ZwDeviceIoControlFile(ssn=8)`。bar は 0.3975 不変 | **私の RIP census + guest シンボル解決で独立に再現**（§5b・相互検証） |
 
-### 10.  チームへ移交すべき 1 行
+### 10.  チームへ移交すべき 1 行（§11 追記で更新）
 
 **bar は guest の進捗値が更新されないことで凍結している。CPU spin（select/ALooper）
 は副作用であって原因ではない。** 現在の木で guest 側の最初の失敗は
@@ -434,10 +458,205 @@ run5 `client.out.txt`:
 修正は JNI lane（案 A: `getLocales` を static 化／案 B: `AgsdkConfig` の継承／
 案 C: 18 フィールドの field descriptor 登録＋`SDK_INT` 32 vs 30 の不整合）。
 
+### 11. ★ 全スレッド census（新規道具）— 「止まっているスレッド」の特定
+
+対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
+（NIMBUS 殿の build / 06:26）
+一次証拠: `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` / `client.out.txt` / `client.err.txt`）
+新規道具:
+- `AGENT-COMMS/tools/argus_thread_census.py`（全スレッド census）
+- `AGENT-COMMS/tools/argus_thread_census_run.ps1`（起動 → census → 停止の駆動）
+- `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export の解決）
+
+**なぜ必要だったか**: `argus_rip_census.py` は **CPU が熱いスレッドだけ**を見る。
+しかし「進捗 bar を進めるスレッド」は **止まっている**ので CPU ランキングに
+**原理的に出てこない**。前回は「guest frame が出ない hot スレッド」が
+論点になっていたが、そもそも**逆向きの質問**（走っていないスレッドはどれ？）
+に答えていなかった。
+
+条件: warmup 15 s、CPU 窓 3 s、スタック 32 KB、14 フレーム、
+guest base `0x1d3cb540000`（ポート自身のログ `Minecraft is at offset 0x1D3CB540000`）、
+**73 スレッド**、合計 **2.66 コア**。
+
+#### 11.1 結果（CPU ランキングと内訳）
+
+```
+tid=24740  98.44%  HOT   ntdll.dll+0x1664c4   ← webrtc select spin #1（AFD ioctl）
+tid=38724  97.40%  HOT   ntdll.dll+0x1664c4   ← webrtc select spin #2
+tid=21100  64.06%  HOT   ntdll.dll+0x166884   ← 描画スレッド（nvoglv64）
+tid=35328   4.17%  IDLE  win32u.dll+0x6124
+tid=41976   1.56%  GUEST ntdll.dll+0x166464   ← ★ guest 側のメインスレッド
+残り 68 本  0.00%  IDLE  ntdll.dll+0x166f34（= wait）
+kinds: {'HOT': 3, 'IDLE': 69, 'GUEST': 1}
+```
+- 前回の §5b と同じ結論（webrtc select spin 2 本）が再現。
+- 描画スレッド 64% は **正常系**（nvoglv64 = NVIDIA ドライバ、fence 待ち）。
+- ★**tid=41976 が唯一「guest フレームを持つ非 HOT スレッド」**。
+
+#### 11.2 ★ tid=41976 = guest の android_main スレッド（condvar で永久停止）
+
+```
+rsp+0x0      KERNELBASE.dll+0x1427f
+rsp+0x20     mcpelauncher-client.exe+0x2033c2
+rsp+0x80     libwinpthread-1.dll+0x38e4
+rsp+0xa0     libwinpthread-1.dll+0x3f73
+rsp+0xe0     libwinpthread-1.dll+0x12150     ← pthread_cond_wait
+rsp+0x100    libwinpthread-1.dll+0x3666
+rsp+0x120    guest+0x8e5f575                  ← guest 側のリターンアドレス
+rsp+0x128    guest+0x18261578 [_ZTINSt6__ndk110__function6__baseIFvONS_8functionIFvRDnEEEEEE]
+```
+- `libwinpthread` は `pthread_cond_wait` を export していないので census は
+  nearest export（`__stack_chk_guard`）と表示する。ブロックしている呼び出しの
+  正体は VOLTA2 殿の wait-trace（`api=cond_wait`）で確定する。
+- **wait-trace 実測（run8 stderr）**:
+  ```
+  [wait-trace] api=cond_wait       tid=37752 name= dur=3.694s
+  [wait-trace] api=cond_wait       tid=37752 name= dur=4.997s
+  [wait-trace] api=cond_timedwait  tid=30116 name= dur=10.001s
+  [wait-trace] api=cond_wait       tid=37752 name= dur=4.997s
+  [wait-trace] api=cond_wait       tid=37752 name= dur=4.996s
+  [wait-trace] api=cond_timedwait  tid=30116 name= dur=10.002s
+  ```
+  ⇒ tid=37752 は **5 秒周期**、tid=30116 は **10 秒周期**で確実に復帰している。
+  **tid=41976 の行が 1 本も無い** ＝ その wait は 2 秒超の閾値を超えたまま
+  **まだ戻っていない**（wait-trace は復帰時に印字する）＝ **無期限待ち**。
+- **guest アドレス 0x8e5f575 の帰属**（`guest_symbol_bounds.py` で確認）:
+  `.dynsym`（公開 export だけ）上の nearest-lower は
+  `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`
+  （0x8e5a930）の **+0x4c45**、次の export
+  `Java_com_mojang_minecraftpe_NetworkMonitor_nativeUpdateNetworkStatus` まで
+  **0x1e2e0（123 KB）の未 export 領域**。
+  ARGENT 殿の逆アセンブルはこの未 export 領域に `android_main`
+  （prologue guest+0x8e5b160、`GameActivity_finish` 呼び出し guest+0x8e5c0f0）を
+  同定している ⇒ **0x8e5f575 は android_main の本体の中**（prologue より後）。
+  ★ただし `android_main` は**非 export**なので dynsyms だけでは断定不可
+  （静的解析との突合による**強い帰属**だが確証ではない）。
+
+#### 11.3 ★ 同じ tid で guest abort が起きている
+
+run8 の crash trace:
+```
+[crash] EXCEPTION_OTHER code=0x20474343 tid=41976 rip=0x7ffc3ff5569a fault=0x0
+        fs_base=0x0 tcb=000001D327EF0000 repairs=0 reverify=0 acc=0 fs_ovr=0 tls_faults=0 mem=free
+[crash] EXCEPTION_OTHER code=0x20474343 tid=41976 ... repairs=1 ... tls_faults=1 ...
+```
+- `code=0x20474343` は guest 側の `abort()`（GCC/libstdc++ 系の terminate code）。
+- ★**この abort は「parked している android_main スレッドと同じ tid」**で起きている
+  （run1 の別 build では別 tid 32248/40300 だった。build で Different）。
+- かつ abort の行は stderr の**冒頭**（＝起動直後）にあるのに対し、
+  census は 15 秒後。⇒ **「メインループスレッドが起動直後に abort し、
+  その後 cond_wait で永久停止している」**という順序が測れている。
+
+#### 11.4 Play Integrity チェーン（現行ツリー read で確認）
+
+| # | 場所 | 現状 |
+|---|---|---|
+| 1 | `mcpelauncher-client/src/jni/jni_descriptors.cpp:277-278` | `BEGIN_NATIVE_DESCRIPTOR(PlayIntegrity) END_NATIVE_DESCRIPTOR` ＝**空**。`com/mojang/minecraftpe/PlayIntegrity` に登録メソッド 0 個 |
+| 2 | `jni/jni_support.cpp:224-227` | `registerNatives(PlayIntegrity::getDescriptor(), {{"nativePlayIntegrityComplete","()V"}}, symResolver)` が **dlsym 失敗**。実測ログ: `Error [JniSupport] Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete` |
+| 3 | `jni/main_activity.cpp:332-336` | `MainActivity::startPlayIntegrityCheck()` の**中身が全部コメントアウト**。同メソッドは `jni_descriptors.cpp:162` に登録され **guest の dex から呼ばれる Java 側 method** ⇒ **guest は integrity 結果を一生受け取らない** |
+| 4 | `jni/main_activity.cpp:196-200` | `MainActivity::requestIntegrityToken` は `nativeSetIntegrityToken` に **`createUUID()`（ランダム UUID）** を渡す ＝ 本物の token の代わり |
+| 5 | `src/` 全体 | `nativeSetIntegrityTokenErrorMessage` の登録は **0 件**（`grep -rn "nativeSetIntegrityToken" src/` は `jni_support.cpp:192` と `main_activity.cpp:197` の 2 件のみ）。一方 **guest 側は把它を export している**（dynsyms に `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`）⇒ **guest の dex がエラーパスを踏んでも、その Java メソッドが guest の native 実装へ到達する道がポートに存在しない** |
+
+**観測事実との整合（仮説・未証明）**
+1. guest は Play Integrity を成立できない（#2/#3/#4）。
+2. ⇒ guest はエラーパスへ（parked スレッドのスタックに
+   `nativeSetIntegrityTokenErrorMessage` 領域のアドレスが出る）。
+3. guest は起動直後に `GameActivity_finish` を呼ぶ（ARGENT 殿の実測:
+   work fd に 32 バイト書き込み、read 側 avail=32/reads=0）。
+4. ⇒ guest のメインループが止まり、android_main は cond_wait で永久停止し、
+   **進捗 bar は 39% で凍結**、描画スレッドだけが回り続ける（64% CPU）、
+   webrtc select spin 2 本が 100% CPU を食う。
+5. ★**未確定**: ① abort → cond_wait の順序、② finish と abort のどちらが先、
+   ③ Play Integrity が真因であること。
+   **「cond_wait での永久停止」までは実測確定、「原因が Play Integrity」までは
+   コード整合（未証明）**。反証する方法も明記しておく:
+   `nativeSetIntegrityTokenErrorMessage` を port に登録して
+   guest のエラーパスを完走させれば、finish 遭到が起きるかを A/B で見られる。
+
+### 12. ★ ARGENT 殿 §5「hooks は print のみ」的訂正（linker 実装の読み直し）
+
+ARGENT 殿の報告 §5 は「hook ベクタは印字されるだけで、
+実際の hook はインストールされていない」と読み取られるが、**現行ツリーでは誤り**。
+
+- **実際のインストール経路**:
+  `mcpelauncher-core/src/minecraft_utils.cpp:1128`
+  `extinfo.mcpelauncher_hooks = hooks.data();` →
+  `mcpelauncher-linker/bionic/linker/linker.cpp:711-733`
+  （`LoadTask::load()` の中）:
+  ```
+  entry->symbol.st_value = (ElfW(Addr))hook->value - si_->load_bias;
+  hook->value = nullptr;  entry->orig = &hook->value;
+  si_->symbols[hook->name] = std::move(entry);
+  ```
+  さらに `soinfo::add_symbols()`（`linker.cpp:2952-2969`）にも同種の経路がある。
+- **「with value:」印字は preinitHooks 専用**:
+  `minecraft_utils.cpp:1230-1231` の print は
+  `preinitHooks.find(h.name)` の**中**にある。
+  ⇒ ポート自身の hook について「with value: の行が無い」ことは
+  **インストールの証拠にならない**（安装は print とは独立に起きている）。
+- **hook 地図が symbol 解決に使われる条件**（自分の旧推定の訂正）:
+  `soinfo::symbols` を読むのは `soinfo::find_symbol_by_name`
+  （`linker_soinfo.cpp:330-355`）で、これは
+  `soinfo_do_lookup_impl`（`linker_soinfo.cpp:142-148`）の
+  **`IsGeneral && lib->needs_sysv_lookup()` 分岐だけ**から呼ばれる。
+  `IsGeneral` は `soinfo_do_lookup`（`linker_soinfo.cpp:211-215`）が
+  `lookup_list.needs_slow_path()`（＝`slow_path_count_ > 0`）で決める。
+  そして `SymbolLookupLib::needs_sysv_lookup()`
+  （`linker_soinfo.cpp:100-102`）は
+  **`si_->symbols.size() > 0`（= hook 地図が空でない）を条件に含んでいる**。
+  ⇒ **hook を入れた瞬間に slow path が有効化され、その hook は
+  symbol 解決で実際に選ばれる**（hook 優先・`orig` に元アドレスを保存）。
+  ★したがって「hook は入るが効かない」という前回の推定は**撤回**する。
+- **残る未解決点（ARGENT 殿の観測を否定はしない）**:
+  ARGENT 殿は「guest 自身の `GameActivity_finish` 本体が起動直後に走る」
+  と実測した（work fd へ 32 バイト書き込み）。ポートは
+  `minecraft_utils.cpp:745-747` で
+  `if (closeCallback) hooks.emplace_back({"GameActivity_finish", closeCallback});`
+  を入れ、`main.cpp:560/580/589` が
+  `FakeLooper::onGameActivityClose` を `closeCallback` として渡している
+  ＝ **hook 値は non-null**。
+  それでも guest 本体が走る理由は、次の 2 候補が考えられる（未証明）:
+  - **(a)** guest の呼び出しが **動的 relocation を通らない**
+    （同一 DSO 内の直接 call、または dex→JNI の関数ポインタ経路）。
+    hook が効くのは「動的 linker が解決する import に対してのみ」。
+  - **(b)** `hook->value = nullptr`（インストール時にクリアされる、
+    `linker.cpp:729`）と **同じ extinfo 配列の二重使用**。
+    `linker.cpp:1748` `task->set_extinfo(is_dt_needed ? nullptr : extinfo)` は
+    root library にだけ extinfo を付けるので、他の library には付かない。
+    一方 `loadMinecraftLib` は `main.cpp` で 3 回呼ばれ
+    **呼び出しごとに `std::vector<mcpelauncher_hook_t> hooks` は値渡しでコピーされる**
+    ので、1 回目の install でクリアされた `hook->value` が
+    2 回目の load に carry-over することは**ない**。
+    ⇒ (b) は今回のコードでは**起きにくい**。
+  - **推奨検証**: ARGENT 殿の quit 計測に「**PLT 経由か否か**」を 1 つ足す
+    （call 命令が `GameActivity_finish@plt` のスタブを叩いているか、
+    スタブ自体を踏んでいるか）。ここが分かれば (a)/(b) が決まる。
+
 ---
 
 ## 次にやること
 
+0. **★ 2026-12-02 07:35 追記（§11 による優先度入れ替え）**:
+   - **(1) 「guest のゲームは既に走っていない」を JNI lane へ提示（§11）**。
+     guest の android_main スレッド（tid=41976）が起動直後に abort し、
+     その後 `pthread_cond_wait` で**無期限待ち**になっている。
+     描画スレッド（64%）と webrtc select spin 2 本（各 ~98%）は
+     **メインループ停止後の残存処理**。
+     ⇒ 「39% で止まる」の説明は「進捗 callback が未実装」方向ではなく、
+     **「メインループスレッドが死んでいる」方向**で捉えたほうが速い。
+   - **(2) Play Integrity の断線 4 箇所を提示（§11.4）**:
+     `PlayIntegrity` descriptor が空（`jni_descriptors.cpp:277-278`）／
+     `nativePlayIntegrityComplete` が symResolver で解決失敗
+     （`jni_support.cpp:224-227`）／`startPlayIntegrityCheck` が全面コメントアウト
+     （`main_activity.cpp:332-336`）／`nativeSetIntegrityTokenErrorMessage` が
+     port に未登録（`src/` 全体で 0 件）／token がランダム UUID
+     （`main_activity.cpp:196-200`）。
+     **最小の反証可能な実験**: `nativeSetIntegrityTokenErrorMessage` を
+     port に登録して guest のエラーパスを完走させ、
+     finish 遭到が起きるか（work fd の 32 バイト書き是否能）を A/B する。
+   - **(3) ARGENT 殿へ hook-install の訂正（§12）と
+     「guest の finish 呼び出しが PLT 経由か」の確認依頼**。
 1. **PHOENIX 殿へ `getLocales` の receiver 型不一致の正案を提示**（§8b）。
    旧提案（`Context.getResources().getConfiguration()`）は撤回済み。
    推奨は **案 A（`getLocales`/`setLocales` を static 化）＋案 C（18 フィールド
@@ -470,6 +689,24 @@ run5 `client.out.txt`:
 
 ## 詰まっている点
 
+- **★（§11）android_main が「何」を待っているのか**は未特定。
+  `pthread_cond_wait` の condvar を誰が signal するつもりなのか
+  （work fd の read 側か、Java 層からのコールバックか）が分からない。
+  候補は Play Integrity の完了コールバック（`nativePlayIntegrityComplete` が
+  永久に来ない）だが、**これは未証明**。
+- **★（§11）abort → cond_wait の順序**は単一サンプルでは確定できない
+  （census は 1 点スナップショット、abort 行は stderr の先頭）。
+  「abort 後に cond_wait に入った」と「cond_wait 前に abort した」は
+  同じログから区別できない。**繰り返し census を取る**か、
+  abort 時にその tid のスタックを撮る必要がある。
+- **★（§11）Play Integrity が真因であるかは未証明**。
+  コード整合（§11.4）と観測（parked + abort + finish）が合うが、
+  因果は未確認。**A/B（`nativeSetIntegrityTokenErrorMessage` を登録して
+  guest のエラーパスを完走させる）で反証可能**。
+- **★（§12）hook が install されているのに guest 自身の
+  `GameActivity_finish` 本体が走る理由**は未確定（§12 (a)/(b)）。
+  自分の旧推定（「hook 地図は JUMP_SLOT 経路で読まれない」）は
+  **撤回**した（`needs_sysv_lookup()` が `symbols.size() > 0` を含むため）。
 - **guest の進捗値が更新されない直接原因はまだ特定できていない。**
   CPU 起因説は A/B で否定され、TLS storm / ClassLoader / store AV も陰性。
   残るは「guest の進捗 callback 経路が port で未実装 or 途中」説で、
@@ -524,3 +761,12 @@ run5 `client.out.txt`:
 　　　`emulator-dev/argus-workspace/run_rip_census.ps1`（起動 → サンプリング → 停止の駆動）
 計装: `emulator-dev/argus-workspace/net_select_trace.cpp`（製品ファイル未編集）
 対象 binary: sha256 `49c12702…371ffb`（2026-12-02 01:29:40 JST build）
+
+★ 2026-12-02 07:35 追記（§11 全スレッド census / §12 hook-install 訂正）:
+証拠: `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` / `client.out.txt` / `client.err.txt`）
+道具: `AGENT-COMMS/tools/argus_thread_census.py`（全 73 スレッドの CPU 差分 + 1 点 snapshot + 32 KB スタック walk + guest シンボル解決）
+　　　`AGENT-COMMS/tools/argus_thread_census_run.ps1`（起動 → 15 s warmup → census → 停止。`MCPELAUNCHER_WAIT_TRACE=1` 有効）
+　　　`AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export と次の export までの距離）
+対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+　　　sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`（NIMBUS 殿 build / 06:26）
+　　　guest base `0x1d3cb540000`、73 スレッド、合計 2.66 コア

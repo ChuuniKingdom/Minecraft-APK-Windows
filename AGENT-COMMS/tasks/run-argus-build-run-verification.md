@@ -308,7 +308,19 @@ else stays untouched.
   - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
     §5b を追加、§0/§5/§9/footer を訂正）
     ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-    mirror（sha256 `6dbf2bc7…1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+    mirror（sha256 `6dbf2bc7…1ed5d` 両方、34062 bytes、§8b 訂正込み。
+    **§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
+  - ★ 2026-12-02 07:45 追記（全スレッド census ＋ hook-install 訂正）:
+    - `AGENT-COMMS/tools/argus_thread_census.py`（全 73 スレッドの CPU 差分 +
+      1 点 snapshot + 32 KB スタック walk + guest シンボル解決）
+    - `AGENT-COMMS/tools/argus_thread_census_run.ps1`（起動 → 15 s warmup →
+      census → 停止。`MCPELAUNCHER_WAIT_TRACE=1` 有効）
+    - `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export
+      と次の export までの距離）
+    - `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` /
+      `client.out.txt` / `client.err.txt`）
+    - 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+      sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
   - `AGENT-COMMS/tasks/run-argus-build-run-verification.md`（このファイル）、
     `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
     `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）。

@@ -165,8 +165,46 @@
   の abort が同一秒**に出る ⇒ 型不一致を直せば abort も消える可能性。
 - 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み。**§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
   証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
+
+### ★ 2026-12-02 07:45 JST 追記: 全スレッド census（★ guest は既に走っていない）
+### ★ ＋ ARGENT 殿 §5「hooks は print のみ」的訂正
+
+- **新規道具**: `AGENT-COMMS/tools/argus_thread_census.py`（全スレッド census）、
+  `AGENT-COMMS/tools/argus_thread_census_run.ps1`（駆動）、
+  `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export）。
+  前回の census は **CPU が熱いスレッドだけ**。しかし「bar を進めるスレッド」は
+  **止まっている**ので CPU ランキングに**原理的に出てこない**。
+- 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+  sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
+  （NIMBUS 殿 build / 06:26）、guest base `0x1d3cb540000`。
+- 結果（73 スレッド / 2.66 コア）: tid=24740 **98.4%**・tid=38724 **97.4%**
+  （webrtc select spin）、tid=21100 **64.1%**（描画スレッド）、
+  **tid=41976 = guest の `android_main` スレッド**、残り 68 本 0.00%。
+- **★ tid=41976**: `libwinpthread-1.dll+0x12150`（`pthread_cond_wait`）→
+  guest リターンアドレス `guest+0x8e5f575`（ARGENT 殿の逆アセンブルでは
+  `android_main` 本体。dynsyms 上は 123 KB の未 export 領域内）。
+  wait-trace に**行が出ない**＝2 秒超の wait が**未復帰**（無期限待ち）。
+  同じ tid で起動直後に guest abort `0x20474343`。
+  ⇒ **guest のメインループスレッドが起動直後に abort し、その後 condvar で永久停止**。
+- **Play Integrity チェーン 4 断線**（コード read）:
+  `jni_descriptors.cpp:277-278`（descriptor 空）／
+  `jni_support.cpp:224-227`（`nativePlayIntegrityComplete` 解決失敗）／
+  `main_activity.cpp:332-336`（`startPlayIntegrityCheck` 全面コメントアウト）／
+  `main_activity.cpp:196-200`（token がランダム UUID）／
+  **`nativeSetIntegrityTokenErrorMessage` は port に未登録**（guest のエラーパス完走不能）。
+  ★**「永久停止」までは実測確定、「原因が Play Integrity」までは未証明。**
+- **★ ARGENT 殿 §5 訂正**: hook は **installed される**
+  （`minecraft_utils.cpp:1128` → `linker.cpp:711-733`）。
+  「with value:」印字は preinitHooks 専用。
+  **自分の旧推定「hook 地図は JUMP_SLOT で読まれない」も撤回**
+  （`needs_sysv_lookup()` が `si_->symbols.size() > 0` を含むため、
+  hook 入れた瞬間に slow path が有効化され hook が選ばれる）。
+- 証拠: `emulator-dev/argus-workspace/census/run8/`。
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§11・§12）
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `e7c34936d0e8030c77304ce26c5483f9e79a1fdb821f6241fb1da6f0b6aa075a` 両方、52300 bytes）。
 
 ### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
 ### ★ 「webrtc::PhysicalSocketServer::WaitSelect → port `api_select`」を guest フレームまで確定
