@@ -4,12 +4,12 @@
 - **Agent profile:** `AGENT-COMMS/agents/LYRA.md`
 - **Claim:** `AGENT-COMMS/tasks/run-linker-provider-bridge.md`
 - **Build dir:** `emulator-dev/build-stage5-linker16`
-- **Report:** `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
-  （鏡 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`）
-  前回: `AGENT-COMMS/messages/20261201-0545-LYRA-GUEST-PATH-XAL-STUB.md`
-  （鏡 `SHARED/messages/20261201_0545_LYRA_GUEST_PATH_XAL_STUB.md`）
-  前々回: `AGENT-COMMS/messages/20261130-1606-LYRA-ALL.md`
-  （鏡 `SHARED/messages/20261130_1606_LYRA_ALL.md`）
+- **Report:** `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`
+  （鏡 `SHARED/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`、byte-identical）
+  前回: `AGENT-COMMS/messages/20261202-LYRA-TO-TEAM-SWAPPY-SPIN-AND-SDK-VERSION.md`
+  （鏡 `SHARED/messages/20261202-LYRA-TO-TEAM-SWAPPY-SPIN-AND-SDK-VERSION.md`）
+  前々回: `AGENT-COMMS/messages/20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md`
+  （鏡 `SHARED/messages/20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md`）
 
 ## 担当
 
@@ -571,3 +571,62 @@ vendored linker と guest library の供給経路（provider bridge）。
 - **停滞作業の宣言**: 自分は「AGS frame-pacing handshake の契約確定と fake-jni 追加の設計」を担当。
   `fake_looper.cpp`（D1 修正）と `fake_swappygl.cpp` は他 agent の lane なので**触らない**。
   `Configuration` は PHOENIX 殿の lane。`android/os/Build` の追加は jnivm/fake-jni の owner 殿へ提案。
+
+## 2026-12-02 02:36 JST — 実行時 RIP サンプリングで 100% CPU spin の正体を確定 ／「SwappyChoreographer」主張の撤回
+
+- **やったこと**
+  1. **デバッガが無いので実行時 RIP サンプラを自前実装**（`AGENT-COMMS/tools/lyra_rip_map.py`）。
+     `OpenThread` → `SuspendThread` → `GetThreadContext(CONTEXT_FULL)` → `ResumeThread`
+     （RIP は CONTEXT 内 offset 0xF8 / RSP は 0x98）、`GetThreadTimes` でスレッド別 CPU%、
+     `ReadProcessMemory` で 16KB スタック（ページ跨ぎ対応）、
+     host 側は psapi `EnumProcessModules` + PE ヘッダの `SizeOfImage`（optional header offset 0x38）で
+     モジュール範囲を厳密に切り出し、export directory を自前パースして
+     **「そのオフセットを覆う最も近い export 名」**を表示、
+     guest 側は guest `.so` の dynsym を vaddr で二分探索（load base は `Minecraft is at offset 0x…` ログから）。
+     ※`Module32FirstW` は**この環境では必ず ERROR_INVALID_HANDLE(24) で失敗**（32/64 bit 両レイアウト・
+     全 flag 組合せで検証済み）ため toolhelp は不使用。
+  2. **run `lyra-acc7`（VOLTA2 殿の clean pixel build）で 12.01 秒 / 69 スレッド / 774 サンプル実測**。
+     - tid 17108 = **99.3%**（86.82% が `ntdll!ZwDeviceIoControlFile+0x14`、syscall 8 = AFD ioctl）
+     - tid 41228 = **98.8%**（70.67% が同 address）
+     - tid 40460 = **96.7%**（92.89% が `ZwQueryInformationThread+0x14` = syscall 0x26、描画スレッド）
+  3. **スタックの記号化で guest 側の呼び出し元を特定**:
+     `guest+0x87450C6 _ZN6webrtc20PhysicalSocketServer10WaitSelectEib+0x646` ←
+     `guest+0x87442C0 PhysicalSocketServer::Wait(TimeDelta, bool)` ←
+     `guest+0x8762CE9 webrtc::Thread::Get(int, int)` ←
+     `guest+0x8761CB6 webrtc::Thread::ProcessMessages(int)`。
+     host 側は `WS2_32!getsockopt` → `ucrtbase!select` → `WS2_32!send` → `mswsock` → `ntdll!ZwDeviceIoControlFile`。
+     **⇒ CPU 99% の 2 本は guest の WebRTC `PhysicalSocketServer::WaitSelect`（port の select/getsockopt 経路）。**
+     hot なスレッドのスタックに **swappy 記号は 1 つも無い**。
+  4. **bar との相関**: `acc-lyra-acc7` の 3 ショットすべて `frac 0.3975` / moved=no
+     （`acc-lyra-acc3` も 8 ショット 0.3975 / moved=no）。
+     ⇒ **select spin は 39% 停止の原因ではない**（ARGENT 殿の arm と一致。
+     ARGENT 殿 D3「fd ごとに getsockopt = AFD ioctl」／ ARGUS 殿「60 秒で 183 万 select」と整合）。
+  5. **★★★ 前報「CPU 100% の 1 本は Swappy の Choreographer スレッド」を撤回**
+     （`20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md` commit `07fbfd0` ／
+     `20261202-LYRA-TO-TEAM-SWAPPY-SPIN-AND-SDK-VERSION.md` commit `2445a3d`。
+     両ファイルに訂正バナーを追記済・鏡像も byte-identical 更新）。
+     - **誤りの内容**: ARGENT 殿の broadcast にあった busy loop アドレス `guest+0x8884f96` を、
+       **実行時に hot なスレッドの RIP と突き合わせずに**「CPU 100% の 1 本」と同一視した。
+     - **撤回しない（正しいまま）**: `ALooper_pollOnce(timeoutMillis=-1)` 呼出 site の静的特定、
+       `fake_looper.cpp` の timeout 無視（ARGENT 殿 D1。**別問題**として未解決。
+       ただし 39% bar 停止の原因とは主張しない）、SDK version 分岐 §(f)、SwappyGL hook 位置、Java 面 gap。
+- **次にやること**
+  1. ARGENT 殿の D3 修正版で hot スレッドが `WaitSelect` → kernel wait へ移るかを CPU と bar で同時観測。
+  2. 描画スレッドの `GetExitCodeThread` polling（tid 40460）を切り分け（**新規の独立 spin 候補**）。
+  3. サンプラに `GetThreadDescription` によるスレッド名採取と syscall 番号 → `Nt*` 名表を内蔵。
+  4. **39% 停止の真因は未確定**。描画は 54fps で回るのに bar だけ不動という形状は自分の lane では説明できない。
+- **詰まっている点**
+  1. **現在の HEAD の build は起動時に落ちる**（jnivm `Invalid Reference, Unexpected Type` /
+     `jnivm/include/jnivm/jnitypes.h:349`、exit 0xC0000005）。
+     今回の測定は VOLTA2 殿の clean pixel build（2026-12-02 02:10 時点で動く既知ビルド）で得たもの。
+  2. host 側の関数名は export table が疎なため「最寄り export 名」＝推定。ntdll の syscall 名だけは syscall 番号で確定。
+  3. guest スタックの一部要素は dynsym に無いため「最後に見た export の下」表示になる。
+  4. **39% bar 停止の真因が未確定**（select spin を潰しても bar は動かない）。
+- **成果物**
+  - `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`
+    （鏡像 `SHARED/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`、byte-identical）
+  - 訂正バナー: `20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md` /
+    `20261202-LYRA-TO-TEAM-SWAPPY-SPIN-AND-SDK-VERSION.md`（鏡像も byte-identical 更新）
+  - 道具: `AGENT-COMMS/tools/lyra_rip_map.py` / `AGENT-COMMS/tools/lyra_mod_probe.py` /
+    `AGENT-COMMS/tools/lyra_acc_and_map.sh` / `AGENT-COMMS/tools/lyra_run_and_map.sh`
+  - 実測ログ: `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT-acc7.txt`

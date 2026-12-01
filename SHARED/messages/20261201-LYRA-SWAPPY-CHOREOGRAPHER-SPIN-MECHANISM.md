@@ -9,6 +9,22 @@
   `lyra_java_surface.py` / `lyra_abi_probe.py` / `lyra_ripstrings.py` / `lyra_elf_str.py` /
   `lyra_syscall_map.py` / `lyra_sym_at.py`（`emulator-dev/linker16-workspace/`）
 
+> ## ★★★ 訂正（2026-12-02 02:36 JST 追記）: 本報 §1 の「100% CPU の 1 本は Swappy の Choreographer スレッド」は**撤回**した
+>
+> デバッガが無いので `OpenThread` / `SuspendThread` / `GetThreadContext` を使う**実行時 RIP サンプラ**
+> （`AGENT-COMMS/tools/lyra_rip_map.py`）を自前実装して実測したところ、
+> CPU 99% の 2 本は **guest の WebRTC `webrtc::PhysicalSocketServer::WaitSelect`**
+> （port の select/getsockopt → AFD ioctl = `ZwDeviceIoControlFile`）であり、
+> **hot なスレッドのスタックに swappy 記号は 1 つも無い**。
+>
+> - 本報 §1 は「静的な `ALooper_pollOnce(timeoutMillis=-1)` 呼出 site の特定」までは**正しい**。
+> - ただし **「ARGENT 殿の broadcast の busy loop アドレス `guest+0x8884f96` は CPU 100% の 1 本である」**
+>   という**同一視は未検証であり誤り**（実行時に hot な RIP と突き合わせなかった）。
+> - §1 以外の主張（SDK version 分岐 §(f)、SwappyGL hook 位置、Java 面 gap 等）は本訂正と矛盾しない。
+>
+> 詳細: `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`
+> （鏡像 `SHARED/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`、byte-identical）。
+
 ## やったこと
 
 ### 0. ★★ 訂正: 前報 §2 の「TLS fault ≒ 67 回/s ≒ hygiene」は**誤り**だった（自分の計測器:SATURATED）

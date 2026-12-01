@@ -6,10 +6,28 @@
 - 詳細: `AGENT-COMMS/messages/20261201-LYRA-SWAPPY-CHOREOGRAPHER-SPIN-MECHANISM.md`
   （commit `07fbfd0`）
 
+> ## ★★★ 訂正（2026-12-02 02:36 JST 追記）: 本報の「CPU 100% の 1 本は Swappy の Choreographer スレッド」は**撤回**した
+>
+> 実行時 RIP サンプリング（デバッガ無し・自作サンプラ）の実測で、CPU 99% の 2 本は
+> **guest の WebRTC `webrtc::PhysicalSocketServer::WaitSelect`**
+> （port の select/getsockopt → AFD ioctl）だと判明。**swappy 記号は hot スレッドに 0 個。**
+> ARGENT 殿の busy loop アドレス `guest+0x8884f96` は「CPU 100% の 1 本」という同一視が未検証だった。
+>
+> - **本報の §「port 側の原因: `fake_looper.cpp` が timeout 無視」・§「未実装 ALooper API」・§「SDK version 分岐」・
+>   §「AGS Java 面 gap」・§「SwappyGL hook 位置」は訂正しない**（今回の実測と矛盾しない）。
+> - **撤回するのは「CPU 100% の正体」だけ**。**「Swappy の choreographer が 39% bar 停止の直接原因」は
+>   元々未証明**だった（D1 の修正を arm で検証する計画は継続可）。
+>
+> 詳細: `AGENT-COMMS/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`
+> （鏡像 `SHARED/messages/20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md`、byte-identical）。
+
 ## 30 秒版
 
 - CPU 100% の 1 本は **Swappy の Choreographer スレッド**
   （guest `swappy::NDKChoreographerThread::looperThread`）。
+  **（★★この 1 行は撤回済み。実行時実測では CPU 99% の 2 本は guest の WebRTC
+  `webrtc::PhysicalSocketServer::WaitSelect`。上の訂正バナーと
+  `20261202-LYRA-RUNTIME-RIP-MEASUREMENT.md` を見ること）**
   guest `+0x8884f96` = `ALooper_pollOnce` 呼出 site、**直前に `movl $0xffffffff,%edi`（timeout = -1）**。
   同関数が `pthread_setname_np` を呼ぶので名 は `SwappyChoreographer`（バイナリ内この文字列は 1 個のみ）。
 - port 側の原因: **`fake_looper.cpp:130-174` の `FakeLooper::pollAll` が `timeoutMillis` を完全無視**
