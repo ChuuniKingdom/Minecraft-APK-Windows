@@ -124,4 +124,26 @@ void set_fs_base(void* address);
 // is in effect afterwards, in bytes (0 when no guarantee could be obtained).
 uint32_t ensure_stack_guarantee(uint32_t desired_bytes);
 
+// Rewrites the guest's stack-canary loads so they no longer touch %fs.
+//
+// Every `mov reg, qword ptr fs:[0x28]` in the image range [base, base+size)
+// (the bionic stack protector: CINDER's 2026-12-01 byte scan of
+// libminecraftpe.so counted 519,038 loads and ZERO stores) is patched in
+// place to a RIP-relative load from one shim-owned page, followed by a nop.
+// The page holds the process-wide stack guard, which is the same value every
+// TCB carries in TLS slot 5, so the loads keep returning the value the guest
+// expects -- without an FS base and therefore without the repair storm that
+// Windows' per-scheduling-event FS reset otherwise causes (#14).
+//
+// Only the exact 9-byte encodings `64 REX.W[.R] 8B /r with SIB 0x25 and
+// disp32 0x00000028` are patched; anything else (32-bit loads, prefix
+// variants) is left for the vectored repair handler. Call once per guest
+// image while its executable segments are still writable (the Windows port
+// maps them read-only executable, so the patch protects/unprotects around
+// each write itself). Returns the number of patched instructions.
+//
+// The environment variable MCPELAUNCHER_FS_CANARY_PATCH=0 disables the patch
+// entirely (the repair storm stays as it is); that is the A/B fallback.
+size_t patch_fs_canary_reads(void* base, size_t size);
+
 }  // namespace shim::win32::guest_tcb

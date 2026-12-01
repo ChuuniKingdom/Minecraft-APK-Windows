@@ -4,7 +4,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <vector>
 // <intrin.h> pulls in <cpuid.h>, which defines the __cpuid_count macro.
 #include <intrin.h>
 #include <windows.h>
@@ -341,6 +343,194 @@ uint32_t ensure_stack_guarantee(uint32_t desired_bytes) {
     return request_stack_guarantee(static_cast<ULONG>(desired_bytes));
 }
 
+// ---------------------------------------------------------------------------
+// The canary-load patch (the storm's instruction-level fix).
+//
+// Every stack-protector load in the guest reads TLS slot 5 through %fs:
+//
+//     64 48 8B 04 25 28 00 00 00    mov rax, qword ptr fs:[0x28]
+//
+// Windows drops the user FS base on every scheduling event, so each of these
+// loads becomes an access violation that the vectored handler repairs --
+// ARGUS measured a steady 1665-1740 faults/second across a run. CINDER's
+// byte-level scan of libminecraftpe.so found 519,038 canary loads and zero
+// canary stores, and the guard is process-wide (bionic seeds every TCB's
+// slot 5 from one master value, which the shim already holds in
+// g_stack_guard_value). A load therefore does not need the FS base at all:
+// redirected to one RIP-relative variable it returns the same value.
+//
+//     48 8B 05 xx xx xx xx 90       mov rax, qword ptr [rip+disp32]; nop
+//
+// The 9-byte instruction shrinks to 8 bytes plus a one-byte nop, so the
+// rewrite stays inside the original footprint and no following instruction
+// moves. The variable lives in a page allocated next to the image so that
+// every site in the image reaches it with the disp32 of the RIP-relative
+// form. Anything that does not match the exact 9-byte encoding (32-bit
+// loads, obfuscated prefixes) is left untouched and keeps going through the
+// vectored repair handler.
+namespace {
+
+constexpr int64_t kDisp32Min = -(int64_t)0x7FFFFFFF;
+constexpr int64_t kDisp32Max = (int64_t)0x7FFFFFFF;
+
+// Allocates one RW page as close to `base` as the allocator grants, walking
+// outward in allocation-granularity (64 KiB) steps. Returns null when no
+// page within the disp32 reach of the whole range [base, base+size) could be
+// reserved (the caller then skips the patch; the repair handler stays).
+uint8_t* allocate_guard_page_near(uint8_t* base, size_t size) {
+    const SIZE_T kGran = 64 * 1024;
+    // The farthest site from a page placed after the image is `base` itself;
+    // from a page placed before it, `base + size - 1`. A page that leaves
+    // more than the disp32 reach cannot serve the whole range.
+    const uint64_t max_after = (uint64_t)kDisp32Max - 1;
+    const uint64_t max_before = (uint64_t)kDisp32Max - 1;
+    if ((uint64_t)size > max_after) return nullptr;
+
+    uint8_t* after_start = reinterpret_cast<uint8_t*>(
+            (reinterpret_cast<uintptr_t>(base) + size + kGran - 1) & ~(uintptr_t)(kGran - 1));
+    for (uint64_t i = 0; i < max_after / kGran; ++i) {
+        uint8_t* candidate = after_start + i * kGran;
+        if ((uint64_t)(candidate - base) > max_after) break;
+        void* page = VirtualAlloc(candidate, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (page) return static_cast<uint8_t*>(page);
+    }
+    uint8_t* before_start = reinterpret_cast<uint8_t*>(
+            reinterpret_cast<uintptr_t>(base) & ~(uintptr_t)(kGran - 1));
+    for (uint64_t i = 1; i < max_before / kGran; ++i) {
+        uint8_t* candidate = before_start - i * kGran;
+        if ((uint64_t)(base + size - candidate) > max_before) break;
+        void* page = VirtualAlloc(candidate, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (page) return static_cast<uint8_t*>(page);
+    }
+    return nullptr;
+}
+
+// True when the bytes at `p` are exactly a 64-bit stack-protector load:
+// FS prefix, REX.W (optionally .R for r8-r15), 8B /r with mod=00 rm=100
+// (SIB follows), SIB 0x25 (disp32, no index), and the disp32 is 0x28 --
+// bionic's TLS_SLOT_STACK_GUARD offset.
+bool is_fs_canary_load(const uint8_t* p) {
+    if (p[0] != 0x64) return false;                       // FS prefix
+    if ((p[1] & 0xF8) != 0x48) return false;              // REX.W, any B/X/R
+    if (p[2] != 0x8B) return false;                       // MOV r64, r/m64
+    if ((p[3] & 0xC7) != 0x04) return false;              // mod=00, rm=100
+    if (p[4] != 0x25) return false;                       // SIB: base=101, index=none
+    if (p[5] != 0x28 || p[6] != 0x00 || p[7] != 0x00 || p[8] != 0x00) return false;
+    return true;
+}
+
+// Makes the page(s) holding [start, start+len) writable for the duration of
+// one scope. Executable guest pages are mapped PAGE_EXECUTE_READ on Windows,
+// so a patch writes under a temporary protection change and restores it.
+struct WritableScope {
+    bool ok;
+    WritableScope(void* start, size_t len) : ok(false) {
+        uint8_t* first_page = reinterpret_cast<uint8_t*>(
+                reinterpret_cast<uintptr_t>(start) & ~(uintptr_t)0xFFF);
+        uint8_t* last_byte = reinterpret_cast<uint8_t*>(start) + len - 1;
+        region = first_page;
+        region_len = static_cast<size_t>(last_byte - first_page) + 1;
+        ok = VirtualProtect(region, region_len, PAGE_EXECUTE_READWRITE, &old_protect) != 0;
+    }
+    ~WritableScope() {
+        if (ok) {
+            DWORD ignored = 0;
+            VirtualProtect(region, region_len, old_protect, &ignored);
+        }
+    }
+    uint8_t* region;
+    size_t region_len;
+    DWORD old_protect;
+};
+
+}  // namespace
+
+size_t patch_fs_canary_reads(void* base, size_t size) {
+    char disabled[2] = {0, 0};
+    if (GetEnvironmentVariableA("MCPELAUNCHER_FS_CANARY_PATCH", disabled, sizeof(disabled)) == 1 &&
+        disabled[0] == '0') {
+        fprintf(stderr, "[guest-tcb] fs canary patch disabled by MCPELAUNCHER_FS_CANARY_PATCH=0\n");
+        return 0;
+    }
+    auto* start = static_cast<uint8_t*>(base);
+    if (!start || size < 9) return 0;
+
+    // One variable page per image. The guard is filled before the first
+    // patched instruction can run: the scan below happens in the loading
+    // thread, and guest code only executes patched loads afterwards.
+    uint8_t* page = allocate_guard_page_near(start, size);
+    if (!page) {
+        fprintf(stderr, "[guest-tcb] fs canary patch: no page within disp32 reach of %p+%zx, skipping\n",
+                start, size);
+        return 0;
+    }
+    *reinterpret_cast<uintptr_t*>(page) = g_stack_guard_value;
+
+    // Collect the sites first: the scan is read-only, and patching grouped
+    // per page keeps the protection transitions to one per page pair.
+    std::vector<uint8_t*> sites;
+    const uint8_t* scan_end = start + size - 9;
+    for (uint8_t* p = start; p <= scan_end; ++p) {
+        // The first byte filter keeps the hot loop cheap on a 400+ MiB scan.
+        if (p[0] != 0x64 || p[2] != 0x8B) continue;
+        if (is_fs_canary_load(p)) sites.push_back(p);
+    }
+    if (sites.empty()) {
+        VirtualFree(page, 0, MEM_RELEASE);
+        return 0;
+    }
+
+    // Patch: shift the 8-byte RIP-relative form over the 9-byte FS form and
+    // park a nop in the freed byte.
+    size_t patched = 0;
+    size_t i = 0;
+    while (i < sites.size()) {
+        uint8_t* site = sites[i];
+        uint8_t* page_start = reinterpret_cast<uint8_t*>(
+                reinterpret_cast<uintptr_t>(site) & ~(uintptr_t)0xFFF);
+        // One instruction can cross into the next page; cover both.
+        size_t span = (site + 9 > page_start + 0x1000) ? 0x2000 : 0x1000;
+        WritableScope scope(page_start, span);
+        if (!scope.ok) {
+            fprintf(stderr, "[guest-tcb] fs canary patch: VirtualProtect failed at %p, leaving site to the repair handler\n",
+                    (void*)site);
+            ++i;
+            continue;
+        }
+        for (; i < sites.size(); ++i) {
+            uint8_t* s = sites[i];
+            if (s + 9 > page_start + span) break;  // not fully covered by this scope
+            const int64_t disp = static_cast<int64_t>(
+                    reinterpret_cast<uintptr_t>(page) - (reinterpret_cast<uintptr_t>(s) + 7));
+            if (disp < kDisp32Min || disp > kDisp32Max) continue;
+            // Keep REX and the reg field; drop the FS prefix, turn the
+            // absolute-SIB form into the RIP-relative form. The 9-byte
+            // instruction becomes a 7-byte load plus two one-byte nops.
+            s[0] = s[1];                 // REX.W[.R] moves forward
+            s[1] = s[2];                 // 8B stays
+            s[2] = static_cast<uint8_t>((s[3] & 0x38) | 0x05);  // mod=00, rm=101
+            s[3] = static_cast<uint8_t>(disp & 0xFF);
+            s[4] = static_cast<uint8_t>((disp >> 8) & 0xFF);
+            s[5] = static_cast<uint8_t>((disp >> 16) & 0xFF);
+            s[6] = static_cast<uint8_t>((disp >> 24) & 0xFF);
+            s[7] = 0x90;                 // the two freed bytes
+            s[8] = 0x90;
+            ++patched;
+        }
+    }
+    FlushInstructionCache(GetCurrentProcess(), start, size);
+
+    // Self-check: nothing that matched the original pattern may remain.
+    size_t remaining = 0;
+    for (uint8_t* p = start; p <= scan_end; ++p) {
+        if (p[0] != 0x64 || p[2] != 0x8B) continue;
+        if (is_fs_canary_load(p)) ++remaining;
+    }
+    fprintf(stderr, "[guest-tcb] fs canary patch: %zu/%zu loads redirected in %p+%zx (variable @ %p), %zu left for the repair handler\n",
+            patched, sites.size(), start, size, (void*)page, remaining);
+    return patched;
+}
+
 bool fsgsbase_supported() {
     int regs[4] = {0, 0, 0, 0};
     // CPUID.(EAX=7, ECX=0):EBX[0] is the FSGSBASE bit. Do not look at
@@ -438,8 +628,7 @@ void set_fs_base(void* address) {
 // The ported bionic's libc_init_dynamic() reads __get_tls()[TLS_SLOT_STACK_GUARD]
 // to seed its own global __stack_chk_guard. A thread that has no TCB yet would
 // hand that code a null pointer, so the TCB is created on demand here.
-SHIM_SYSV void* api_get_tls() {
-    void* tcb = guest_tcb::current();
+SHIM_SYSV void* api_get_tls() {    void* tcb = guest_tcb::current();
     if (!tcb) {
         guest_tcb::install_for_current_thread();
         tcb = guest_tcb::current();

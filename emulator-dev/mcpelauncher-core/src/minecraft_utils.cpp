@@ -25,6 +25,9 @@
 #ifdef _WIN32
 #include <mcpelauncher/guest_abi.h>
 #include <mcpelauncher/win32_os_shims.h>
+// dl_phdr_info + PT_LOAD/PF_X for the canary-load patch below (the vendored
+// bionic link.h, which is on this target's private include path).
+#include <link.h>
 // libc-shim internal: GAMMA's GuestZStream-translating zlib wrappers and the
 // libdl hook installer (routes libc.so's dlopen/dlsym/dlclose through the
 // ported linker instead of the LoadLibraryW fallback, which cannot load
@@ -33,6 +36,13 @@ namespace shim { namespace win32 {
 void* lookup_zlib_symbol(const char* name);
 void set_libc_dl_hooks(void* dlopen, void* dlsym, void* dlclose, void* dlerror,
                        void* dl_iterate_phdr);
+namespace guest_tcb {
+// Rewrites the guest's stack-protector loads (fs:[0x28]) to RIP-relative
+// loads from a shim page, removing the FS-base repair storm (#14). The
+// definition lives in libc-shim/win32/guest_tcb.cpp; the header is not on
+// this target's include path, hence the local declaration.
+size_t patch_fs_canary_reads(void* base, size_t size);
+}
 } }
 // Windows: no fork/exec/waitpid for the Google credentials helper.
 #define MCE_GUEST_ABI __attribute__((sysv_abi))
@@ -1117,6 +1127,33 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
     extinfo.flags = ANDROID_DLEXT_MCPELAUNCHER_HOOKS;
     extinfo.mcpelauncher_hooks = hooks.data();
     void* handle = linker::dlopen_ext("libminecraftpe.so", 0, &extinfo);
+    // The game library is the last big guest image; patch the stack-protector
+    // loads of every guest image now, before the guest's worker threads start
+    // pulling the FS-base repair storm behind them (issue #14). Guest threads
+    // spawned during the dlopen above may already be running, but their loads
+    // read the same process-wide guard the patch installs, so a canary value
+    // can never differ across the patch boundary.
+    {
+        struct PatchContext { int images; };
+        PatchContext ctx{0};
+        linker::dl_iterate_phdr(
+            [](struct dl_phdr_info* info, size_t, void* data) -> int {
+                auto* c = static_cast<PatchContext*>(data);
+                // Virtual stubs (the shim libm/libc entries) have no mapping.
+                if (!info->dlpi_addr || !info->dlpi_phdr) return 0;
+                bool any = false;
+                for (int i = 0; i < info->dlpi_phnum; ++i) {
+                    const auto& ph = info->dlpi_phdr[i];
+                    if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) || ph.p_memsz == 0) continue;
+                    void* seg = reinterpret_cast<void*>(info->dlpi_addr + ph.p_vaddr);
+                    shim::win32::guest_tcb::patch_fs_canary_reads(seg, static_cast<size_t>(ph.p_memsz));
+                    any = true;
+                }
+                if (any) ++c->images;
+                return 0;
+            },
+            &ctx);
+    }
     if(libc) {
         // LYRA 2026-12-01: kept open on purpose.
         //
