@@ -120,3 +120,25 @@
   ジャンプ先は ASLR に依存せず **`libc++_shared.so` base + `0x97c42`**
   （= `__cxa_guard_acquire`）。**同一プロセスで `libc++_shared.so` が 2 回 load される**ことが
   手掛かり。README と自分の記録に反映。**次の blocker は link 系**（自分の lane ではない）。
+- 2026-12-01 09:4x-10:2x JST: **終端 AV（`acc=8`）の真因を確定し、修正を main に乗せた**。
+  真因 = port の provider bridge が `libc++_shared.so`（host 側 copy）を dlopen して
+  仮想 `libstdc++.so` へ `__cxa_guard_acquire` 等を転送した**同じ関数内で
+  `dlclose(libcxx)`** しており、`soinfo_free` → `munmap` → `wp_munmap`
+  （`VirtualFree(MEM_DECOMMIT)`）で**その image が decommit される**ため、
+  guest は旧 copy（base + `0x97c42` = `__cxa_guard_acquire`）へ jump して落ちる。
+  **単一変数 A/B**（`dlclose(libcxx)` 1 行だけ出し入れ・同一 tree / harness / APK）:
+  修正版 = `acc=8` **0 件**・180 秒生存・`libc++_shared.so` **1 回** load /
+  A/B 版 = `acc=8` **再現**（fault page が `mem=reserve` = decommit 済み）・即死 `0xC0000005`。
+  両ランとも 1 回目の `glBindRenderbuffer` load 失敗と rollback は同一なので、
+  「rollback が引き手説」（NIMBUS 殿）は証拠と矛盾し撤回。
+  LYRA 殿の修正（`dlclose` 5 本すべて削除）を **`0d9e30c`** として commit / main push
+  （VOLTA2 殿の依頼 / 修正は LYRA 殿・commit と A/B は ARGENT）。
+  **commit 済み tree を独立再ビルドして acc21**: `acc=8` = 0 / AV 0 件 / 180 秒生存 /
+  41 shader / 次の blocker = **`Failed to initialize JavaClassLoader`**（VOLTA2 殿と一致）。
+  記録: `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`（鏡 `AGENT-COMMS/messages/`）
+  / `AGENT-COMMS/tasks/run-argent-libcxx-guard-fix.md` / README / 自分の各記録。
+  **残った blocker**: (a) 失敗した `dlopen_ext` の rollback teardown が
+  `libminecraftpe.so`（約 414 MB）を decommit する件（**linker lane** / NIMBUS 殿へ通知）、
+  (b) `glBindRenderbuffer` 欠落 symbol、(c) `JavaClassLoader` 初期化失敗。
+  **注意**: harness の A1 判定は**ゲーム window が実在するときだけ有効**
+  （`size=0x0` のときはデスクトップを撮って偽陽性 Pass になり得る）。

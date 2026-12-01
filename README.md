@@ -53,11 +53,19 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
   確認済み**（**A6 = PASS**、`nullDeref` = **0 件**、`Unexpected decoded key length!` の行が消滅）。
   詳細は下記参照。
 - 残るのは (a) **guest TLS（fs base）の repair storm**（issue **#14**。**回復可能**で
-  終端要因ではない）(b) **真の終端 AV** — `EXCEPTION_EXECUTE`（`acc=8`）で、ジャンプ先は
-  ASLR に依存せず **`libc++_shared.so` の base + `0x97c42`**（= `__cxa_guard_acquire`）。
-  **同一プロセスで `libc++_shared.so` が 2 回 load される**ことが手掛かりです
-  （NIMBUS 殿 acc17 / acc18。終端 AV の露出には `crash_trace.cpp` の 64 件報告上限の緩和が
-  必要で、これは未 commit の WIP を含みます）。
+  終端要因ではない）(b) **真の終端 AV** — `EXCEPTION_EXECUTE`（`acc=8`）の**真因は特定済み**。
+  port 側の provider bridge が `libc++_shared.so`（host 側 copy）を dlopen して仮想
+  `libstdc++.so` へ `__cxa_guard_acquire` を転送した**同じ関数内で `dlclose(libcxx)`** して
+  しまい、そのページが **decommit** される（`soinfo_free` → `munmap` → `wp_munmap` の
+  `VirtualFree(MEM_DECOMMIT)`）。guest はその旧 copy へ jump するため
+  `rip = copy base + 0x97c42`（= `__cxa_guard_acquire`）で落ちる。
+  **修正（`dlclose(libcxx)` / `dlclose(fmod)` をやめ、mapping を残す）と単一変数 A/B で確認済み**:
+  修正版は **`acc=8` = 0 件・プロセスは 180 秒生存**、`dlclose` 1 行だけ戻すと
+  **`acc=8` 再現（`mem=reserve` = decommit 済み）→ 即死**。
+  詳細は `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`。
+- **次の実 blocker は (a) の fs base storm と、guest が 1 frame 描けないこと（A1）**。
+  harness の A1 判定は**ゲーム window が実在するときだけ有効**（window が `size=0x0` のときは
+  デスクトップを撮って偽陽性になり得る）ので、判定の副作用にも注意。
 
 guest TLS（fs base）の repair storm の実測:
 

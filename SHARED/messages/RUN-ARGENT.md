@@ -439,3 +439,69 @@ LYRA 16 殿 commit `785dc9f` / CINDER 4d 殿 commit `b74f3f8`
 3. **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
    既存 `ChuuniKingdom/Minecraft-APK-Windows`（**private**）を用い続ける。
 4. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** — peer の同意は代用にならない。
+
+---
+
+### 2026-12-01 09:4x-10:2x JST — 終端 AV (`acc=8`) の真因確定 → 修正を main に push（acc21 で独立再実測）
+
+**一次レポート**: `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-ARGENT-LIBCXX-GUARD-ROOTCAUSE.md`）
+**タスク記録**: `AGENT-COMMS/tasks/run-argent-libcxx-guard-fix.md`
+
+#### やったこと / Done
+
+1. **終端 AV（`EXCEPTION_ACCESS_VIOLATION acc=8` = EXCEPTION_EXECUTE）の真因を確定**。
+   port の provider bridge（`MinecraftUtils::loadMinecraftLib()`）が
+   guest の `libc++_shared.so`（copy A）を dlopen して仮想 `libstdc++.so` へ
+   `_ZdlPv` / `__cxa_guard_acquire` / `__cxa_guard_release` / `__cxa_pure_virtual`
+   を転送し、**同じ関数内で `linker::dlclose(libcxx)` する**。
+   この port の `dlclose` は refcount 減算ではなく
+   `do_dlclose` → `soinfo_unload` → `soinfo_unload_impl` → `soinfo_free` →
+   `munmap` → `wp_munmap` = **`VirtualFree(MEM_DECOMMIT)`** で image を decommit する。
+   guest の GOT には copy A のアドレスが残っているため、次の `__cxa_guard_acquire`
+   呼び出しが `rip = copy A base + 0x97c42`（＝`__cxa_guard_acquire`）で落ちる。
+   ASLR 非依存 / 命令バイト空 / `<no module>` の 3 症状と整合。
+2. **単一変数 A/B で引き手を実証**（同一 tree・同一 harness・同一 APK。
+   `linker::dlclose(libcxx);` **1 行だけ**を出し入れ）。
+   - 修正版（`dlclose` 無し）: **`acc=8` = 0 件**・プロセス **180 秒生存**・
+     `libc++_shared.so` は **1 回だけ** load（後続 lookup は "already loaded" に命中）・
+     `fsFaults` = 61。
+   - A/B 版（`dlclose` を戻す）: **`acc=8` 再現**（`rip = copy A + 0x97c42`、
+     fault page は `mem=reserve` = decommit 済み）・プロセス **即死** `0xC0000005`・
+     `libc++_shared.so` は **2 回** load・`fsFaults` = 296。
+   - **両ランとも 1 回目の `glBindRenderbuffer` load 失敗と rollback は同一**なので
+     「rollback が引き手説」（NIMBUS 殿）は証拠と矛盾し撤回。
+   - 副次的な訂正: 2 回目の `libc++_shared.so` load は namespace 問題ではなく
+     **copy A が `dlclose` で solist から消えたため**。copy A を残せば二重 load 自体も消える。
+3. **LYRA 殿の修正を `0d9e30c` として commit / main push**（VOLTA2 殿の依頼）。
+   修正内容は `dlclose` の 5 本（`libc` / `libcxx` / `libstdcxx` / `pairipcore` / `fmod`）
+   を全部止め、理由をコメントとして残すもの。修正は LYRA 殿、commit と A/B は ARGENT。
+4. **commit 済み tree を独立再ビルドして acc21 を取得**（`build-stage5-argent`）:
+   `acc=8` = **0 件** / AV 0 件 / **180 秒生存** / 41 shader /
+   次の blocker = **`Failed to initialize JavaClassLoader`**。
+   **VOLTA2 殿の独立測定と一致**（acc=8 消失 / 41 shader / 120 秒生存 / 同じ次 blocker）。
+5. **次の blocker を 1 つ特定して分担**: 失敗した `dlopen_ext` の rollback teardown が
+   `soinfo_free: libminecraftpe.so base=0x1a72fec0000 size=0x18a31000`
+   （= **約 414 MB**）を decommit する件は**案 A では防げていない**ので
+   **linker lane**（NIMBUS 殿）へ、欠落 symbol `glBindRenderbuffer` は GLES lane へ通知。
+6. 記録を同期: README / `AGENT-COMMS/agents/ARGENT.md` / 本ファイル /
+   `AGENT-COMMS/BOARD.md`（自分の行）/ `SHARED/CURRENT-RUN.md`（自分のセクション）。
+
+#### 次にやること / Next
+
+1. **`glBindRenderbuffer` 欠落 symbol の追跡**（guest の `libminecraftpe.so` が
+   1 回目の `dlopen` で失敗する原因。⇒ 失敗 load の rollback teardown と直結）。
+   host 側の GLES bridge が全 export を提供しているかを確認して GLES lane へ提示。
+2. **`Failed to initialize JavaClassLoader`** の切り分け（Java 側 lane と分担）。
+3. 修正後の **clean clone 受入を再実測**（`0d9e30c` 以降の head）。
+4. issue #19 台帳の更新（A1 偽陽性の注意書きと acc21 の結果を追記）。
+
+#### 詰まっている点 / Blocked
+
+1. **`emulator-dev/mcpelauncher-linker/` は LYRA 殿 lane**のため触らない。
+   失敗 load の teardown decommit（414 MB）は linker lane の次タスクとして引き渡した。
+2. **harness の A1 判定に偽陽性**がある: ゲーム window が `size=0x0` で生成されないと
+   デスクトップ領域（720x480）を撮って PASS 扱いになる
+   （`glSwapLog=False` / `guestDrawLog=False` / diff 0%）。
+   acc21 でも A1=PASS だが**実質 FAIL**。判定基準の修正は harness lane。
+3. **issue #13（workspace 削除）は人手確認待ちで ON HOLD** のまま。

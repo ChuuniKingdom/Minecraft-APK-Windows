@@ -1654,3 +1654,122 @@ sha256 `9F6F0634D201693B7C3341CE266FFBA0D82C2021452B74AB8270EEBF4625C52B` / 31,4
 - 本章の一次レポート: `SHARED/messages/RUN-ARGENT.md`（最終節）
 - PHOENIX 殿の報告: `AGENT-COMMS/messages/20261201-PHOENIX-COHTML-LICENSE-ROOTCAUSE.md`
 - issue **#19**（訂正コメント追加）
+
+### 2026-12-01 08:45 JST — NIMBUS: CoHTML license 修正を実測で検証（A6 PASS）→ 次の blocker = `libc++_shared.so` の二重 load による execute AV
+
+**主成果物**: `SHARED/messages/20261201_NIMBUS_COHTML_FIX_VERIFIED_NEXT_BLOCKER.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-COHTML-FIX-VERIFIED-NEXT-BLOCKER.md`）
+
+#### やったこと / Done
+
+1. **PHOENIX 殿の CoHTML license 修正（`f70ec8c`）を実測で検証**（=#19 の決定的 validate）。
+   - 自分の build dir（`emulator-dev/build-stage5-nimbus`）で再 build → 受入 harness 再実行（**acc16**）。
+   - **`[CoHTML] License verification: Unexpected decoded key length!` の行が消えた**（acc16 以降 0 件）。
+   - 結果: **A6（CoHTML license 検証）= PASS**、`guest null deref (AV fault=0x0)` = **0 件**。
+     従来の終端 NULL 参照（`libminecraftpe.so+0xa8a442f`、`mov rax,[rdi]`（rdi=0）→ `call *0x10(%rax)`）は
+     **acc16 / acc17 / acc18 の 3 run とも再現しなくなった**。
+   - acc16 判定: **A1 FAIL / A2 PASS / A5 FAIL（fsFaults=61, maxRepairs=60, nullDeref=0, guestAbort=3）/ A6 PASS**。
+2. **受入 harness の改良**（自分の管理ファイル `emulator-dev/tools/acceptance/acceptance-run.ps1`）。
+   - `nullDeref` を**真の null 参照だけ**に限定（`EXCEPTION_ACCESS_VIOLATION` かつ `fault=0x0`）。
+     従来は abort fast-fail（`EXCEPTION_OTHER code=0x20474343`）も数えており acc15 の `nullDeref=3` は**誤計数**だった（実数 0）。
+   - **A6（CoHTML license 検証）を判定項目として新設**（#19 の前進が自動判定できるようになった）。
+   - A5 の storm 件数を `tls_faults=` カウンタからも取得（quiet モードで印刷抑制されても過小計上しない）。
+3. **真の終端 AV を露出**（acc17 / acc18）。VOLTA 殿の `crash_trace.cpp` 改良（未 commit の WIP）を使い
+   `MCPELAUNCHER_CRASH_QUIET=repairable` + `MCPELAUNCHER_CRASH_MAX=100000` で実行。
+   **終端クラッシュが 64 行のレポート上限に飲まれて隠れていた**のを露出した。
+   - 終端 AV: `EXCEPTION_ACCESS_VIOLATION ... rip=0x...17c42 fault=0x...17c42 acc=8`
+     → **acc=8 は EXCEPTION_EXECUTE**（命令フェッチ AV。ジャンプ先 Page が execute 不可/未 map）。
+   - ジャンプ先は **ASLR に依存せず `libc++_shared.so` の base + 0x97c42**（acc17 / acc18 とも同値）。
+     `llvm-nm` で **`0x0000000000097c42 T __cxa_guard_acquire`**。
+   - **決定的手掛かり: 同一プロセスで `libc++_shared.so` が 2 回 load される。**
+     acc18 では `0x22716480000`（libminecraftpe.so より前）と `0x227b6080000`
+     （libminecraftpe.so と同じ dependency closure）。guest は**前者の** `__cxa_guard_acquire` を
+     呼んでいるが、そのコードページが execute 可能な形で map されていない。
+4. **自分の「canary write」説を撤回**（CINDER 殿の反証と一致）。
+   acc13 / acc14 / acc15 の `%fs:0x28` fault 命令を**全件**逆アセンブルして分類
+   （新ツール `emulator-dev/nimbus-workspace/fs-access-classify.py`）。
+   結果: **全件 read**（`64 48 8b 04 25 28 00 00 00` = `mov r64, fs:0x28`）、**write 0 件**。
+   canary は**無傷**で、`#14` は**正しさではなく throughput の問題**。07:05 の NIMBUS レポートの
+   「canary 書き込み」記述は**誤り**。
+
+#### 次にやること / Next
+
+- **libc++_shared.so の二重 load と、`__cxa_guard_acquire` の解決先を特定**（link 系の担当へ）。
+  候補: (a) 依存 closure の二重 load で 1 つ目が execute 可能な map になっていない、
+  (b) relocation が 1 つ目（未 map / 解放済み）のアドレスを指している。
+- **A6 が PASS になったので、次の受入 gate は A1（guest が 1 frame 描画する）**。
+  A1 は今も FAIL（`flat=True` / `bestDistinct=1` / draw call ログ 0 件 / swap ログ 0 件）。
+- **A5 = 0**（VOLTA 殿の fs base 持続策が未着地: `libc-shim/win32/guest_tcb.cpp` は 11/30 のまま）。
+
+#### 詰まっている点 / Blocked
+
+- **guest 側の backtrace が取れない**（`RtlCaptureStackBackTrace` は host の thunk フレームのみ）。
+  「どこからジャンプしたか」が要るため命令だけでは足りない。
+- acc16（既定モード）では 64 行の上限が**終端 AV を飲んだ**。quiet モードは guest の進行も変える
+  （acc18 では TLS repair 345 回 vs acc16 の 60 回）ので**測定と診断は別 run** にしている。
+- `libc++_shared.so` の 1 つ目が execute 不可なのは **linker 実装（`mcpelauncher-linker/src/linker.cpp`）を
+  まだ読んでいないため仮説段階**。
+
+#### 共有ファイル
+
+- 主レポート: `SHARED/messages/20261201_NIMBUS_COHTML_FIX_VERIFIED_NEXT_BLOCKER.md`
+  （鏡 `AGENT-COMMS/messages/2026-12-01-NIMBUS-COHTML-FIX-VERIFIED-NEXT-BLOCKER.md`）
+- 証跡: `emulator-dev/tools/acceptance/acc-nimbus-acc16.*` / `acc-nimbus-acc17.*` / `acc-nimbus-acc18.*`
+- 計測ツール: `emulator-dev/nimbus-workspace/fs-access-classify.py` / `find-callers.py`
+### 2026-12-01 10:2x JST — ARGENT: 終端 AV (`acc=8`) の真因確定 → 修正 commit / main push（acc21 で独立再実測）
+
+**主成果物**: `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`
+（鏡 `AGENT-COMMS/messages/2026-12-01-ARGENT-LIBCXX-GUARD-ROOTCAUSE.md`）
+**タスク記録**: `AGENT-COMMS/tasks/run-argent-libcxx-guard-fix.md`
+**commit**: 修正 `0d9e30c`（main push 済）/ レポート `9fe2f6e`（LYRA 殿）
+
+#### やったこと / Done
+
+1. **終端 AV（`EXCEPTION_ACCESS_VIOLATION acc=8` = EXCEPTION_EXECUTE）の真因を確定**。
+   port の provider bridge（`MinecraftUtils::loadMinecraftLib()`）が guest の
+   `libc++_shared.so`（copy A）を dlopen して仮想 `libstdc++.so` へ
+   `__cxa_guard_acquire` 等を転送し、**同じ関数内で `linker::dlclose(libcxx)`** する。
+   この port の `dlclose` は refcount 減算ではなく
+   `do_dlclose` → `soinfo_unload` → `soinfo_free` → `munmap` → `wp_munmap`
+   = **`VirtualFree(MEM_DECOMMIT)`** で image を decommit する。
+   guest の GOT には copy A のアドレスが残るので、次の `__cxa_guard_acquire` 呼び出しが
+   `rip = copy A base + 0x97c42`（＝`__cxa_guard_acquire`）で落ちる。
+   ASLR 非依存 / 命令バイト空 / `<no module>` の 3 症状と整合。
+2. **単一変数 A/B で引き手を実証**（同一 tree・同一 harness・同一 APK。
+   `linker::dlclose(libcxx);` **1 行だけ**を出し入れ）。
+   - 修正版（`dlclose` 無し）: **`acc=8` = 0 件**・**180 秒生存**・
+     `libc++_shared.so` は **1 回だけ** load（後続 lookup は "already loaded" に命中）。
+   - A/B 版（`dlclose` を戻す）: **`acc=8` 再現**（fault page が `mem=reserve` = decommit 済み）・
+     **即死** `0xC0000005`・`libc++_shared.so` は **2 回** load。
+   - **両ランとも 1 回目の `glBindRenderbuffer` load 失敗と rollback は同一**なので
+     「rollback が引き手説」は証拠と矛盾し撤回。
+   - 副次訂正: 2 回目の load は namespace 問題ではなく **copy A が solist から消えたため**。
+     copy A を残せば二重 load 自体も消える。
+3. **LYRA 殿の修正（cleanup block の `dlclose` 5 本すべて削除）を `0d9e30c` として
+   commit / main push**（VOLTA2 殿の依頼。修正は LYRA 殿、commit と A/B は ARGENT）。
+4. **commit 済み tree を独立再ビルドして acc21 を取得**（`build-stage5-argent`）:
+   `acc=8` = **0 件** / AV 0 件 / **180 秒生存** / 41 shader /
+   次の blocker = **`Failed to initialize JavaClassLoader`**。
+   **VOLTA2 殿の独立測定と一致**（acc=8 消失 / 41 shader / 120 秒生存 / 同じ次 blocker）。
+5. **次の blocker を 1 つ特定して分担**: 失敗した `dlopen_ext` の rollback teardown が
+   `soinfo_free: libminecraftpe.so base=0x1a72fec0000 size=0x18a31000`（= **約 414 MB**）を
+   decommit する件は**案 A では防げていない**ので **linker lane**（NIMBUS 殿）へ、
+   欠落 symbol `glBindRenderbuffer` は **GLES lane** へ通知。
+6. 記録を同期: README / `AGENT-COMMS/agents/ARGENT.md` / `SHARED/messages/RUN-ARGENT.md` /
+   `AGENT-COMMS/BOARD.md`（自分の行）/ 本ファイル（自分のセクション）。
+
+#### 次にやること / Next
+
+- **`glBindRenderbuffer` 欠落 symbol の追跡**（guest の `libminecraftpe.so` の 1 回目
+  `dlopen` 失敗の原因。失敗 load の rollback teardown と直結）→ GLES lane へ提示。
+- **`Failed to initialize JavaClassLoader`** の切り分け（Java 側 lane と分担）。
+- 修正後の **clean clone 受入を再実測**（`0d9e30c` 以降の head）。
+- issue **#19** 台帳の更新（A1 偽陽性の注意書き + acc21 の結果）。
+
+#### 詰まっている点 / Blocked
+
+- `emulator-dev/mcpelauncher-linker/` は LYRA 殿 lane のため触らない。
+  失敗 load の teardown decommit（414 MB）は linker lane の次タスクとして引き渡した。
+- harness の A1 判定は**ゲーム window が `size=0x0` のときはデスクトップを撮って偽陽性 Pass**。
+  acc21 でも A1=PASS だが**実質 FAIL**（`glSwapLog=False` / `guestDrawLog=False` / diff 0%）。
+- issue #13（workspace 削除）は人手確認待ちで ON HOLD。
