@@ -30,6 +30,7 @@
 #include "shahasher.h"
 #endif
 #include "securerandom.h"
+#include "android_log.h"
 
 using namespace FakeJni;
 
@@ -299,6 +300,22 @@ BEGIN_NATIVE_DESCRIPTOR(NetworkObserver)
     {Function<&NetworkObserver::Initialize>{}, "Initialize", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&NetworkObserver::Cleanup>{}, "Cleanup", JMethodID::PUBLIC | JMethodID::STATIC},
 END_NATIVE_DESCRIPTOR
+
+// android/util/Log - the guest's native code logs through it.  Without the
+// fake every Log.d/e lookup resolves to a silent no-op stub and the guest's
+// own diagnostics are lost.
+BEGIN_NATIVE_DESCRIPTOR(AndroidLog){Function<&AndroidLog::v>{}, "v", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::d>{}, "d", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::i>{}, "i", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::w>{}, "w", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::e>{}, "e", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::w2>{}, "w", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::e2>{}, "e", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::wtf>{}, "wtf", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::println>{}, "println", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::isLoggable>{}, "isLoggable", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidLog::getStackTraceString>{}, "getStackTraceString", JMethodID::PUBLIC | JMethodID::STATIC},
+    END_NATIVE_DESCRIPTOR
 
 #ifndef MCPELAUNCHER_NO_XBOXLIVE
 BEGIN_NATIVE_DESCRIPTOR(XboxLoginCallback){Function<&XboxLoginCallback::onLogin>{}, "onLogin"},

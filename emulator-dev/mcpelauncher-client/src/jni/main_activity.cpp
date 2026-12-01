@@ -188,6 +188,13 @@ void MainActivity::pickImage(FakeJni::JLong callback) {
 
 void MainActivity::initializeXboxLive(FakeJni::JLong xalinit, FakeJni::JLong xblinit) {
     auto method = getClass().getMethod("(JJ)V", "nativeInitializeXboxLive");
+    if(!method) {
+        // The guest does not export nativeInitializeXboxLive (1.26.62.1), so
+        // there is nothing to call.  Invoking the missing method would throw
+        // "No such Method!" out of the guest's native frame.
+        Log::trace("MainActivity", "nativeInitializeXboxLive is not available in this guest");
+        return;
+    }
     FakeJni::LocalFrame frame;
     method->invoke(frame.getJniEnv(), this, xalinit, xblinit);
 }
@@ -272,6 +279,10 @@ void MainActivity::setCaretPosition(FakeJni::JInt pos) {
 
 FakeJni::JLong MainActivity::initializeXboxLive2(FakeJni::JLong xalinit, FakeJni::JLong xblinit) {
     auto method = getClass().getMethod("(JJ)V", "nativeInitializeXboxLive");
+    if(!method) {
+        Log::trace("MainActivity", "nativeInitializeXboxLive is not available in this guest");
+        return 0;
+    }
     FakeJni::LocalFrame frame;
     auto ret = method->invoke(frame.getJniEnv(), this, xalinit, xblinit);
     return ret.j;
@@ -281,6 +292,13 @@ FakeJni::JLong MainActivity::initializeLibHttpClient(FakeJni::JLong init) {
     auto method = getClass().getMethod("(J)J", "nativeinitializeLibHttpClient");
     if(!method) {
         method = getClass().getMethod("(J)J", "nativeInitializeLibHttpClient");
+    }
+    if(!method) {
+        // The guest (1.26.62.1) exports neither nativeinitializeLibHttpClient
+        // nor nativeInitializeLibHttpClient, so the guest's HTTP client is
+        // driven entirely through the port's own fake in lib_http_client.cpp.
+        Log::trace("MainActivity", "nativeInitializeLibHttpClient is not available in this guest");
+        return 0;
     }
     FakeJni::LocalFrame frame;
     auto ret = method->invoke(frame.getJniEnv(), this, init);

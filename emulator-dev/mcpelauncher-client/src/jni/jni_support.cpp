@@ -37,6 +37,7 @@
 #include "shahasher.h"
 #endif
 #include "securerandom.h"
+#include "android_log.h"
 #include "../settings.h"
 #include "../main.h"
 #include <thread>
@@ -66,6 +67,8 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<NativeActivity>();
     vm.registerClass<NetworkMonitor>();
     vm.registerClass<MainActivity>();
+    // android/util/Log - see android_log.h
+    vm.registerClass<AndroidLog>();
     vm.registerClass<AccountManager>();
     vm.registerClass<Account>();
 
@@ -146,7 +149,15 @@ void JniSupport::registerJniClasses() {
 }
 
 void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
-    registerNatives(MainActivity::getDescriptor(), {{"nativeRegisterThis", "()V"}, {"nativeWaitCrashManagementSetupComplete", "()V"}, {"nativeInitializeWithApplicationContext", "(Landroid/content/Context;)V"}, {"nativeShutdown", "()V"}, {"nativeUnregisterThis", "()V"}, {"nativeStopThis", "()V"}, {"nativeOnDestroy", "()V"}, {"nativeResize", "(II)V"}, {"nativeSetTextboxText", "(Ljava/lang/String;II)V"}, {"nativeCaretPosition", "(I)V"}, {"nativeBackPressed", "()V"}, {"nativeReturnKeyPressed", "()V"}, {"nativeOnPickImageSuccess", "(JLjava/lang/String;)V"}, {"nativeOnPickImageCanceled", "(J)V"}, {"nativeOnPickFileSuccess", "(Ljava/lang/String;)V"}, {"nativeOnPickFileCanceled", "()V"}, {"nativeInitializeXboxLive", "(JJ)V"}, {"nativeinitializeLibHttpClient", "(J)J"}, {"nativeInitializeLibHttpClient", "(J)J"}, {"nativeProcessIntentUriQuery", "(Ljava/lang/String;Ljava/lang/String;)V"}, {"nativeSetIntegrityToken", "(Ljava/lang/String;)V"}, {"nativeRunNativeCallbackOnUiThread", "(J)V"}}, symResolver);
+    // The guest (Minecraft PE 1.26.62.1) no longer exports these MainActivity
+    // natives: libminecraftpe.so has no nativeRegisterThis,
+    // nativeInitializeWithApplicationContext, nativeUnregisterThis,
+    // nativeCaretPosition, nativeInitializeXboxLive,
+    // nativeinitializeLibHttpClient or nativeInitializeLibHttpClient symbol,
+    // and the APK's DEX does not declare them either (checked with the dex
+    // class parser).  They were left over from an older release and only
+    // produced a "Missing native symbol" error on every start.
+    registerNatives(MainActivity::getDescriptor(), {{"nativeWaitCrashManagementSetupComplete", "()V"}, {"nativeShutdown", "()V"}, {"nativeStopThis", "()V"}, {"nativeOnDestroy", "()V"}, {"nativeResize", "(II)V"}, {"nativeSetTextboxText", "(Ljava/lang/String;II)V"}, {"nativeBackPressed", "()V"}, {"nativeReturnKeyPressed", "()V"}, {"nativeOnPickImageSuccess", "(JLjava/lang/String;)V"}, {"nativeOnPickImageCanceled", "(J)V"}, {"nativeOnPickFileSuccess", "(Ljava/lang/String;)V"}, {"nativeOnPickFileCanceled", "()V"}, {"nativeProcessIntentUriQuery", "(Ljava/lang/String;Ljava/lang/String;)V"}, {"nativeSetIntegrityToken", "(Ljava/lang/String;)V"}, {"nativeRunNativeCallbackOnUiThread", "(J)V"}}, symResolver);
     registerNatives(NetworkMonitor::getDescriptor(), {{"nativeUpdateNetworkStatus", "(ZZZ)V"}}, symResolver);
     registerNatives(NativeStoreListener::getDescriptor(), {
                                                               {"onStoreInitialized", "(JZ)V"},
@@ -156,7 +167,12 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
                                                           },
                     symResolver);
     registerNatives(JellyBeanDeviceManager::getDescriptor(), {{"onInputDeviceAddedNative", "(I)V"}, {"onInputDeviceRemovedNative", "(I)V"}}, symResolver);
-    registerNatives(HttpClientRequest::getDescriptor(), {{"OnRequestCompleted", "(JLcom/xbox/httpclient/HttpClientResponse;)V"}, {"OnRequestFailed", "(JLjava/lang/String;)V"}, {"OnRequestFailed", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"}}, symResolver);
+    // The descriptor below is the one the guest's own DEX declares for
+    // com/xbox/httpclient/HttpClientRequest.OnRequestFailed
+    // (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V.  The old
+    // two-string variant is gone: it was never in the guest and invoking the
+    // native implementation with it would pass garbage to it.
+    registerNatives(HttpClientRequest::getDescriptor(), {{"OnRequestCompleted", "(JLcom/xbox/httpclient/HttpClientResponse;)V"}, {"OnRequestFailed", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"}}, symResolver);
     registerNatives(HttpClientWebSocket::getDescriptor(), {{"onMessage", "(Ljava/lang/String;)V"}, {"onBinaryMessage", "(Ljava/nio/ByteBuffer;)V"}, {"onOpen", "()V"}, {"onClose", "(I)V"}, {"onFailure", "()V"}}, symResolver);
     registerNatives(WebView::getDescriptor(), {
                                                   {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},

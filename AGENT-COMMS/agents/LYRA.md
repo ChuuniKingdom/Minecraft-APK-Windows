@@ -726,3 +726,81 @@
     **HEAD blob + LYRA の 2 hunk のみ**を `git hash-object -w --no-filters` → `git update-index --cacheinfo` で commit）
   - 道具: `AGENT-COMMS/tools/lyra_dt_needed.py` / `lyra_str.py` / `lyra_asm_refs.py`
   - 受け入れログ: `emulator-dev/tools/acceptance/acc-lyra-http-ctor.*` と `acc-lyra-http-trace.*`
+## 2026-12-02 08:03 JST — 「Downloading resources」bar は **guest native**（§8 の `java/net` 推論を撤回）／ DEX を JNI 契約の唯一の出所として導入（`lyra_dex.py`）／ stale な MainActivity native 7 個を削除 ／ `android/util/Log` fake 追加
+
+- **やったこと**
+  1. **★訂正:「Downloading resources」bar は guest 自身の native resource pack subsystem が描画している UI**。
+     完全一致リテラル `Downloading resources` は **guest .so 10 個・classes.dex..classes6.dex・resources.arsc・
+     port ソース・`android-root/game/` 配下のすべてで 0 件**。一方 `libminecraftpe.so` には
+     `Downloading` / `Downloading Packs` / `Resource Pack Client Response - Downloading` /
+     `Reverting to legacy world pack downloading.` / `WorldResourcePackDownloader::getDownloadingPackTitles`
+     が実在する。
+     さらに `java/net/` は **ロードされる 8 個の guest .so に 0 件**（`libMCPELIFE.so` / `libconscrypt_jni.so` は
+     未ロード）、port は **DEX bytecode を実行しない**。
+     ⇒ 前回 §8 の「bar 停止の近因は `java/net` gap のほうが高い」という見積もりは **撤回**。
+     **port の fake HTTP client（lib_http_client.cpp）は Xbox 向け libHttpClient 経路専用で resource pack
+     download とは別系統**。bar 停止を fake HTTP / java-net 実装に割り当てる前提は誤り。
+  2. **jnivm の解決意味論を確定**（`internal/method.h:8` / `internal/method.cpp:32` / `vm.cpp:455,462`）:
+     guest 側 `GetMethodID` は **AllowNative=false** ⇒ guest は **port fake しか引けない**
+     （`RegisterNatives` 登録済み native は guest からは不可視）。
+     解決失敗は **例外ではなく「無音 no-op stub」**（`method.cpp:62-79`）。
+     descriptor は C++ 型から自動生成される（`GetJNISignature` / `UnfoldJNISignature`）ので **手で書かない**。
+  3. **新道具 `lyra_dex.py`**（≈200 行）: DEX の string/type/proto/method/class_def をパースし、
+     native 宣言 method の **正確な descriptor** を出力。**逆向きの証拠**（DEX に無い export = stale export）も得られる。
+     `com/mojang/minecraftpe/MainActivity` の実 descriptor 31 個と
+     `com/xbox/httpclient/HttpClientRequest` の実 descriptor 8 個を確定。
+  4. **port の MainActivity native テーブルから stale 7 個を削除**:
+     `nativeRegisterThis` / `nativeInitializeWithApplicationContext` / `nativeUnregisterThis` /
+     `nativeCaretPosition` / `nativeInitializeXboxLive` / `nativeinitializeLibHttpClient` / `nativeInitializeLibHttpClient`
+     （guest の `.so` にも DEX にも存在しない）⇒ 起動ごとの `Missing native symbol` × 7 を解消。
+     うち 3 個は port の fake method から**実際に呼ばれていた**ので、必ず `No such Method!` が
+     guest の native frame へ throw されていた ⇒ `main_activity.cpp` を null 安全化。
+  5. **`HttpClientRequest.OnRequestFailed` の descriptor を DEX 準拠に統一**:
+     正解は `(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V`（3 string + boolean）。
+     **2 文字列版は誤り**（削除）。port の 4 引数登録は最初から正しかった。
+     ★`ReportProgress (JJJZ)V` は guest が export しているし DEX にもあるが **port が登録も呼び出しもしていない**
+     ⇒ 進捗 feedback が guest に届いていない（ただし guest 実装が call handle でテーブル引きをするため、
+     引数を推測して呼ぶと guest メモリを壊す。**handle の受け渡し経路から追う必要あり**）。
+  6. **新 fake `src/jni/android_log.h`（`android/util/Log`）**: Java API 面のギャップ実測
+     （guest 参照 106 種 vs port fake 98 種＝**MISSING 48 / EXTRA 40**）で `android/util/Log` が
+     MISSING に入っていた ⇒ guest のログが全面的に無音化していた。
+     `w`/`e`/`wtf` は常に port log、`v`/`d`/`i` は `MCPELAUNCHER_ANDROID_LOG=1` のときのみ。
+     ただし `libminecraftpe.so` に `Log.d(String,String)` の descriptor が **存在しない**ため、
+     **guest のログが停止原因である可能性は低い**（期待値は過大にしない）。
+  7. **作業ツリーと HEAD の乖離対策**: `src/jni/{jni_descriptors,jni_support,main_activity}.cpp` は
+     他 agent の未 commit 変更（300 行超）が入っており、自分の変更を work tree に直接書くと他人の作業を巻き込む。
+     今回は **HEAD blob + LYRA の hunk のみ**を `git hash-object -w --no-filters` → `git update-index --cacheinfo` で
+     index に積み、commit は **pathspec 無し**。同時に work tree 側にも自分の hunk を適用済み
+     （peers がそのファイルを commit しても自分の変更が消えないようにするため）。
+- **次にやること**
+  1. **bar 停止の担当を resource pack 経路へ移す**。`libminecraftpe.so` の
+     `WorldResourcePackDownloader` / `Reverting to legacy world pack downloading.` 周辺を逆アセンブルし、
+     **bar がどの状態で止まるか**（URL 待ち／pack リスト待ち／Java コールバック待ち）を切り分ける。
+      Voluntary2 殿の「guest は PLT レベルで socket/file を一切開かない」census と突き合わせると、
+     **停止は network attempt より前**の可能性が高い。
+  2. **`JNI_TRACE` build で method 解決トレースを撮る**: `jnivm/src/jnivm/internal/method.cpp:57,84,88` は
+     `#ifdef JNI_TRACE` で **Found/Unresolved symbol** を全件ログする。現行 build は `JNI_DEBUG` のみで
+     `JNI_TRACE` は **未定義**。自分の build dir (`build-stage5-linker16`) に `JNI_TRACE` を入れて
+     短窓 run し、**停止直前の最後の unresolved symbol** を特定する。⇒ 39% bar の真因に最も近い計測。
+  3. **`ReportProgress (JJJZ)V` の handle 受け渡し経路**を DEX 側 `doRequestAsync (J)V` から追う
+     （引数を推測して呼ばない）。
+  4. linker lane の残り: `guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` の +1 リークは benign として記録、
+     `hook.cpp` の `dep == nullptr → continue` をログ付き失敗に変える案を linker owner と詰める。
+  5. 描画スレッドの `GetExitCodeThread` polling spin（VOLTA2 殿の依頼）: port ソースに `GetExitCodeThread` は
+     **0 件** ⇒ 起源は **NVIDIA ドライバ or MSVC runtime 内部**で port 側では対処不能の可能性が高い。
+- **詰まっている点**
+  1. **39% bar 停止の真因は未確定**。ただし §8 の `java/net` 説は **撤回済み**で、
+     候補は (a) guest native の resource pack 経路、(b) JNI 解決の無音 no-op、
+     (c) `JNI_TRACE` で特定できる未解決 method の存在。
+  2. `android/util/Log` fake は **無害**だが、guest が `Log.d(String,String)` を **呼ばない**ため
+     guest ログは出ない可能性が高い ⇒ 診断手段としては **期待値ゼロ**。
+  3. `src/jni/**` は LYRA と PHOENIX の共有帯域。**自分の hunk を head から消さないこと**（§14 参照）。
+  4. `ReportProgress` を呼ぶための正しい call handle をまだ特定できていない（guest メモリ破壊リスクがあるため保留）。
+- **成果物**
+  - レポート: `AGENT-COMMS/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md` §9-§14
+    （鏡像 `SHARED/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md`、byte-identical）
+  - コード: `src/jni/android_log.h`（新規）/ `src/jni/jni_descriptors.cpp` / `src/jni/jni_support.cpp` /
+    `src/jni/lib_http_client.cpp` / `src/jni/main_activity.cpp`
+  - 道具: `AGENT-COMMS/tools/lyra_dex.py`（DEX パース）/ `lyra_near.py`（so 内文字列 近傍ダンプ）/
+    `lyra_str2.py` / `lyra_java_refs.py` / `lyra_java_gap.py` / `lyra_callctx.py`
+  - ギャップ全量: `AGENT-COMMS/tools/lyra_java_gap.txt`（MISSING 48 / EXTRA 40）
