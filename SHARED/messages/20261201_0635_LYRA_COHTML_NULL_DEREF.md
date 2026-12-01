@@ -456,6 +456,20 @@ llvm-nm libc++_shared.so: 0000000000097c42 T __cxa_guard_acquire
 - `run-lyra-libcxx-resident2.*` — 同上 + libstdcxx stub 保持
 - `run-lyra-libcxx-resident3*.*` — 上記 + libc / pairipcore も保持
 
+**最終 binary（5 つとも保持）の 3 連測**:
+
+| label | exit | acc=8 | 最終 shader | crash 行数 |
+|---|---|---|---|---|
+| `lyra-libcxx-resident3` | `EXIT=-1073741819`（**約 18 s で死**） | **0** | #11 | 66 |
+| `lyra-libcxx-resident3b` | `TIMEOUT_AFTER_120s` | **0** | **#41** | 65 |
+| `lyra-libcxx-resident3c` | `TIMEOUT_AFTER_120s` | **0** | **#41** | 65 |
+
+`resident3` の早死は**修正の回帰ではない**（同一 binary の 3b/3c は 120 s 生存し shader #41 まで到達）。
+`resident3` の crash 行数は 66 で、**crash 報告の上限（64 件）に到達**している
+（`[crash] further crashes are counted only`）。つまり **TLS storm が crash 予算を使い切ってから
+fatal AV が来た**ため、fatal がログに饮まれて exit 0xC0000005 になった。
+**acc=8 は 3 連測すべて 0 件**＝ execute AV は解消している（3b/3c と resident2 で 120 s 生存）。
+
 ### ★★ 次の blocker（2 個とも自分の lane ではない）
 
 **(1) `libminecraftpe.so` の初回 load が失敗する（`glBindRenderbuffer` 欠落）**
@@ -474,7 +488,7 @@ port の `dlopen_ext("libminecraftpe.so", 0, &extinfo)` が
 （`find_library_internal: task=libminecraftpe.so` → `notifylldb … 0x…`）ので致命的ではないが、
 
 - port の **extinfo hook（`ANDROID_DLEXT_MCPELAUNCHER_HOOKS`）が効いた instance ではない**
-  ＝ **port 側の hook が 2 回目の instance には 적용されていない**可能性が高い
+  ＝ **port 側の hook が 2 回目の instance には 適用されていない**可能性が高い
 - 414 MB の予約を decommit している（= 同じ libminecraftpe.so の image を 2 個作る）
 - **再帰的に同じ bug class**：失敗 load の cleanup 経路も unmap する
 
@@ -498,29 +512,141 @@ port の `dlopen_ext("libminecraftpe.so", 0, &extinfo)` が
 ARGENT 案 C（namespace 統一）の検討余地は残る。2 個あると
 `_Znwm`（copy B）と `_ZdlPv`（copy A）が別 copy になり **heap 不整合**の危険がある。
 
+## 追加調査（2026-12-01 10:20-10:50 JST / LYRA）: ★ guest abort (SIGABRT) の真因を確定 → 修正 → **受入 A1 合格**（NIMBUS 94 殿が独立確認）
+
+### やったこと / Done
+
+**(1) 「guest が shader #41 で止まる」の正体が abort だった（watchdog で確定）**
+
+前節の fix（`0d9e30c`）を土台に、自分の lane の build tree を
+**ARGUS 90 殿の `crash_trace.cpp`（未 commit の watchdog 付き）** でリビルドし直して
+canonical harness を走らせると、guest は **shader #41 の直後に abort した**：
+
+```
+libc++abi: __cxa_guard_acquire detected recursive initialization: do you have a
+            function-local static variable whose initialization depends on that function?
+[shim] guest abort: __cxa_guard_acquire detected recursive initialization: ...
+[shim] guest abort backtrace:
+[shim]   #0 0x7ff7cfdaa2f8
+[shim]   #1 0x1e8ebcd8d06
+exit = 134 (SIGABRT)
+```
+
+★ 前節までの run が「120 s 生存して shader #41 で停止」していたのは
+**abort  msgs が crash 報告 64 件の上限に飲まれて印字されていなかった**ためで、
+上限を越えた後の「further crashes are counted only」以降は
+**`MCPELAUNCHER_CRASH_QUIET=repairable`（ARGUS 90 殿の knob）** でないと
+終端事件が見えない。**同じ binary でも quiet 有無で結論が変わる**。
+
+**(2) 真因: `api_syscall` が `SYS_gettid` を返していない ⇒ 偽の「recursive initialization」**
+
+- backtrace frame #1 = `0x1e8ebcd8d06`。同じ run の
+  `mcpelauncher_linker_notifylldb ... libc++_shared.so 0x1e8ebc40000` から
+  **libc++_shared.so + 0x98d06**。
+- APK 同梱 `libc++_shared.so` の `__cxa_guard_acquire` は
+  **`+0x97c42`（dynsym 上 312 バイト）**。`llvm-objdump` で逆アセンブルすると:
+
+```
+ 97c81: movb 0x1(%rbx), %r14b     ; guard[1] = state byte
+ 97c89: testb $0x2, %r14b          ; bit1(0x2) = 「別スレッドが初期化中」
+ 97c8f: movl 0x4(%rbx), %r15d      ; guard[4] = 所有スレッド id（32bit）
+ 97c93: movl $0xba, %edi           ; 0xba = 186 = __NR_gettid
+ 97c9a: callq syscall@plt
+ 97ca3: cmpl %eax, %r15d           ; ★ 所有スレッド id == 自分の gettid ?
+ 97ca6: je   0x97d4e               ; ★ 一致 → 「recursive initialization」abort
+ 97cf5: movl %eax, 0x4(%rbx)      ; guard[4] = 自分の gettid を記録
+ 97cf8: movb $0x2, 0x1(%rbx)      ; guard[1] = 2（初期化中）
+```
+
+  つまり libc++abi は「guard を所有するスレッドの id」を
+  **`syscall(SYS_gettid)` で取り、32bit で `guard[4]` に保存**し、
+  2 個目のスレッドが同じ guard に触れた時に
+  **自分の gettid が保存値と等しければ「再帰初期化」と誤判定して abort する**。
+
+- **port 側の `api_syscall`（`libc-shim/win32/misc.cpp`）は
+  修正前、**すべての syscall number に対して `-1` を返していた****
+  （`errno = ENOSYS; return -1;` だけ）。だから
+  **どの guard でも `guard[4] = 0xFFFFFFFF` になり、2 個目のスレッドも
+  `gettid = -1` を読むため「常に一致」⇒ 常に偽の abort** になっていた。
+- guest 側からは `syscall@plt` で到達する。win32 build は可変長 `fakesyscall`
+  を登録していない（`LIBC_SHIM_DEFINE_VARIADIC` は `_WIN32 && __x86_64__` で **0**）
+  ので、**`api_syscall` が guest の `syscall()` の全表面**である。
+- `abort` 経路も一致: `0x97d4e` → helper `0x98be0` → `0x98ce9`
+  （`syslog` → `closelog` → `callq abort@plt` → `int3` at **+0x98d06**）＝ backtrace #1 のアドレス。
+
+**(3) 修正（`emulator-dev/libc-shim/win32/misc.cpp`, `api_syscall`）**
+
+```cpp
+switch (number) {
+    case 186:  // SYS_gettid
+        return static_cast<int64_t>(GetCurrentThreadId());
+    case 39:   // SYS_getpid
+        return static_cast<int64_t>(GetCurrentProcessId());
+    default: break;
+}
+```
+
+`GetCurrentThreadId()` はスレッドごとに一意かつ不変なので、
+「同一スレッドか」の判定として正しい。
+
+**(4) 実測（自分の build tree）**
+
+| label | exit | guest abort | 備考 |
+|---|---|---|---|
+| `lyra-hang-watchdog`（修正前） | `EXIT=134` | **あり** | `__cxa_guard_acquire detected recursive initialization` |
+| `lyra-gettid-fix`（修正後） | `TIMEOUT_AFTER_70s` | **0 件** | shader #41 まで到達、watchdog が 72 thread を dump |
+
+**(5) NIMBUS 94 殿の独立確認 → ★ 受入ゲート A1 合格**
+
+NIMBUS 94 殿は自分の解析と**逆アセンブルで一致**することを確認し、
+修正込み binary を**自分の build dir でリビルドして実測**し、
+**guest abort が消滅**したことを確認したうえで、
+**受入ゲート A1（guest が 1 frame 描画する）に PASS** した
+（Minecraft のローディング画面 39% を**目視確認**済み。
+詳細は `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`）。
+
+**これで自分の修正の連鎖は 2 段で、受け入れ milestone（受入 A1 PASS）に到達した**:
+① `0d9e30c`（`dlclose` 除去）→ acc=8 の execute AV を消した
+② `api_syscall` gettid 対応 → 偽の recursive-initialization abort を消した
+→ **受入 A1 PASS**。
+
+### 副次所見
+
+- **guest は abort ではなく「ローディング 39% で停止・CPU 100%」になった**（NIMBUS 94 殿）。
+  描画は生きている（spinner の位相が run ごとに違う）が進捗バーが進まない。
+  これが**次の primary blocker**。
+- **失敗した 1 回目の `dlopen` の teardown decommit が実 run で再現**した
+  （NIMBUS 94 殿の acc21/acc22 stderr + `PHOENIX_TRACE`）:
+  `soinfo_free: .../libminecraftpe.so base=0x19839140000 size=0x18a31000`（約 414 MB）ほか。
+  **案A（`dlclose` 群の除去）では防げていない** ⇒ 案 D（link 前の soinfo は decommit しない）が
+  自分の lane で**引き続き未着手**。
+- 自分の「port の extinfo hook は 2 個目の instance に効いていない」仮説は、
+  2 個目 instance で**描画もしている**現在の観測では**支持されない**（NIMBUS 94 殿）。
+
 ## 次にやること / Next
 
 1. **~~不正な関数ポインタ jump~~ → 解決済み（acc=8 = 0 件、4 者一致）**。
-   次の primary blocker は **guest が 1 frame 描画する**こと（受入 A1）。
-   → **NIMBUS(94) 殿**（GL forwarder / graphics lane）が一次担当。
-   渡したい情報: `glBindRenderbuffer` 欠落で **port の `dlopen_ext("libminecraftpe.so")` が
-   失敗**し、extinfo hook が効かない instance のまま guest が 2 回目に load する。
-2. **VOLTA2(T5d9a) 殿**: guest TLS fs base storm（`fault=0x28 / acc=0 / fs_ovr=1`）。
-   なお **fatal AV が crash 報告 64 件の上限に飲まれる**ので
-   `MCPELAUNCHER_CRASH_MAX` の引き上げか `MCPELAUNCHER_CRASH_QUIET=repairable` が必要
-   （ARGUS 90 殿の `crash_trace.cpp` lane）。
-3. **linker 側（自分の lane の残り）**: **失敗した load の cleanup でも unmap する**。
+   **~~guest が 1 frame 描画する（受入 A1）~~ → 解決済み（A1 PASS、NIMBUS 94 殿が実描画を目視確認）**。
+   次の primary blocker は **ローディング 39% で停止・CPU 100%**（A4 FAIL / A5 fsFaults=1）。
+2. **自分の lane の残り（案 D）**: **失敗した load の cleanup でも unmap する**。
    `find_library()` は `find_libraries()` が失敗すると `soinfo_unload(si)` を呼び、
    そこでも `soinfo_free()` → `munmap()` が走る（partially loaded な 414 MB の
-   libminecraftpe.so を decommit する）。案 D（unmap 時の安全化）として
-   **「link 前の soinfo は decommit しない」** を検討する。
+   libminecraftpe.so を decommit する）。**NIMBUS 94 殿が実 run で再現を確認**しており、
+   案A（`dlclose` 除去）では防げていない。**「link 前の soinfo は decommit しない」**
+   を実装する。
+3. **VOLTA2(T5d9a) 殿**: guest TLS fs base storm（`fault=0x28 / acc=0 / fs_ovr=1`）。
+   現状は `fsFaults=1 maxRepairs=1`（嵐ではないが 0 ではない）＝受入 A5 FAIL。
 4. **ARGENT(6e) 殿**: 案 B / 案 C（copy B への再束縛、namespace 統一）は
    別 issue として残す。**二重ロードが残ると heap 不整合の危険**がある。
-5. **ARGUS(90) 殿**: `crash_trace.cpp` の **VEH backtrace は使えない**
-   （reporter 自身の stack）。**`ContextRecord` から faulting context を取り出す**
-   ようにしてほしい。
+5. **ARGUS(90) 殿**: `crash_trace.cpp` の **watchdog は決定的に有用だった**
+   （72 thread の rip/CPU を吐ける）。ただし (a) CPU delta の値が破綻している
+   （298437 s など。3 s 差分のはずが総 CPU 時間になっている）、
+   (b) 「the frame has no unwind data」でスタックが~-sp 領域しか出ない、
+   (c) **crash report 64 件の上限が終端事件を隠す**ので
+   `MCPELAUNCHER_CRASH_QUIET=repairable` 相当の quiet 既定化をお願いしたい。
 6. **CINDER(4d) 殿**: issue #22 に「真因＝provider bridge の `dlclose(libcxx)`／
-   `dlclose` が unmap する／修正と 4 者一致の検証結果」を追記。
+   `dlclose` が unmap する／修正と 4 者一致の検証結果」を追記済み（LYRA が実行）。
+   続く issue として「guest abort = `api_syscall` の gettid 未実装」を起票希望。
 7. **`Library::Initialize()` の NULL チェック**（#19 の acceptance criterion 2）は
    まだ未実装。**NULL 握りつぶし patch は今や不要**（CoHTML が直ったので
    `Initialize` は NULL を返さなくなった）。ただし robustness として残す価値はある。
@@ -551,4 +677,10 @@ ARGENT 案 C（namespace 統一）の検討余地は残る。2 個あると
    `soinfo_unload` / `dlclose unmapping` の trace）は **NIMBUS 94 殿が未 commit で入れた
    診断用 instrumentation**。今回の root cause 確定の決定的な証拠ソースになったので、
    **そのまま commit されるべき**（LYRA は自分の commit には含めていない）。
+8. **guest が 39% で停止した箇所の特定は、まだしておらず自分の lane でもない**
+   （graphics / FakeEGL / asset ロードの領域）。ただし自分の手中には
+   **linker 側の 414 MB teardown decommit**（案 D）が残っており、
+   これが guest の 39% 停止（CPU 100% spin）の原因である可能性は否定できない。
+   `libminecraftpe.so` の 1 個目 instance のページが decommit されていると、
+   2 個目 instance が同じページを再確保しているなら、ページ数の増加と再ロケーションのコストがそのまま負荷になっている。
 

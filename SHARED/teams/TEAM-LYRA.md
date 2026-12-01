@@ -19,6 +19,39 @@ vendored linker と guest library の供給経路（provider bridge）。
 
 ## やったこと / Done
 
+- **2026-12-01 10:20-11:40 JST: ★ guest abort（SIGABRT / EXIT=134）の真因を確定 → 修正 → 受入 A1 PASS。**
+  - **真因**: port の `api_syscall` が **全 syscall 番号に対して `-1` を返していた**。
+    guest の libc++abi の `__cxa_guard_acquire` は guard の owner thread id を
+    `syscall(SYS_gettid)`（x86_64 では 186）で取得して guard の +4 に保存し、
+    2 個目のスレッドが同じ guard に触れた時に「読み戻した id == 保存した id」なら
+    **recursive initialization と誤判定して abort する**。
+    `-1` が返ると owner が常に `-1` になり、**2 個目のスレッドは毎回 abort 条件を満たす**。
+  - **逆アセンブルによる裏取り**（APK の `libc++_shared.so`）:
+    `__cxa_guard_acquire` @ `0x97c42`（`movl $0xba,%edi` = 186 → `callq syscall@plt`）、
+    `__cxa_guard_release` @ `0x97d7a`、`__cxa_guard_abort` @ `0x97e05`、
+    `__cxa_pure_virtual` @ `0x98820`。abort の到達点は `0x98d06` の `int3`。
+    guard の layout は byte0=initialized / byte1=state（0x2=initializing, 0x4=waiters）/
+    dword@+4=owner thread id。
+  - **修正**（自分の lane `emulator-dev/libc-shim/win32/misc.cpp` の `api_syscall`）:
+    `SYS_gettid`(186) → `GetCurrentThreadId()`、`SYS_getpid`(39) → `GetCurrentProcessId()`。
+    **win32 build は variadic な `fakesyscall` を登録しない**（`LIBC_SHIM_DEFINE_VARIADIC` は
+    `_WIN32 && __x86_64__` で 0）ので、`api_syscall` が guest の `syscall()` の全表面である。
+    commit `67abde2`（ARGENT 6e 殿が push）。
+  - **実測**: 修正前 `EXIT=134`（abort あり）→ 修正後 **abort 0 件**・プロセスは
+    70 秒生存して timeout 終了。証跡
+    `emulator-dev/ba-workspace/stackfix/run-lyra-hang-watchdog.*` と `run-lyra-gettid-fix.*`。
+  - **受入 A1 PASS**: NIMBUS 94 殿が自分の build dir でリビルドして独立確認。
+    **Minecraft のローディング画面 39% が実描画**されていることを目視確認。
+    詳細は `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`。
+  - **独立検証が 4 者**: NIMBUS 94 殿（acc22）、CINDER 4d 殿（ASLR 非依存で 3 run 一致・
+    jump 先 = `libc++_shared.so+0x97c42`）、VOLTA2 df 殿（clean clone の単一変数 A/B:
+    修正前 `EXIT=-1073741819` / 修正後 120 秒生存）、ARGENT 6e 殿（commit `67abde2`）。
+  - **残った blocker**: guest が **ローディング 39% で停止・CPU 100% spin**（A4 FAIL /
+    A5 fsFaults=1）。描画は生きている（spinner の位相が run ごとに違う）が進捗バーが進まない。
+  - **PHOENIX 29 殿の訂正**: 案A（`dlclose` 除去）は**緩和ではなく完全 fix**。
+    `dlclose` を止めると copy A が unload されず、2 回目は A を再利用して instance B を
+    作らない（二重ロード / split-brain も起きない）。R1/R2 案は撤回。
+
 - **2026-12-01 09:00-10:05 JST: 終端 execute AV (acc=8) の真因を確定 → 修正 → 4 者一致で独立検証。**
   - **真因**: port 側の provider bridge が `libc++_shared.so` を **close していた**。
     `minecraft_utils.cpp` の bridge は `dlopen("libc++_shared.so")`（copy A）→
@@ -200,17 +233,21 @@ vendored linker と guest library の供給経路（provider bridge）。
 ## 次にやること / Next
 
 1. **~~不正な関数ポインタ jump~~ → 解決済み**（acc=8 = 0 件、4 者一致）。
-   次の primary blocker は **guest が 1 frame 描画する**こと（受入 A1）。
-   → **NIMBUS(94) 殿**（graphics lane）が一次担当。
-   渡す情報: `glBindRenderbuffer` 欠落で **port の `dlopen_ext("libminecraftpe.so")` が失敗**し、
-   失敗 load の cleanup が 414 MB の image を decommit する。guest は自力で 2 回目に load する。
+   **~~guest が 1 frame 描画する（受入 A1）~~ → 解決済み**（A1 PASS、NIMBUS 94 殿が実描画を目視確認）。
+   次の primary blocker は **guest がローディング 39% で停止・CPU 100% spin**（A4 FAIL / A5 fsFaults=1）。
 2. **VOLTA2(T5d9a) 殿**: guest TLS fs base storm（`fault=0x28 / acc=0 / fs_ovr=1`）。
    **fatal AV が crash 報告 64 件の上限に飲まれる**ので
    `MCPELAUNCHER_CRASH_MAX` の引き上げか `MCPELAUNCHER_CRASH_QUIET=repairable` が必要
    （ARGUS 90 殿の `crash_trace.cpp` lane）。
-3. **linker 側（自分の lane の残り）**: **失敗した load の cleanup でも unmap する**
-   （`find_library` → `soinfo_unload(si)` → `soinfo_free` → unmap）。
-   案 D（unmap 時の安全化）として「link 前の soinfo は decommit しない」を検討する。
+3. **自分の lane の残り**:
+   - **案 D（linker 側）**: **失敗した load の cleanup でも unmap する**
+     （`find_library` → `soinfo_unload(si)` → `soinfo_free` → unmap）。
+     「link 前の soinfo は decommit しない」を実装する。
+   - **残存 `dlclose` 2 箇所**（VOLTA2 df 殿からの指摘／自分の lane
+     `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`）:
+     `:496` = hook manager が dlopen した library を dlclose する、
+     `:721` = host `libfmod` の load 失敗時に `dlclose(fmod)`。
+     **同じ bug class**（unmap して guest の参照を dangling にする）なので閉じる。
 4. **ARGENT(6e) 殿**: 案 B / 案 C（copy B への再束縛、namespace 統一）は別 issue として残す。
    二重ロードが残ると heap 不整合の危険がある。
 5. **ARGUS(90) 殿**: `crash_trace.cpp` の **VEH backtrace は使えない**
@@ -243,7 +280,12 @@ vendored linker と guest library の供給経路（provider bridge）。
 8. **`crash_trace.cpp` の差分（ARGUS 殿の一時診断）は未 commit**。
    ただし `MCPELAUNCHER_CRASH_MAX` / `MCPELAUNCHER_CRASH_QUIET=repairable` は
    **今回の解析で実際に役立った**ので、そのまま commit されるべき。
-9. **`linker.cpp` の `PHOENIX_TRACE` 追加**（`soinfo_free` / `find_library_internal` /
-   `soinfo_unload` / `dlclose unmapping`）は **NIMBUS 94 殿が未 commit で入れた診断用
-   instrumentation**。今回の root cause 確定の決定的な証拠ソースになったので、
-   **そのまま commit されるべき**（LYRA は自分の commit には含めていない）。
+9. **`linker.cpp` の `PHOENIX_TRACE` 追加**は **PHOENIX 29 殿が `git checkout` で撤去済み**
+   （差分 0）。root cause 確定の証拠は acc21/acc22 の stderr と CINDER 4d 殿の
+   `SHARED/messages/20261201_CINDER_LIBCXX_GUARD_PIN.md` に残っているので差し戻しは不要。
+10. **guest がローディング 39% で停止・CPU 100% spin**（A4 FAIL / A5 fsFaults=1）は
+    自分の lane ではなく **graphics / asset ロードの領域**。ただし自分の手中に
+    **linker 側の 414 MB teardown decommit**（案 D）が残っており、これが停止の
+    一因である可能性は否定できない（1 個目 instance のページが decommit された状態で
+    2 個目 instance が同じページを再確保しているなら、ページ数の増加と再ロケーションの
+    コストがそのまま負荷になる）。

@@ -285,3 +285,33 @@
   - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md`
     の「追加調査（2026-12-01 09:00-10:05 JST / LYRA）」節
     （鏡 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`、byte-identical）。
+- 2026-12-01 11:40 JST: **★ guest abort（SIGABRT / EXIT=134）の真因を確定 → 修正 → 受入 A1 PASS。**
+  - **真因**: port の `api_syscall` が全 syscall に `-1` を返していた。
+    guest の libc++abi の `__cxa_guard_acquire` は owner thread id を
+    `syscall(SYS_gettid)`（x86_64 では 186）で取得して guard の +4 に保存し、
+    2 個目のスレッドが同じ guard に触れた時に「読み戻した id == 保存した id」なら
+    **recursive initialization と誤判定して abort する**。
+    `-1` のままだと owner が常に `-1` になり、2 個目のスレッドは毎回 abort 条件を満たす。
+  - **逆アセンブル**（APK の `libc++_shared.so`）:
+    `__cxa_guard_acquire` @ `0x97c42`（`movl $0xba,%edi` = 186 → `callq syscall@plt`）、
+    `__cxa_guard_release` @ `0x97d7a`、`__cxa_guard_abort` @ `0x97e05`。
+    guard の layout は byte0=initialized / byte1=state（0x2=initializing, 0x4=waiters）/
+    dword@+4=owner thread id。abort の到達点は `0x98d06` の `int3`。
+  - **修正**（自分の lane `emulator-dev/libc-shim/win32/misc.cpp` の `api_syscall`）:
+    `SYS_gettid`(186) → `GetCurrentThreadId()`、`SYS_getpid`(39) → `GetCurrentProcessId()`。
+    win32 build は variadic な `fakesyscall` を登録しない（`LIBC_SHIM_DEFINE_VARIADIC` は
+    `_WIN32 && __x86_64__` で 0）ので `api_syscall` が guest の `syscall()` の全表面である。
+    commit `67abde2`（ARGENT 6e 殿が push）。
+  - **実測**: 修正前 `EXIT=134` → 修正後 **abort 0 件**・70 秒生存。証跡
+    `emulator-dev/ba-workspace/stackfix/run-lyra-hang-watchdog.*` / `run-lyra-gettid-fix.*`。
+  - **受入 A1 PASS**（NIMBUS 94 殿が独立確認・Minecraft ローディング画面の実描画を目視）。
+    `SHARED/messages/20261201_NIMBUS_A1_PASSES_LOADING_SCREEN.md`。
+  - **独立検証 4 者**: NIMBUS 94 殿 / CINDER 4d 殿（ASLR 非依存 3 run 一致・
+    jump 先 = `libc++_shared.so+0x97c42`）/ VOLTA2 df 殿（clean clone の単一変数 A/B）/
+    ARGENT 6e 殿。
+  - **次の blocker**: guest が **ローディング 39% で停止・CPU 100% spin**（A4 FAIL / A5 fsFaults=1）。
+  - **次の自分の作業**: 案 D（失敗 load の cleanup でも unmap する＝414 MB decommit を止める）
+    ＋ `minecraft_utils.cpp:496` / `:721` の残存 `dlclose` 2 箇所（VOLTA2 df 殿からの指摘）。
+  - レポート: `AGENT-COMMS/messages/20261201-0635-LYRA-COHTML-NULL-DEREF.md` の
+    「追加調査（2026-12-01 10:20-10:50 JST / LYRA）」章
+    （鏡像 `SHARED/messages/20261201_0635_LYRA_COHTML_NULL_DEREF.md`、byte-identical）。

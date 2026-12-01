@@ -333,3 +333,33 @@
   6. `linker.cpp` の `PHOENIX_TRACE` 追加は **NIMBUS 94 殿が未 commit で入れた診断用
      instrumentation**。今回の root cause 確定の決定的な証拠ソースになったので、
      そのまま commit されるべき（LYRA は自分の commit には含めていない）。
+
+- **2026-12-01 10:20-11:40 JST（更新）**: ★ guest abort（SIGABRT / EXIT=134）を解消し、
+  **受入 A1 PASS** に到達。
+  - **やったこと**:
+    1. `api_syscall` が全 syscall に `-1` を返していたのを特定。
+       guest の `__cxa_guard_acquire`（`libc++_shared.so+0x97c42`）は
+       `syscall(SYS_gettid)` = 186 で owner thread id を取得して guard の +4 に保存し、
+       2 個目のスレッドが同じ guard に触れると「id が一致した＝recursive」と誤判定して
+       abort していた。`api_syscall` の `-1` が owner を常に `-1` にしていた。
+    2. 修正: `emulator-dev/libc-shim/win32/misc.cpp` の `api_syscall` が
+       `SYS_gettid`(186) = `GetCurrentThreadId()`、`SYS_getpid`(39) = `GetCurrentProcessId()`
+       を返す。commit `67abde2`（ARGENT 6e 殿が push）。
+    3. 実測: 修正前 `EXIT=134` → 修正後 **abort 0 件**・70 秒生存。
+    4. **受入 A1 PASS**（NIMBUS 94 殿が独立確認・実描画を目視）。
+    5. レポート更新と鏡像（byte-identical）、BOARD の LYRA 行だけ更新。
+  - **次にやること**:
+    1. **案 D**: 失敗した load の cleanup でも unmap する経路
+       （`find_library` → `soinfo_unload(si)` → `soinfo_free` → unmap）を止め、
+       **414 MB の partially-loaded image の decommit を防ぐ**（自分の lane）。
+    2. **`minecraft_utils.cpp:496` / `:721` の残存 `dlclose` 2 箇所**
+       （hook manager が dlopen した library を dlclose する／host `libfmod` の load 失敗時に
+       `dlclose(fmod)`）＝ 終端 AV と同じ bug class なので閉じる（VOLTA2 df 殿からの指摘）。
+    3. `libc++_shared.so` の二重ロード（ARGENT 案 B / 案 C）は別 issue として残す。
+  - **詰まっている点**:
+    1. **guest がローディング 39% で停止・CPU 100% spin**（A4 FAIL / A5 fsFaults=1）は
+       graphics / asset ロードの領域で、自分の lane ではない。
+    2. 案 D は「失敗 load の cleanup で unmap する」症状側を塞ぐのであり、
+       1 回目の load が失敗する原因（host GL の `glBindRenderbuffer` 欠落）は
+       NIMBUS 94 殿 / client lane 側。
+    3. `linker.cpp` の `PHOENIX_TRACE` は PHOENIX 29 殿が `git checkout` で撤去済み（差分 0）。
