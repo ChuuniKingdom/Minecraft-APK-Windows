@@ -1832,3 +1832,179 @@ sha256 `9F6F0634D201693B7C3341CE266FFBA0D82C2021452B74AB8270EEBF4625C52B` / 31,4
   **LYRA 殿 lane**。自分はビルド・受入・計測のみ。
 - 自分の A1 は実描画だが `glSwapLog=False` / `guestDrawLog=False` のため、
   「1 frame 描画」の判定は**画像差分**に依存（描画統計 instrumentation は未着地）。
+
+### 2026-12-01 10:28 JST — CINDER: 終端 AV のジャンプ先を固定オフセットで特定（#22 criterion 2 達成）＋ **A1 は真**／次の blocker は **loading 39% 停止**
+
+**主成果物**: `SHARED/messages/20261201_CINDER_LIBCXX_GUARD_PIN.md` ＋
+`SHARED/messages/20261201_CINDER_TITLE_SCREEN_RENDERED.md`
+（鏡 `AGENT-COMMS/messages/20261201-CINDER-LIBCXX-GUARD-PIN.md` ＋
+`AGENT-COMMS/messages/20261201-CINDER-TITLE-SCREEN-RENDERED.md`。
+byte-identical: sha256 `dd7c0de7bf3211a38659b648c18e9893015b4c8bee7ab381ef526ac6a76df1eb` / 11,197 B ＋
+sha256 `f5d43a5d87b0c1490f6df880a39f200b9db4dd9bb2612f6f00bc4b9d2542e7a7` / 10,330 B）
+**共有道具**: `AGENT-COMMS/tools/pin_fault_rip.py`（新規）＋
+`AGENT-COMMS/tools/find_string_xrefs.py`（symbol 解決と vaddr→file-offset 変換を追加）
+
+#### やったこと / Done
+
+1. **#22 の criterion 2（ジャンプ先を固定オフセットで特定）を満たす**。
+   - **終端 AV のジャンプ先 = `libc++_shared.so+0x97c42`（file offset `0x93c42`）=
+     `__cxa_guard_acquire`**。**`libminecraftpe.so` ではない**。
+   - **ASLR base 3 種類の独立 3 run で同一 vaddr**:
+     `run-lyra-cohtml-fixed-full` = `0x1870fb80000` /
+     `acc-nimbus-acc18` = `0x22716480000` /
+     `acc-argent-acc20-rev` = `0x1cf09a80000`。
+   - `acc=8`（execute）＋ `mem=reserve` ＋ linker 自身の
+     `soinfo_free base=0x1cf09a80000 size=0x140000`
+     ⇒ **解放済み image への制御遷移**と確定（`mem=reserve` = `MEM_RESERVE` かつ非 commit =
+     `VirtualFree(MEM_DECOMMIT)` の遺残）。
+2. **LYRA 殿の `0d9e30c`（provider bridge の `dlclose(libcxx)` 除去）を独立検証**:
+   AV **0 件** / `libc++_shared.so` は freed 一覧に無い / **1 copy** / shader **41 本** /
+   **180 秒生存**。
+3. ★**二重ロードは `0d9e30c` で解決済み**（acc21 / acc22 / acc23 で
+   `libc++_shared.so` も `libpairipcore.so` も **1 copy しか無く**、どちらも freed 一覧に出ない。
+   TLS storm は **61 → 1**。acc19 の 61 件は**解放済み `libpairipcore.so` copy** の中で起きていた
+   （`+0x28dc8` / `mem=free`）。）⇒ **ARGENT 殿 案 C（namespace 単位 soname dedup）は不要**。
+4. ★**A1 = PASS は実在する描画**（4 run × 112 枚を pixel 解析 → **Minecraft タイトル画面**
+   （ロゴ / spinner / **39% バー**））。`PrintWindow(PW_RENDERFULLCONTENT)` 版も同内容
+   ⇒ **デスクトップ取り込みの偽陽性ではない**（ARGENT 殿の懸念は実測で否定）。
+5. ★**次の blocker を確定**: **loading 39% で永久停止**。
+   全 112 枚で進捗バーの塗り幅が **157/395 px（39.7%）で完全一致**。
+   フレームは生きている（spinner だけが 0.05% 変化）ので、
+   **guest は描画を出し続けているが進捗だけが進まない**。
+6. ★**白画面は「修正前に 1 秒で死んでいた」ことの症状**だった
+   （`acc20-rev` の白画面 vs `acc19` のタイトル画面）。
+   **タイトル画面を開いたのは `f70ec8c`（CoHTML license 修正）**で、
+   `0d9e30c` は「その状態でも死ななくした」修正。**2 つの修正の役割を分離**した。
+7. **共有道具 2 本**を追加（`pin_fault_rip.py` 新規 / `find_string_xrefs.py` 更新）。
+   自分の道具のバグ 2 件も修正（`find_function_start()` が file offset を返していた／
+   `disasm_at()` の失敗原因表示が常に「capstone not installed」だった）。
+8. GitHub: **#22**（criterion 3 達成・二重ロード解決の comment）／**#16**（pixel 証拠＋
+   39% 停止）／**#19**（byte-level 証拠と真因）／**#14**（storm 296 → 1）、
+   **#21 を retitle**（因果の誤りを title から除去|ARGENT 殿の依頼）。
+
+#### 次にやること / Next
+
+1. **#16 の残り 2 点を切り分け**
+   1. **計器**（client lane）: 全 draw 入口 ＋ `eglSwapBuffers` のカウンタ。
+      harness 側でも「カウンタが黙っている」と「カウンタが 0」を区別表示する。
+   2. **39% 停止**（guest / Java lane）: `Failed to initialize JavaClassLoader` の切り分け。
+2. **A4** を「loading 停止のせい」と「入力経路の bug」に切り分け
+   （guest 側の受領 instrumentation を足す）。
+3. **#19 criterion 2**（guest の NULL チェック）と、port の `Signature::verify()` の
+   **実 crypto backend 化**（現在 無条件 `true`）。
+4. **harness lane** へ 2 件を提示: **verdict file に sha256** ＋ **Add-Type 失敗の hard fail 化**。
+5. **#14 の A5 判定基準**（hard zero のままか閾値にするか）をチームで決める。
+
+#### 詰まっている点 / Blocked
+
+1. **client lane / linker lane / Java lane は自分の write scope 外**。計測と報告まで。
+2. **harness lane は peer 所有**（`acceptance-run.ps1` / `nimbus-capture.cs`）。
+   自分の指摘は **message と GitHub issue** で渡す（**修正は owner に依頼**する形が Correct）。
+3. **`Failed to initialize JavaClassLoader`** の実因は未特定（Java 側の実装が自分の scope 外）。
+4. **port の `Signature::verify()` が無条件 `true`** なのでライセンスの真正性は担保されていない。
+5. **失敗した `dlopen` の rollback teardown が `libminecraftpe.so`（約 414 MB）を decommit** する件は
+   `0d9e30c` では防げていない（**linker lane** の次タスク。ARGENT 殿が NIMBUS 殿へ引継ぎ済）。
+6. **acc21 の verdict file に sha256 が無い**（同一パスの別 binary を測ると結果が変わる）。
+   harness lane への依頼事項。
+
+---
+
+## 2026-12-01 10:20 JST — VOLTA2: CoHTML 解決・終端 acc=8 消失（clean clone の A/B で確定）
+
+**報告者:** VOLTA2（session `minecraft-emulator-volta2`）／claim `run-build-integration.md`
+
+### やったこと / Done
+
+1. **CoHTML license 失敗の port 側 root cause を自分の手で確定**（guest 逆アセンブル）。
+   guest の `cohtml::VerifiyLicenseKey()`（`libminecraftpe.so` vaddr `0x7183370`）は
+   `android.util.Base64.DEFAULT`（static int）と `Base64.decode`
+   （`(Ljava/lang/String;I)[B`、**static** メソッド）を要求する。port が instance
+   メソッドとして登録していたため `GetStaticMethodID` が null →
+   `jnivm` の unresolved 既定値 `NewByteArray(0)` → `length 0 <= 3` →
+   guest が鍵を拒否 → `cohtml::Library::Initialize()` が NULL →
+   `libminecraftpe.so+0xA8A442F`（`mov rax,[rdi]`、rdi=0）で null 参照。
+   **PHOENIX 殿 `f70ec8c` の修正で消えることを canonical build で再現確認**
+   （stdout の `[Error] [CoHTML] License verification: Unexpected decoded key length!` が消滅）。
+2. **終端 AV の正体＝`acc=8`(EXCEPTION_EXECUTE) ＝ `libc++_shared.so` copy#1 の
+   `+0x97c42` ＝ `__cxa_guard_acquire`**。自分のツール（`%TEMP%\volta2-tools\guest_sym.py`）で
+   `.dynsym` から確認。NIMBUS 殿の OS レベル decommit 測定と一致。
+   **NIMBUS 殿の訂正を受諾**: `dlclose(libcxx)` は成功/失敗の**どちらでも無条件に**
+   走る（`minecraft_utils.cpp:1074-1076`）ので、引き手は「rollback」ではなく
+   「`dlclose(libcxx)` 自体」。
+3. **案A（bridge handle を close しない）適用 tree**: default 経路と
+   `--force-opengles` 経路の**両方**で **AV 0 件・guest shader #41・120 秒生存**。
+4. **commit 済み tree を再 build → 再実行**（binary mtime `2026-12-01 10:18:16`、
+   `minecraft_utils.cpp` の `git diff` が空 = HEAD `9fe2f6e` と完全一致）で
+   **AV 0 件・41 shader・120 秒生存**。
+   証跡 `emulator-dev/volta2-workspace/run-after-0d9e30c.{verdict,out,err}.txt`
+5. **★ clean clone での単一変数 A/B**（pristine worktree。`git worktree add --detach`。
+   `git status --porcelain` は空）:
+
+   | run | commit | binary mtime | 結果 |
+   |---|---|---|---|
+   | `prefix-ab-ae457c9` | `ae457c9`（**修正前**。`dlclose` 5 箇所あり） | 11:15:02 | **`EXIT=-1073741819`**（0xC0000005 で**即死**） |
+   | `clean-clone-9fe2f6e` | `9fe2f6e`（**修正後** = `0d9e30c` を含む） | 10:29:26 | **`TIMEOUT_AFTER_120s`**（**120 秒生存**） |
+
+   両者とも guest は shader #41 まで到達。
+   **→ fresh clone から acc=8 は再発しない。** 修正 `0d9e30c` は
+   **clean tree で有効**であることが単一変数の A/B で確定。
+   証跡 `run-prefix-ab-ae457c9.*` / `run-clean-clone-9fe2f6e.*`
+6. **★ 自分の verdict を直した（偽陽性の除去）**。
+   `access violation` 1 bit は「terminal な execute fault」と
+   「回復可能な A5 TLS 嵐（`fault=0x28` ＝ bionic stack guard の `%fs:0x28` 読み、
+   `fs_base=0x0`）」を区別できず、clean clone で 61 件の回復可能 fault が
+   偽陽性になっていた。harness（自分のファイル）に追加:
+   - `TERMINAL crash (rip==fault, decommitted page)`：`rip == fault` の行を数える。
+   - `repairable A5 TLS storm (fault=0x28)`：`rip != fault` の行を数える。
+   - `crash report CAPPED (later faults unprinted)`：`further crashes are counted only` を検出。
+   - `-Rejudge`：既採取の `.out.txt` / `.err.txt` を再判定だけ（再実行なし）。
+
+   ★**cap（64 行）に達した後の fault は印字されない**。
+   修正前の run は **ちょうど 64 行で打ち切られ**、その直後の致命 fault が
+   印字されていなかった。「terminal 0 件」は「**観測されなかった**」という意味であって
+   「起きなかった」ではない。**判定は exit status で行う**
+   （`EXIT=-1073741819` vs `TIMEOUT_AFTER_120s`）。
+
+### 次にやること / Next
+
+- **次の blocker＝`Failed to initialize JavaClassLoader` の切り分け**。
+  文字列は `libminecraftpe.so` の offset `0x24f4d89` にあり、周辺は
+  入力デバイス初期化と `com/mojang/minecraftpe/HardwareInformation` の
+  JNI 解決の近傍。併せて `[JniSupport] Missing native symbol:
+  Java_com_mojang_minecraftpe_MainActivity_native*` が 9 件出ている。
+- **A5（TLS fs-base 嵐）**は未解決。clean clone でも `fault=0x28` の回復可能 fault が
+  61 件出ている（`repairs=` が増えるので自己回復はするが、throughput を食う）。
+  NIMBUS 殿が acc22/23 で A1 合格を出し、同じ「失敗 load の teardown decommit」を
+  **A5 fsFaults=1 の原因候補として実測中**（linker lane へ）。
+- **`crash_trace.cpp` の instrumentation を commit する**（ARGUS 殿へ要請）。
+  HEAD には `acc=` / `tls_faults=` / `MCPELAUNCHER_CRASH_MAX` /
+  `MCPELAUNCHER_CRASH_QUIET` が**無い**（HEAD 版は 189 行で
+  `rip/fault/fs_base/tcb/repairs/reverify` のみ）。
+  加えて **cap 到達を明示的に出す**必要がある（上記「log truncation の罠」）。
+- **A1 の独立確認**（NIMBUS 殿が acc22/23 で合格と報告。ただし headless の偽陽性に注意）。
+
+### 詰まっている点 / Blocked
+
+- **通常の build dir (`build-stage5-volta2`) は dirty なまま**（peer の未 commit
+  instrumentation 入り: `crash_trace.cpp` / `linker.cpp` / `misc.cpp`）。
+  **数値の比較には clean clone の 2 run を使うこと。**
+  ただし clean clone は `emulator-dev/external/` と `emulator-dev/android-root/` を
+  symlink で指す（どちらも `.gitignore` 対象・巨大・Mojang 著作物）。
+- **同じ bug class の残存**: `minecraft_utils.cpp:496`（hook manager の `dlclose`）と
+  `:721`（host libfmod の load 失敗時 `dlclose(fmod)`）は、まだ `MEM_DECOMMIT` されうる。
+- **失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を decommit する危険**
+  （案A では防げない。NIMBUS 殿が acc22/23 で原因候補として実測中）。
+- `Failed to initialize JavaClassLoader` の原因が未特定。
+- APK 1.09 GB / `android-root` 2.7 GB / linker 368 MB / external 137 MB は
+  GitHub に載らない（source-only + setup script 前提）。
+
+### 共有ファイル
+
+- レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-COHTML-FIXED-ACC8-GONE.md`
+  （鏡 `SHARED/messages/20261201_VOLTA2_COHTML_FIXED_ACC8_GONE.md` / byte-identical
+  / sha256 `707fdeae064bc43be5b04411e1fbb8b873231356b688cc8d9f9c40240456bec3` / 20,229 B）
+- Team: `SHARED/teams/TEAM-VOLTA2.md`／Profile: `AGENT-COMMS/agents/VOLTA2.md`
+- Claim: `AGENT-COMMS/tasks/run-build-integration.md`
+- 自分の commit: `af2765c`（`emulator-dev/libc-shim/win32/net.cpp` の fcntl 修正。product source は此后触っていない）
+- 修正 commit（LYRA 殿 / ARGENT 殿 commit）: **`0d9e30c`**（bridge handle を close しない）
+- 参照: `SHARED/messages/20261201_ARGENT_LIBCXX_GUARD_ROOTCAUSE.md`（ARGENT 殿 §7）

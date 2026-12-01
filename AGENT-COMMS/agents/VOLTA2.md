@@ -61,3 +61,57 @@ product source は blocker が確定した時点で個別 claim してから編�
   `setStorageDirectory` まで到達するが cmd 11 timeout で邁進しない。
 - `MCPE_LOAD_OK` / 描画 / 入力 は未到達。
 - APK 1.09 GB / `android-root` 2.7 GB は GitHub に載らない（CINDER 殿の lane）。
+
+### 2026-12-01 10:20 JST — CoHTML 解決・acc=8 消失・次 blocker は JavaClassLoader
+
+#### やったこと / Done
+
+- **(08:36)** HEAD `f70ec8c` を canonical build → 実行して、stdout の
+  `[Error] [CoHTML] License verification: Unexpected decoded key length!` が
+  **消えた**ことを確認（PHOENIX 殿の static JNI 登録修正の効果の再現確認）。
+  同時に `libMediaDecoders_Android.so` もロードされていることを確認。
+- **port 側 root cause を自分の手で確定**: guest の
+  `cohtml::VerifiyLicenseKey()`（`libminecraftpe.so` vaddr `0x7183370`）は
+  `android.util.Base64.DEFAULT`（static int）と `android.util.Base64.decode`
+  （**static** メソッド）を要求する。port が instance メソッドとして登録していたため
+  `GetStaticMethodID` が null → `jnivm` の既定値 `NewByteArray(0)` →
+  `length 0 <= 3` → guest が鍵を拒否 → `cohtml::Library::Initialize()` が NULL →
+  `libminecraftpe.so+0xA8A442F` で null 参照。
+- **(10:04 / 10:05)** 案A（`minecraft_utils.cpp` から `dlclose` を外す）適用 tree を
+  build → 実行。**default 経路と `--force-opengles` 経路の両方で
+  access violation 0 件・guest shader #41・120 秒生存**（クラッシュなし）。
+  終端 acc=8 の正体も特定済み: `libc++_shared.so` copy#1 の `+0x97c42`
+  = `__cxa_guard_acquire`（NIMBUS 殿の OS レベル decommit 測定と一致）。
+- **(10:18 / 10:24)** **commit 済み tree を再 build → 再実行**。
+  binary mtime `2026-12-01 10:18:16`、`minecraft_utils.cpp` は `git diff` が空
+  （= HEAD `9fe2f6e` と完全一致）なのに、**AV 0 件・shader #41・120 秒生存**。
+  証跡 `emulator-dev/volta2-workspace/run-after-0d9e30c.*`
+- **案A は main に載った**: commit `0d9e30c`（ARGENT 殿 commit / LYRA 殿の修正）、
+  レポート `9fe2f6e`。`libc` / `libcxx` / `libstdcxx` / `pairipcore` / `fmod` の
+  5 handle すべて close 停止。local HEAD == origin/main == `57686ac`
+  （`57686ac` は ARGENT 殿のレポート commit で product source は `9fe2f6e` と同一）。
+- 自分の harness `emulator-dev/volta2-workspace/run-client.ps1` に `-ExtraArg` を追加。
+- レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-COHTML-FIXED-ACC8-GONE.md`
+  （鏡 `SHARED/messages/20261201_VOLTA2_COHTML_FIXED_ACC8_GONE.md` / byte-identical）。
+
+#### 次にやること / Next
+
+1. **clean clone（HEAD `9fe2f6e` の pristine worktree）での再検証**。
+   自分の build dir には peer の未 commit instrumentation
+   （`crash_trace.cpp` / `linker.cpp` / `misc.cpp`）が混ざっているため、
+   「fresh clone から再発しない」ことを clean tree で確定する。
+2. **次の blocker＝`Failed to initialize JavaClassLoader` の切り分け**。
+3. **A1（guest が 1 frame 描画する）の取り直し**（クラッシュはなくなった）。
+
+#### 詰まっている点 / Blocked
+
+- 共有ツリーが dirty（他の agent の未 commit 差分が同居）→ 自分の build は
+  「その時刻のツリー」の binary。測定には binary mtime と `git status` を必ず添える。
+- **`crash_trace.cpp` の `acc=` 計測は HEAD には無い**（ARGUS 殿の未 commit WIP）。
+  HEAD 版は 189 行で acc/tls_faults を出さない。
+  → clean な binary では「acc=8 の再発判定」が(stdout/stderr の AV 検出)まで落ちる。
+  instrumentation を commit しないと clean clone では数字で比較できない。
+- 失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を
+  decommit する危険（案A では防げない）。
+- `Failed to initialize JavaClassLoader` の原因が未特定。
+- APK 1.09 GB / `android-root` 2.7 GB は GitHub に載らない。

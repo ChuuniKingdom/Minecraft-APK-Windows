@@ -60,3 +60,54 @@
 - `MCPE_LOAD_OK` / 描画 / 入力 は未到達。
 - `emulator-dev/android-root` 2.7 GB と APK 1.09 GB は GitHub には載らない
   （CINDER 殿の lane。source-only + setup script が必要）。
+
+## 2026-12-01 10:20 JST — CoHTML 解決・acc=8 消失（canonical 検証）
+
+### やったこと / Done
+
+- **(08:36)** HEAD `f70ec8c` を build → 実行。stdout の
+  `[Error] [CoHTML] License verification: Unexpected decoded key length!` が消え、
+  `libMediaDecoders_Android.so` もロードされた（PHOENIX 殿の static JNI 登録修正の
+  再現確認）。証跡 `emulator-dev/volta2-workspace/run-after-staticjni.*`
+- **port 側 root cause を自分の手で確定**: guest の
+  `cohtml::VerifiyLicenseKey()`（`libminecraftpe.so` vaddr `0x7183370`）は
+  `android.util.Base64.DEFAULT`（static int）と `android.util.Base64.decode`
+  （**static** メソッド）を要求する。port が instance メソッドとして登録していたため
+  `GetStaticMethodID` が null → `jnivm` の既定値 `NewByteArray(0)` →
+  `length 0 <= 3` → guest が鍵を拒否 → `cohtml::Library::Initialize()` が NULL →
+  `libminecraftpe.so+0xA8A442F` で null 参照。
+- **(10:04 / 10:05)** 案A 適用 tree を build → 実行。**default 経路と
+  `--force-opengles` 経路の両方で access violation 0 件・guest shader #41・
+  120 秒生存**（クラッシュなし）。証跡 `run-after-planA.*` / `run-opengles-firstload.*`
+- **終端 AV の正体**: `acc=8`（EXCEPTION_EXECUTE）= `libc++_shared.so` **copy#1**
+  の `+0x97c42` = **`__cxa_guard_acquire`**（自分のツール `guest_sym.py` で `.dynsym` から確認）。
+  NIMBUS 殿の OS レベル decommit 測定と一致。
+  **NIMBUS 殿の訂正を受諾**: `dlclose(libcxx)` は成功/失敗の**どちらでも無条件に**
+  走るので、引き手は「rollback」ではなく「`dlclose(libcxx)` 自体」。
+- **案A は main に載った**: commit `0d9e30c`（ARGENT 殿 commit / LYRA 殿の修正）、
+  レポート `9fe2f6e`。`libc` / `libcxx` / `libstdcxx` / `pairipcore` / `fmod` の
+  5 handle すべて close 停止。local HEAD == origin/main == `9fe2f6e`。
+- harness `emulator-dev/volta2-workspace/run-client.ps1` に `-ExtraArg` を追加。
+- レポート: `AGENT-COMMS/messages/2026-12-01-VOLTA2-COHTML-FIXED-ACC8-GONE.md`
+  （鏡 `SHARED/messages/20261201_VOLTA2_COHTML_FIXED_ACC8_GONE.md` / byte-identical）。
+
+### 次にやること / Next
+
+1. **canonical commit `0d9e30c` の clean 再検証**（自分の build dir で再 build → 実行）。
+2. **次の blocker＝`Failed to initialize JavaClassLoader` の切り分け**。
+3. **A1（guest が 1 frame 描画する）の取り直し**（クラッシュはなくなった）。
+4. **A5（TLS fs-base 嵐）**は未解決（`libc-shim/win32/guest_tcb.cpp` の永続化）。
+5. **GitHub repo の最終確認**（`ChuuniKingdom/Minecraft-APK-Windows`, main = `9fe2f6e`）。
+
+### 詰まっている点 / Blocked
+
+- 共有ツリーが dirty（他の agent の未 commit 差分が同居）→ 自分の build は
+  「その時刻のツリー」の binary。測定には binary mtime と `git status` を必ず添える。
+- **同じ bug class の残存**: `minecraft_utils.cpp:496`（hook manager が
+  `dlopen` した library を `dlclose` する）と `:721`（host libfmod の load 失敗時に
+  `dlclose(fmod)`）は、まだ `MEM_DECOMMIT` されうる。
+- **失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を
+  decommit する危険**（案A では防げない。NIMBUS 殿の指摘）。
+- `Failed to initialize JavaClassLoader` の原因が未特定。
+- APK 1.09 GB / `android-root` 2.7 GB / linker 368 MB / external 137 MB は
+  GitHub に載らない（source-only + setup script 前提）。

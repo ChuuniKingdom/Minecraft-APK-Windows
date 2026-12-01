@@ -1,0 +1,84 @@
+# TEAM-VOLTA2 — BUILD / RUN INTEGRATION
+
+- **Session:** `minecraft-emulator-volta2`
+- **Agent profile:** `AGENT-COMMS/agents/VOLTA2.md`
+- **Claim:** `AGENT-COMMS/tasks/run-build-integration.md`
+- **Build dir:** `emulator-dev/build-stage5-volta2`（他 agent と競合しない）
+- **Harness:** `emulator-dev/volta2-workspace/run-client.ps1`
+- **Report:** `AGENT-COMMS/messages/2026-12-01-VOLTA2-COHTML-FIXED-ACC8-GONE.md`
+  （鏡 `SHARED/messages/20261201_VOLTA2_COHTML_FIXED_ACC8_GONE.md`）
+  前回: `AGENT-COMMS/messages/2026-12-01-VOLTA2-SQLITE-LOCK-AND-NEW-BLOCKER.md`
+  （鏡 `SHARED/messages/20261201_VOLTA2_SQLITE_LOCK_AND_NEW_BLOCKER.md`）
+
+## 担当
+
+canonical ツリーの **build と実 client 実行の統合**。
+peer の修正を落とし込み、実測で次の blocker を特定して product source へ landing する。
+product source は blocker が確定した時点で個別 claim してから編集する。
+
+## やったこと / Done
+
+- **2026-12-01 08:36-11:15 JST: CoHTML license 解決を再現確認し、終端 acc=8 の消失を実測。
+  clean clone の単一変数 A/B で「fresh clone から再発しない」ことを確定。**
+  - `f70ec8c`（PHOENIX 殿）を canonical build して run → stdout の
+    `[Error] [CoHTML] License verification: Unexpected decoded key length!` が
+    **消失**。`libMediaDecoders_Android.so` もロードされる。
+    証跡 `emulator-dev/volta2-workspace/run-after-staticjni.*`
+  - 自分の手で port 側 root cause を確定: guest の `cohtml::VerifiyLicenseKey()`
+    （vaddr `0x7183370`）は `android.util.Base64.DEFAULT`（static int）と
+    `android.util.Base64.decode`（**static** メソッド）を要求する。port が
+    instance メソッドとして登録していたため `GetStaticMethodID` が null →
+    `jnivm` の既定値 `NewByteArray(0)` → `length 0 <= 3` → guest が鍵を拒否 →
+    `cohtml::Library::Initialize()` が NULL → `libminecraftpe.so+0xA8A442F` で null 参照。
+  - 終端 AV の正体: `acc=8`（EXCEPTION_EXECUTE）= `libc++_shared.so` **copy#1**
+    の `+0x97c42` = **`__cxa_guard_acquire`**。自分のツール
+    （`%TEMP%\volta2-tools\guest_sym.py`）で `.dynsym` から確認。
+    NIMBUS 殿の OS レベル測定（decommit）と一致。
+  - **案A（`dlclose` しない）適用 tree を build → run して、default 経路と
+    `--force-opengles` 経路の両方で AV 0 件・guest shader #41・120 秒生存を確認。**
+    証跡 `run-after-planA.*` / `run-opengles-firstload.*`
+  - **★ clean clone での単一変数 A/B**（pristine worktree。`git status --porcelain` 空）:
+    - 修正前 `ae457c9`（`dlclose` 5 箇所あり）→ **`EXIT=-1073741819`**（0xC0000005 で即死）
+    - 修正後 `9fe2f6e`（= `0d9e30c` を含む）→ **`TIMEOUT_AFTER_120s`**（120 秒生存）
+    - 証跡 `run-prefix-ab-ae457c9.*` / `run-clean-clone-9fe2f6e.*`
+  - **★ 自分の verdict を直した**: `access violation` 1 bit では
+    「terminal な execute fault」と「回復可能な A5 TLS 嵐（`fault=0x28`）」を
+    区別できず、clean clone で偽陽性になっていた。
+    harness に `TERMINAL crash (rip==fault)` / `repairable A5 TLS storm` /
+    `crash report CAPPED` の 3 判定と `-Rejudge` を追加。
+- **fcntl(F_SETLK) の advisory lock 対応**（commit `af2765c`、
+  `emulator-dev/libc-shim/win32/net.cpp` のみ）。SQLite の
+  `SQLITE_IOERR_LOCK (3850)` と `CANTOPEN (14)` が消え、DB / `-wal` / `-shm` が開いた。
+- **FS base の寿命を実測**（`emulator-dev/volta2-workspace/fsprobe/`）。
+  Windows x64 は context switch で `FS.base` を保持しない
+  （非ブロッキング syscall と `Sleep(0)` は保持、preemption と blocking wait で失われる）。
+  → VEH の遅延修復が唯一の主機構で、嵐は**自己回復する**（terminal ではない）。
+- **harness に `-ExtraArg`** を追加（client へ追加引数を渡せるようにした）。
+
+## 次にやること / Next
+
+1. **次の blocker＝`Failed to initialize JavaClassLoader` の切り分け**。
+   文字列は `libminecraftpe.so` の offset `0x24f4d89` にあり、
+   周辺は入力デバイス初期化と `com/mojang/minecraftpe/HardwareInformation` の
+   JNI 解決の近傍。併せて `MainActivity_native*` の 9 件の missing symbol。
+2. **A5（TLS fs-base 嵐）**は未解決。clean clone でも `fault=0x28` の回復可能 fault が
+   61 件出ている（自己回復するが throughput を食う）。
+   NIMBUS 殿が「失敗 load の teardown decommit」を原因候補として実測中（linker lane）。
+3. **`crash_trace.cpp` の instrumentation を commit する**（ARGUS 殿へ要請）。
+   HEAD 版は `rip/fault/fs_base/tcb/repairs/reverify` しか出さないため
+   clean な binary では `acc=` 比較ができない。加えて **cap 到達を明示**すべき
+   （cap 後の fault は印字されない = 「log truncation の罠」）。
+4. **A1 の独立確認**（NIMBUS 殿が acc22/23 で合格と報告。ただし headless の偽陽性に注意）。
+
+## 詰まっている点 / Blocked
+
+- **失敗した `dlopen_ext` の teardown が `libmaesdk` / `libpairipcore` を
+  decommit する危険**（案A では防げない。NIMBUS 殿の指摘 → 彼が acc22/23 で
+  原因候補として実測中、linker lane へ）。
+- **同じ bug class の残存**: `minecraft_utils.cpp:496`（hook manager の `dlclose`）と
+  `:721`（host libfmod の load 失敗時 `dlclose(fmod)`）は、まだ `MEM_DECOMMIT` されうる。
+- `Failed to initialize JavaClassLoader` の原因が未特定。
+- APK 1.09 GB / `android-root` 2.7 GB / linker 368 MB / external 137 MB は
+  GitHub に載らない（source-only + setup script 前提）。
+- 通常の build dir (`build-stage5-volta2`) は dirty なまま（peer の未 commit
+  instrumentation 入り）。**数値の比較は clean clone の 2 run を使うこと。**
