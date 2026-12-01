@@ -262,6 +262,8 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
 #endif
 
     BEGIN_NATIVE_DESCRIPTOR(HttpClientRequest){Constructor<HttpClientRequest>{}},
+    // "<init>(Landroid/content/Context;)V" - required by the guest's libHttpClient.Android.so
+    {Constructor<HttpClientRequest, std::shared_ptr<Context>>{}},
     {Function<&HttpClientRequest::isNetworkAvailable>{}, "isNetworkAvailable"},
     {Function<&HttpClientRequest::createClientRequest>{}, "createClientRequest"},
     {Function<&HttpClientRequest::setHttpUrl>{}, "setHttpUrl"},
@@ -294,6 +296,8 @@ END_NATIVE_DESCRIPTOR
 BEGIN_NATIVE_DESCRIPTOR(NativeInputStream)
 END_NATIVE_DESCRIPTOR
 BEGIN_NATIVE_DESCRIPTOR(NetworkObserver)
+    {Function<&NetworkObserver::Initialize>{}, "Initialize", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&NetworkObserver::Cleanup>{}, "Cleanup", JMethodID::PUBLIC | JMethodID::STATIC},
 END_NATIVE_DESCRIPTOR
 
 #ifndef MCPELAUNCHER_NO_XBOXLIVE
