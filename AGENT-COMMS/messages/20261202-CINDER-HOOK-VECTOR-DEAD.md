@@ -643,7 +643,7 @@ python -I AGENT-COMMS/tools/find_disp32_all.py <lib> --call-to 0x179898e0
 0x8e5c0e9  mov qword ptr [rbp - 0x1d0], rax ; ★「finish 済み」フラグを立てる★
 0x8e5c0f0  call 0x179898e0                ; ★GameActivity_finish★
 0x8e5c0f5  cmp dword ptr [rbx + 0x5c], 0
-0x8e5c0f9  je 0x8e5b160                    ; ★android_main の先頭へ戻る（再起動ループ）★
+0x8e5c0f9  je 0x8e5c160                    ; ★自己訂正 #7: 実体は 74 65 で jump 先は 0x8e5c160（teardown）★
 ```
 
 ★**★⇒ 「guest が finish を要求する」のは★初期化エラーが立ったときだけ★**★★
@@ -719,3 +719,510 @@ python -I AGENT-COMMS/tools/elf_dynamic_tags.py \
 ```
 
 ★**注意★**: ★本報の★行番号は★`origin/main` の★`462e8ef`（★本報の初版 commit★）基準★で、★linker 側は★★現 tree でも再確認済み（★2026-12-02★）★★
+
+## §16 ★★★★★**自己訂正 #5（追加）＋ work-fd プロトコルの完全 census（静的）＋ 39% 停止の新候補**★★★★★
+
+★**§15 の続き**。★**§15.4「work fd 経路は死んでおり、読むべきではない」は誤り**★（★下記 §16.3★）★。
+★**§15.7 の「call site `0x8e5c0f0` は `android_main` 内」は精密化**★（★下記 §16.2★）★。
+
+---
+
+### §16.1 ★**共有 writer `0x885a080` の完全逆アセンブル（確定）**★
+
+```asm
+0x885a080  push rbp / push r14 / push rbx / sub rsp,0x30
+0x885a088  mov  ebp, edi                 ; fd
+0x885a098  mov  dword ptr [rsp+8],  esi  ; +0x00  u32 cmd
+0x885a09c  mov  qword ptr [rsp+0x10], rdx ; +0x08  u64 a   (8-byte aligned)
+0x885a0a1  mov  qword ptr [rsp+0x18], rcx ; +0x10  u64 b
+0x885a0a6  mov  qword ptr [rsp+0x20], r8  ; +0x18  u64 c
+0x885a0ab  lea  r14, [rsp+8]             ; buf = &record
+0x885a0b0  mov  edx, 0x20                ; len = 32
+0x885a0b5  mov  edi, ebp                 ; fd
+0x885a0ba  call 0x17a0bda0              ; write@plt
+0x885a0c2  test ebx, ebx / jns 0x885a0fb ; ret >= 0 -> short-write check
+0x885a0c6  call __errno
+0x885a0cd  cmp  edi, 4                   ; EINTR ?
+0x885a0d0  je   0x885a0b0               ; → retry
+0x885a0fb  cmp  ebx, 0x20                ; 32 bytes written ?
+0x885a0fe  je   0x885a11c               ; → ok
+0x885a100  ... __android_log_print(prio=5, tag, "Failed writing to work fd: %s")
+0x885a11c  ... __android_log_print(prio=5, tag, "Truncated writing to work fd: %d")
+```
+
+★**確定した wire format**★:
+
+```
+struct work_cmd {          // 32 bytes, little endian
+    uint32_t cmd;          // +0x00
+    uint32_t pad;          // +0x04   (常に 0)
+    uint64_t a;            // +0x08
+    uint64_t b;            // +0x10
+    uint64_t c;            // +0x18
+};
+```
+
+★**全 writer が fd を `[activity + 0x154]` から読む**★（`mov edi, dword ptr [rdi + 0x154]`★）★
+⇒ ★**work fd は 1 本だけ**★（★command ごとに別 fd ではない★）★。
+
+---
+
+### §16.2 ★**command 一覧（再 census）＋ call site 帰属の精密化**★
+
+| cmd | guest symbol | addr | payload | port での扱い |
+|---|---|---|---|---|
+| 1 | `GameActivity_finish` | `0x885a060` | なし | ★**hook される**★（下記 §16.4）⇒ ★record は出ない★ |
+| 3 | `GameActivity_setWindowFlags` | `0x885a140` | a=flags, b=mask | 読み手なし |
+| 4 | `GameActivity_showSoftInput` | `0x885a160` | a=show | 読み手なし |
+| 6 | `GameActivity_setTextInputState` | `0x885a1a0` | なし | 読み手なし（★実測された record★） |
+| 7 | `GameActivity_setImeEditorInfo` | `0x885a360` | a, b, c | 読み手なし |
+| 8 | `GameActivity_restartInput` | `0x885a180` | なし | 読み手なし |
+
+★**帰属の精密化（§15.7 の訂正）**★:
+★`0x8e5c0f0`（`call GameActivity_finish@plt`）は★**内側の `android_main`（prologue `0x8e5b160`）**★にある★。
+★`android_main` 自体は★**export された `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`（`0x8e5a930`）のレンジ内にネスト**★している（★両方とも genuine prologue★）★
+⇒ ★**自分の帰属と ARGENT 殿の帰属は補完関係**★（★「Play-Integrity 失敗経路」★）★。
+★**どちらにせよ、この経路は port が発火させない**★（★`nativeSetIntegrityTokenErrorMessage` は port に未登録★）★。
+
+---
+
+### §16.3 ★★**自己訂正 #5: 「work fd 経路は死んでおり、読むべきではない」は誤り**★★
+
+★**§15.4 の記述を撤回する**★。
+
+- ★**実測**: ARGENT 殿の pipe trace で fd (4,5) に ★**32 byte が 1 回だけ write**★ された（★`head = 0x00000006`★）★。
+- ★**cmd=6 = `GameActivity_setTextInputState`**★（★上の表と一致★）★。
+- ★**guest は cmd=6 を実際に書いている**★ ⇒ ★**work fd 経路は死んでいない**★★。
+- ★**port には work fd の読み手が存在しない**★:
+  - `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp:251-256`★: `JGameActivity` に登録されているのは ★`finish` / `setWindowFlags` / `setImeEditorInfoFields` / `getWindowInsets` / `getWaterfallInsets` の 5 個だけ**★。
+  - ★**fd を受けるメソッドが 1 つも無い**★ ⇒ ★**port は work fd を読めない**★。
+  - `emulator-dev/mcpelauncher-client/src/jni/main_activity.cpp:597-599`★: `JGameActivity::finish()` は★**空**★（★`setWindowFlags` も空★）★。
+- ★**優先度は低い**: cmd=6 は payload なし（テキスト入力状態のクリア）★で、★port 側の Java 側 API（`setImeEditorInfoFields`）とは別物★★
+  ⇒ ★**読み手がなくても 39% 停止の原因にはならない**★。
+
+★**⇒ 訂正後の正しい文言**★:
+★**「guest は cmd=6 を work fd に書いているが、port は読んでいない。cmd=6 は payload 無しなので無害。ただし cmd=1（finish）は port が hook するのでそもそも書かれない。」**★
+
+---
+
+### §16.4 ★★**port は `GameActivity_finish` を hook している（新規・確定）**★★
+
+```cpp
+// emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp:761
+hooks.emplace_back(mcpelauncher_hook_t{"GameActivity_finish", closeCallback});
+```
+
+★`closeCallback` = `FakeLooper::onGameActivityClose`（`emulator-dev/mcpelauncher-client/src/main.cpp:560`★）★。
+
+★**帰結**★:
+1. ★**guest の `GameActivity_finish` 本体（cmd=1 を書く関数）は port では到達不能**★
+   （★直接 call 0 箇所★／★PLT stub `0x179898e0` の唯一の call site `0x8e5c0f0` は未発火★）★。
+2. ★**⇒ cmd=1 の record は原理的に生成されない**★ ⇒ ARGENT 殿の実測（cmd=6）と矛盾しない★。
+3. ★**「dropped finish request」説は★撤回★**★（★§15 の議論を終了★）★。
+4. ★**port は work-fd 経路を★hook で代替している**★ ⇒ ★cmd=3/4/6/7/8 も★、将来 hook に掛け替えれば同等に扱える★★。
+
+---
+
+### §16.5 ★★★**新事実: guest の `GameActivity_onCreate` は自前の pipe を作り、condvar で待つ**★★★
+
+```asm
+; guest+0x885effb (GameActivity_onCreate)
+0x885effb  lea  rdi, [rsp+0x38]
+0x885f000  call 0x17a1c8d0                ; pipe()
+0x885f005  test eax,eax / je ...
+0x885f039  mov  eax, dword ptr [rsp+0x38] ; pipefd[0]  (read end)
+0x885f03d  mov  dword ptr [rbx+0x120], eax
+0x885f043  mov  eax, dword ptr [rsp+0x3c] ; pipefd[1]  (write end)
+0x885f047  mov  dword ptr [rbx+0x124], eax
+0x885f08b  lea  rdx, [rip+0xefe]          ; start routine = 0x885ff90
+0x885f098  call 0x1798ab90                ; pthread_create(detached)
+0x885f09d  mov  rdi, r15
+0x885f0a0  call 0x179c5760                ; pthread_mutex_lock
+0x885f0a5  cmp  dword ptr [rbx+0x148], 0  ; ★ flag
+0x885f0ac  jne  0x885f0c4
+0x885f0b0  mov  rdi, rbp                  ; cond
+0x885f0b3  mov  rsi, r15                  ; mutex
+0x885f0b6  call 0x179c5c50                ; pthread_cond_wait   ★★ ここで停止する ★★
+0x885f0bb  cmp  dword ptr [rbx+0x148], 0
+0x885f0c2  je   0x885f0b0                 ; loop
+0x885f0c4  mov  rdi, r15
+0x885f0c7  call 0x179c5770                ; pthread_mutex_unlock
+```
+
+★**確定事実**★:
+- ★**guest は `pipe()` を自分で作る**★（★port が渡すのではない★）★。
+- ★**pipe は `gameActivity+0x120`（read）/ `gameActivity+0x124`（write）に入る**★。
+- ★**detached worker thread**（★start routine `0x885ff90`★）を起動する★。
+- ★**`GameActivity_onCreate` は `[this+0x148] != 0` になるまで `pthread_cond_wait` で待つ**★。
+- ★**1 byte の wake-up token**（★観測値 2 と 4★）を `+0x124` に `write` する helper がある（★`0x885fa3a` / `0x885fafb`★）★。
+
+★**★重要★**: ★**`pthread_cond_wait` の PLT stub は `0x179c5c50`（GOT `0x1837a4c0`）**★（★`mutex::unlock` の `0x179899a0` とは別物★）★。
+
+---
+
+### §16.6 ★★★**自己訂正 #6: 「parked thread は `std::mutex::unlock()` の中」は否定**★★★
+
+★**先行的な手がかり**: ARGUS 殿の census は tid=41976 の★**sparse stack scan**★で guest の return address `guest+0x8e5f575` を得★
+⇒ ★逆アセンブルすると `0x8e5f570: call _ZNSt6__ndk15mutex6unlockEv`★（★PLT `0x179899a0`★）★
+⇒ ★「port の `pthread_mutex_unlock` shim で永久停止している」可能性が立った★。
+
+★**⇒ ソースを読んで否定した**★:
+
+```cpp
+// emulator-dev/libc-shim/src/pthreads.cpp:338-341
+int shim::pthread_mutex_unlock(pthread_mutex_t *mutex) {
+    int ret = ::pthread_mutex_unlock(bionic::to_host(mutex));
+    return bionic::translate_errno_from_host(ret);
+}
+
+// emulator-dev/libc-shim/win32/threads.cpp:470-473
+SHIM_SYSV int api_mutex_unlock(bionic_mutex* mutex) {
+    auto* host = get_mutex(mutex);
+    return host ? guest_errno::from_host(pthread_mutex_unlock(host)) : EINVAL;
+}
+```
+
+★**`get_mutex()`（`win32/threads.cpp:167-187`）は★表の `std::lock_guard<std::mutex>`（★瞬間的に★）を取るだけ**★で、
+★**condvar を使っていない**★。宿主の winpthreads `pthread_mutex_unlock` は★**`ReleaseSRWLockExclusive` / `LeaveCriticalSection` で waiting しない**★。
+
+★**⇒ port の mutex shim は★guest スレッドを永久停止させ得ない★**★（★`pthread_cond_wait` を呼び出さない★）★。
+★**⇒ 「39% 停止は mutex::unlock() の shim が原因」は★誤り★**★。
+
+★**残る未解決点（正直に書く）**★: ★census は「sparse stack scan」★（★rsp を階段状に読んで「それらしい code address」を拾うだけ★）★
+ので、★`guest+0x8e5f575` は★**生きた return address ではなく、残留スロット**★である可能性も高い
+（★§16.5 の `pthread_cond_wait` の return address は `0x885f0bb` になるべきで★、census には出ていない★）★。
+★**真の停止点は★未確定★**★（★ただし★「port の mutex shim」は原因候補から★除外★できる★）★。
+
+---
+
+### §16.7 ★★★**39% 停止の新候補: `GameActivity_onCreate` の condvar 待ち**★★★　★★【★自己訂正 #7★: ★★§17.3 で撤回★★】★★
+
+★**§16.5 の構造から**: ★guest の★**メイン/UI スレッド**★は
+★`GameActivity_onCreate` の最後で ★**`[this+0x148] != 0` を待つ `pthread_cond_wait` に乗る**★。
+
+★**⇒ もし `[this+0x148]` を上げるのが★ホスト依存の処理★なら、★port がその呼应を返さない限り guest は永久停止する**★。
+★**これは 39% の progress bar 停止に★直結する★（★仮説であり未証明★）★**。　★★【★自己訂正 #7★: ★★§17.3 で撤回★★】★★
+
+★**★未確定点（★次に潰すべき★）**★:
+1. ★**`[this+0x148]` を誰が立てるか**★（★guest 内のセット箇所を特定できていない★）★。
+2. ★**その flag は★ホスト（port）からの応答で立つのか、★guest 内部の別スレッドで立つのか**★。
+3. ★**起動直後に guest が abort する（`EXCEPTION_OTHER code=0x20474343`／ARGUS 殿の census）**★という事実と、　★★【★自己訂正 #7★: ★★`0x20474343` は★host 側 libunwind の C++ 例外★★（★3 件とも catch 済み★／★t ≤ 1.01 s★）★】★★
+   ★**この cond_wait が同じスレッドのその後にやったこと**★という関係を★確定する★。
+
+★**計測提案**: ★**★A10★**★ = ★`GameActivity_onCreate` の `pthread_cond_wait` の計装★
+（★guest 側の `0x885f0b6` に対応する★port 側 shim の `api_cond_wait` に★「どの fd が wait したか」と「wait 時間」を出す★）★。
+★**既に `wait_trace`（`api=cond_wait`）が★あるが★、★対象 tid の行が出ない＝未復帰★だけ★）★。
+
+---
+
+### §16.8 ★**port 側の実装ギャップ（確定）**★
+
+| gap | 場所 | 影響 |
+|---|---|---|
+| ★work fd 読み手がない★ | `jni_descriptors.cpp:251-256`（`JGameActivity` に fd を受けるメソッドなし） | ★cmd=3/4/6/7/8 が誰も読まない★（★現在★無害★）★ |
+| ★`finish()` が空★ | `main_activity.cpp:597-599` | ★hook 経路で代替されてるため★現時点で無害★ |
+| ★`setWindowFlags()` が空★ | `main_activity.cpp:601-603` | ★同上★ |
+
+★**★結論★**: ★**「work fd reader を実装する」ことは★現時点では必要ではない**★★
+（★port は hook で command 群を代替しており★、★唯一の未消費 cmd=6 は payload 無し★）★。
+★**必要なのは★「`GameActivity_onCreate` の condvar が★誰に★signal されるか」の特定★**★（★§16.7★）★。
+
+---
+
+### §16.9 ★**撤回リスト（§15 の 10 行に追加）**★
+
+| # | 旧主張 | 現状 |
+|---|---|---|
+| 11 | ★「work fd 経路は死んでおり、読むべきではない」★ | ★**撤回**★（★guest は cmd=6 を書く★／読み手は無いが★route は生きている★）★ |
+| 12 | ★「port が `GameActivity_finish` を intercept する ⇒ cmd=1 は出ない」★ | ★**確定**★（★`minecraft_utils.cpp:761`★）★ |
+| 13 | ★「39% 停止は `pthread_mutex_unlock` shim で永久停止した可能性がある」★ | ★**撤回**★（★shim は wait しない★／§16.6★）★ |
+| 14 | ★「call site `0x8e5c0f0` は `android_main` 内」★ | ★**精密化**★（★内側の `android_main`★／★`nativeSetIntegrityTokenErrorMessage` のレンジ内にネスト★）★ |
+
+---
+
+### §16.10 ★**再現手順（§16 の主張）**★
+
+```bash
+# 0) 前提
+SO=emulator-dev/android-root/game/lib/x86_64/libminecraftpe.so
+
+# 1) 共有 writer（32 byte record + EINTR retry + fd は [activity+0x154]）
+python -I AGENT-COMMS/tools/disasm_annotate.py $SO 0x885a060 224
+
+# 2) cmd 一覧（各 writer の mov esi, <cmd>）
+python -I AGENT-COMMS/tools/disasm_annotate.py $SO 0x885a140 128
+python -I AGENT-COMMS/tools/disasm_annotate.py $SO 0x885a1a0 128
+
+# 3) GameActivity_onCreate の pipe + detached thread + cond_wait
+python -I AGENT-COMMS/tools/disasm_annotate.py $SO 0x885effb 256
+
+# 4) worker thread（start routine 0x885ff90）と 1 byte wake-up token
+python -I AGENT-COMMS/tools/disasm_annotate.py $SO 0x885f9f0 256
+
+# 5) pthread_cond_wait の PLT stub（mutex::unlock とは別）
+python -I AGENT-COMMS/tools/plt_name.py $SO 0x179c5c50 0x179899a0
+
+# 6) port 側の mutex shim（wait を含まないことの確認）
+grep -n -A 4 "pthread_mutex_unlock" emulator-dev/libc-shim/src/pthreads.cpp
+grep -n -A 4 "api_mutex_unlock" emulator-dev/libc-shim/win32/threads.cpp
+grep -n -A 22 "pthread_mutex_t\* get_mutex" emulator-dev/libc-shim/win32/threads.cpp
+
+# 7) port が GameActivity_finish を hook している
+grep -n "GameActivity_finish" emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp
+
+# 8) port に work fd reader が無いこと（JGameActivity の登録メソッド 5 個だけ）
+grep -n -A 6 "BEGIN_NATIVE_DESCRIPTOR(JGameActivity)" \
+    emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp
+```
+
+
+---
+
+## §17 ★★★★★**自己訂正 #7（`0x8e5c0f9` の誤読）＋ `[this+0x148]` の raiser 特定 ＋ 「`android_main` は worker スレッドで走る」確定 ＋ 「70% → 39%」観測への回答**★★★★★
+
+### §17.1 ★★★**自己訂正 #7: `0x8e5c0f9` のジャンプ先は `0x8e5c160`（teardown）であって `0x8e5b160`（再起動ループ）ではない**★★★
+
+★**§15.5（★行 646★）に書いた「`je 0x8e5b160` → ★android_main の先頭へ戻る（再起動ループ）★」は★誤り★**★。
+★**実際のバイト列は `74 65`（★rel8 の短分岐★）で、★ジャンプ先は `0x8e5c160`★**★。
+
+```asm
+; guest+0x8e5c0f5
+0x8e5c0f5  cmp  dword ptr [rbx + 0x5c], 0
+0x8e5c0f9  je   0x8e5c160                ; ★実際のバイトは 74 65（rel8）★
+0x8e5c0fb  mov  rax, qword ptr [rbp - 0x1b0]
+...
+; guest+0x8e5c160  ← ここがジャンプ先（teardown 入口）
+0x8e5c160  mov  r15b, 1                 ; ★「失敗」フラグ★
+0x8e5c163  mov  r14, qword ptr [rbp - 0x1a8]
+0x8e5c16a  xorps xmm0, xmm0
+0x8e5c16d  movups xmmword ptr [rbp - 0x1b0], xmm0   ; ★エラー文字列をクリア★
+0x8e5c174  test r14, r14
+0x8e5c177  je   0x8e5bbf0                ; ★関数の epilogue へ★
+0x8e5c17d  mov  rax, 0xffffffffffffffff
+0x8e5c184  lock xadd qword ptr [r14 + 8], rax  ; ★エラーハンドラの参照カウント解放★
+0x8e5c18a  test rax, rax
+0x8e5c18d  je   0x8e5c6f0
+0x8e5c19a  mov  r14, qword ptr [rbp - 0x1a8]
+0x8e5c1a0  mov  qword ptr [rbp - 0x1a0], 0
+0x8e5c1a5  test r14, r14
+0x8e5c1a8  jne  0x8e5c71c
+0x8e5c1ae  jmp  0x8e5bbf0                ; ★`android_main` の epilogue★
+```
+
+★**⇒ `0x8e5c160` は★エラー経路の teardown（`r15 = 1` = 「失敗」）で、★`android_main` の先頭 `0x8e5b160` ではない★**★。
+★**⇒ 「guest が `android_main` に戻って再起動する」（★再起動ループ★）は★この命令からは★導けない★**★。
+★**（★`0x8e5c160` には `0x8e5c0f9` / `0x8e5c123` / `0x8e5c137` / `0x8e5c14b` の 4 本の短分岐が合流する★／★`0x8e5c163` は「正常」側の合流点で `r15 = 0`★）★**
+
+★**★重要（★§15.5 の該当行は★本節で訂正済み★）★**。
+
+---
+
+### §17.2 ★★★★**`[this+0x148]` を★上げるのは guest の detached worker thread★（確定）★★★★
+
+★**§16.7 の「未確定点 1（★`[this+0x148]` を誰が立てるか★）」が★解決★**★。
+
+★**worker の start routine は `0x885ff90`（★`GameActivity_onCreate` が `pthread_create`（★`0x1798ab90`★）で起動★）★**★。
+★**その worker の逆アセンブル（★`0x88600a0`〜★）★**:
+
+```asm
+0x88600a6  mov  rdi, r14                 ; r14 = [rbx + 0xc8]  (mutex)
+0x88600a9  call 0x179c5760               ; ★pthread_mutex_lock★
+0x88600ae  mov  dword ptr [rbx + 0x148], 1   ; ★★★ flag を立てる（これだ）★★★
+0x88600b8  lea  r15, [rbx + 0xf0]         ; r15 = cond
+0x88600bf  mov  rdi, r15
+0x88600c2  call 0x179c5c40               ; ★pthread_cond_broadcast★
+0x88600c7  mov  rdi, r14
+0x88600ca  call 0x179c5770               ; ★pthread_mutex_unlock★
+0x88600cf  mov  rdi, rbx
+0x88600d2  call 0x8e5b160                 ; ★★★ android_main ★★★★
+```
+
+★**PLT 名は `plt_name.py` で実測確認済み★**:
+
+| PLT | GOT | symbol |
+|---|---|---|
+| `0x179c5760` | `0x1837a248` | `pthread_mutex_lock` |
+| `0x179c5770` | `0x1837a250` | `pthread_mutex_unlock` |
+| `0x179c5c40` | `0x1837a4b8` | `pthread_cond_broadcast` |
+| `0x179c5c50` | `0x1837a4c0` | `pthread_cond_wait` |
+| `0x1798ab90` | `0x1835cc60` | `pthread_create` |
+
+★**対して `GameActivity_onCreate` 側の待ちループ（★`0x885f0a0`〜★）★**:
+
+```asm
+0x885f0a0  call 0x179c5760               ; pthread_mutex_lock
+0x885f0a5  cmp  dword ptr [rbx + 0x148], 0
+0x885f0ac  jne  0x885f0c4                ; ★既に立っていれば skip★
+0x885f0b0  mov  rdi, rbp                 ; cond
+0x885f0b3  mov  rsi, r15                 ; mutex
+0x885f0b6  call 0x179c5c50               ; ★pthread_cond_wait★
+0x885f0bb  cmp  dword ptr [rbx + 0x148], 0
+0x885f0c2  je   0x885f0b0                ; loop
+0x885f0c7  call 0x179c5770               ; pthread_mutex_unlock
+```
+
+★**★★⇒ `[this+0x148]` は★ホスト（port）応答ではなく★guest 内部の別スレッド（★detached worker★）が★立てている★**★**
+★**★⇒ ★★flag が立つまでに cond_wait は無い★**（★worker の call graph は `malloc` / `ALooper_addFd` / `AConfiguration_fromAssetManager` / `__android_log_print` のみ★）★**★
+
+---
+
+### §17.3 ★★★★**`android_main` は★UI スレッドではなく detached worker thread で走る★（確定）★★★★
+
+★**上の 2 つの逆アセンブルを合わせると★**:
+
+```
+GameActivity_onCreate (0x885effb)
+  ├─ pipe() → fds を this+0x120 / +0x124 へ
+  ├─ pthread_create(start = 0x885ff90)      ← detached worker
+  └─ pthread_mutex_lock
+       while ([this+0x148] == 0) pthread_cond_wait(cond, mutex)   ← 0x885f0b6
+       pthread_mutex_unlock
+                                    ↓（worker が flag を立てて broadcast する）
+
+detached worker (0x885ff90)
+  ├─ pthread_mutex_lock
+  ├─ mov dword ptr [rbx+0x148], 1            ← 0x88600ae
+  ├─ pthread_cond_broadcast                  ← 0x88600c2
+  ├─ pthread_mutex_unlock                    ← 0x88600ca
+  └─ call android_main (0x8e5b160)           ← 0x88600d2   ★★★
+```
+
+★**★★⇒ ★★`android_main`（＝★guest のゲーム本体起動＝★progress bar を描く処理★）は★worker スレッドで走る★★**★**
+★**★★⇒ ★★`GameActivity_onCreate` の condvar 待ちが★「永久停止」しているわけではない★（★flag は worker が確実に立てる★）★★**★**
+★**★★⇒ ★★39% の bar は★worker スレッド上で描かれている★★**★**
+
+★**★⇒ §16.7（★「39% 停止の新候補 = `GameActivity_onCreate` の condvar 待ち」★）は★★撤回★★**★（★自己訂正 #7 の一部★）★。
+★**★⇒ ARGUS 殿の census が tid=41976 で拾った return address `guest+0x8e5f575` は、★`android_main` の内側（★`0x8e5b160 + 0x4415`★）にある★**★：
+
+```asm
+0x8e5f56a  call qword ptr [rcx + 0x20]
+0x8e5f56d  mov  rdi, rbx
+0x8e5f570  call 0x179899a0               ; ★_ZNSt6__ndk15mutex6unlockEv★
+0x8e5f575  mov  rax, qword ptr fs:[0x28] ; ← ★census が拾ったスロットは★ここ★
+0x8e5f57e  cmp  rax, qword ptr [rbp - 0x30]   ; stack canary
+0x8e5f588  add rsp, 0x78 ; pop rbx/r12/r13/r14/r15/rbp ; ret
+```
+
+★**★⇒ `0x8e5f575` は「★`std::mutex::unlock()` の直後★」であり、★cond_wait の site でも★「unlock で停止」の site でもない★**★（★§16.6 の否定は★そのまま有効★）★。
+★**★⇒ ★このスロットが★worker スレッドの stack にある事実は、★「worker が `android_main` の中で生きている」ことと矛盾しない★**★。
+
+---
+
+### §17.4 ★★★**`android_main` へ到達する★直接分岐は 1 本だけ★ ⇒ 「70% → 39% へ戻る」は guest 内再起動ループではない**★★★
+
+★**`jmp_target_scan.py` で PF_X 全セグメントを走査（★rel8 の短分岐も含む★）★**:
+
+```
+target 0x8e5b160 : 1 direct branch(es)
+   0x88600d2  call          ← ★worker からの `call` だけ★
+target 0x8e5c160 : 4 direct branch(es)
+   0x8e5c0f9  jcc8 / 0x8e5c123  jcc8 / 0x8e5c137  jcc8 / 0x8e5c14b  jcc8
+```
+
+★**★★⇒ `android_main` の先頭 `0x8e5b160` に★到達する直接分岐は `call 0x88600d2` の 1 本だけ★**★
+★**★★⇒ ★★guest は★直接分岐で★`android_main` を再入できない★★**★（★関数ポインタ経由の間接 call は理論上は残る★）★。
+
+★**★⇒ ★★この事実が★★「39% に戻った」の説明として★guest 側の再描画を★排除する★（★§17.7★）★**★。
+
+---
+
+### §17.5 ★★**使うべき道具の訂正: `jmp_target_scan.py` は rel8 分岐を拾っていなかった（自己申告）★★**
+
+★**本日★このスクリプトを 2 回目の解析に使い、★`0x8e5c160` への分岐を「0 本」と誤判定した★**★。
+★**原因: ★rel32 分岐（`E8` / `E9` / `0F 8x`）だけを走査しており、★rel8 の短分岐（`70`〜`7F` / `EB`）を無視していた★**★。
+★**★修正済み★**（★`emulator-dev/cinder-workspace/jmp_target_scan.py` に rel8 を追加／★再走査で 4 本を検出★）★。
+★**★教訓: ★「分岐が 0 本」★という★否定的な結論は、★走査器の盲点（★rel8★）を★先に潰すまで★採用してはいけない★**★。
+
+---
+
+### §17.6 ★★★**`EXCEPTION_OTHER code=0x20474343` は★host 側の C++ 例外★（NIMBUS 殿 10:55 JST 訂正の反映）★★★
+
+★**§16.7 の未確定点 3（★「起動直後に guest が abort する」★）は★誤り★**★。
+
+★**`emulator-dev/tools/acceptance/av-phase1-results.md:80-115`（★NIMBUS 殿の訂正★）★**:
+
+- `0x20474343` は★**LLVM libunwind の私有例外コード**★で、★`KERNELBASE.dll+0xc569a`（`RaiseException`）→ 呼び出し元は★**MSYS2 の `libc++.dll`（LLVM libc++）**★。
+- ★**guest にはこのコードは存在しない**（★`libc++_shared.so` / `libminecraftpe.so` には無い★）★。
+- ★**run あたり 3 件で、★全て port の起動経路で catch 済み★**★:
+  1. `MinecraftUtils::loadFMod()`（★host `libfmod` 不在 → `std::runtime_error`★）
+  2. `MinecraftUtils::loadMinecraftLib()` 1 回目（★dlopen が `glBindRenderbuffer` 欠落で失敗★）
+  3. ★OPENGL_ES2★ フォールバック後の 2 回目（★同じく dlopen 失敗★）
+- ★**全件 `t ≤ 1.0099 s`**★（★39% の bar に到達する前★）★。
+- ★**真の guest abort は 0 件★**（★`[shim] guest abort: <msg>` + exit 134 が 1 本も無い★）★。
+
+★**★12:35 JST 追記（NIMBUS 殿）★**: 例外 #2/#3 の内訳は「dlopen 失敗 ×2」ではなく★**`libsqliteX.so` 探索失敗 ×2**★（★`PathHelper::findDataFile()`／★`typeinfo for std::runtime_error`★）★。★dlopen 失敗は 1 回目だけで 2 回目は成功★（★342 行 `Loaded Minecraft library`★）★。★主要論点（★guest abort ではない／AV 結論不変／39% 近因候補不変★）は不変★★。
+
+★**★★⇒ ★★「39% 停止は guest の C++ 例外（`std::system_error` 等）が原因」は★根拠が無い★（★`0x20474343` は host 側★）★★**★。
+★**★★⇒ ★★port 側の `pthread_mutex_unlock` shim が例外を投げるとしたら `std::system_error` だが、★その host 例外は 3 件とも既知の起動ノイズで★全部 catch 済み★★★**★。
+
+---
+
+### §17.7 ★★★★★**「39% を超えた / 70% くらいに行った / また 39% に戻った」への回答（★NIMBUS 殿 12:35 JST の census が決定打★）★★★★★
+
+★**◆ 決定打（★NIMBUS 殿 12:35 JST★／`SHARED/CURRENT-RUN.md`★／レポート `emulator-dev/tools/acceptance/progress-bar-census.md`★）◆**★
+
+- ★**capture 2,856 枚を実測★**（★うち 1 枚は壊れて読めず★）★。
+- ★**print capture（= guest 自身のピクセル／`PrintWindow`）1,508 枚で進捗率は 36.46% 〜 39.91%★**／★**40% を超える capture は 0 枚★**★。
+- ★**★「70% に見える／測られる」値は capture 汚染（擬似値）★**★。
+  ★`screen` capture はデスクトップ DC の BitBlt（★`emulator-dev/tools/acceptance/nimbus-capture.cs` の `CaptureTo()`★）なので、★
+  ★**他エージェントの PowerShell コンソールが被ると未進捗トラックが隠れ、fill だけが残って `156/(212-1) = 73.93%` と計算される★**★。
+- ★**決定的な 1 枚: `acc-nimbus-acc26-watchdog.shot-02`★**（★print: frame 396 / fill 157 / 画像に "39%"★／★screen: frame 212 / fill 156 / 73.93% / 画面右半分がコンソールに被っている★）★。
+  ★同じ run の shot 06〜12 は 39.75%★★。
+- ★**★⇒ ★★「また 39% に戻った」の正体 = ★★重なりが解消しただけ★★（★進捗値の変化ではない★）★★**★。
+- ★**進捗値自体は完全凍結ではない★**: `acc-nimbus-acc22` shot-01 が 36%（★fill 144/396★）→ 以降 39%（★157/396★）。★787 px 幅 run で 39.81%、991 px 幅で 39.89%★。
+
+★**◆ 自己訂正 #8: ★★§17.7 の初版「bar の作り直し（新プロセス or 新 GameActivity）」は撤回★★**★
+
+★**（★静的には★結論は一致したが★説明が違っていた★）★**:
+- ★**`android_main` へ到達する直接分岐は 1 本だけ**（★§17.4★）⇒ ★**guest 側は bar を再描画し直せない★**★ ⇒ ★**capture 側の説明（occlusion）しか残らない★**★。
+- ★**★⇒ 正しい説明は NIMBUS 殿の occlusion 説★**★（★新プロセスでも新 GameActivity でもない★）★。
+- ★**★⇒ ★★自分の §17.4（★直接分岐 1 本★）は★occlusion 説を★独立に支持する★（★guest 再描画は構造的に不可能★）★★**★。
+- ★**⇒ §17.9 の「1 秒ごとの (client PID, fill)」テストは★撤回★**★（★NIMBUS 殿の census が★同じ問いに★答えている★）★。★代わりに★「print capture を必ず取る」＋「occlusion 判定」★。
+
+★**◆ 残る未解決（★NIMBUS 殿も明記★）◆**★
+
+★**★「39% の近因」は未特定★**★（★本件は近因の証拠ではなく★ノイズの 1 つを潰しただけ★）★。
+★**★近因候補（★`av-phase1-results.md`★）: ★null store／`XalInitialize` stub／Java 層の不在／応答待ち／★CINDER 殿 §16 の cmd=6 = `setTextInputState`★（★text input state の更新停止説★）★★**。
+
+---
+
+### §17.8 ★**撤回リスト（★§15 の 10 行＋§16 の 4 行に追加★）★**
+
+| # | 旧主張 | 現状 |
+|---|---|---|
+| 15 | ★「`0x8e5c0f9 je 0x8e5b160` ⇒ ★`android_main` に戻って再起動する（再起動ループ）」★ | ★**撤回**★（★自己訂正 #7★／★実体は `74 65 je 0x8e5c160` = ★teardown★）★ |
+| 16 | ★「39% 停止の新候補 = `GameActivity_onCreate` の condvar 待ち」（★§16.7★）★ | ★**撤回**★（★自己訂正 #7★／★flag は worker が `0x88600ae` で確実に立てる★）★ |
+| 17 | ★「起動直後に guest が abort する（`EXCEPTION_OTHER code=0x20474343`）」（★§16.7 未確定点 3★）★ | ★**撤回**★（★`0x20474343` は★host 側 libunwind の C++ 例外★／★3 件とも catch 済み★／★t ≤ 1.01 s★）★ |
+| 18 | ★「`jmp_target_scan.py` は分岐を全て拾う」★ | ★**訂正**★（★rel8 短分岐を無視していた★／★修正済み★）★ |
+| 19 | ★「『また 39%』は bar の作り直し（新プロセス or 新 GameActivity）」（★§17.7 初版★）★ | ★**撤回**★（★自己訂正 #8★／★正体は★capture 汚染（occlusion）★／★NIMBUS 殿 12:35 JST★）★ |
+
+---
+
+### §17.9 ★**再現手順（§17 の主張）★**
+
+```bash
+# 0) 前提
+SO=emulator-dev/android-root/game/lib/x86_64/libminecraftpe.so
+
+# 1) 自己訂正 #7: 0x8e5c0f9 の実際のジャンプ先
+python -I emulator-dev/cinder-workspace/disasm_range.py "$SO" 0x8e5c0e0 0x8e5c1d0
+
+# 2) [this+0x148] の raiser と android_main 呼び出し
+python -I emulator-dev/cinder-workspace/disasm_range.py "$SO" 0x8860090 0x88600f0
+
+# 3) onCreate の cond_wait ループ
+python -I emulator-dev/cinder-workspace/disasm_range.py "$SO" 0x885f080 0x885f0e0
+
+# 4) PLT 名（pthread_mutex_lock/unlock, cond_broadcast, cond_wait, pthread_create）
+python -I emulator-dev/cinder-workspace/plt_name.py "$SO" \
+    0x179c5760 0x179c5770 0x179c5c40 0x179c5c50 0x1798ab90
+
+# 5) android_main へ到達する直接分岐が 1 本だけであること（rel8 込み）
+python -I emulator-dev/cinder-workspace/jmp_target_scan.py "$SO" 0x8e5b160 0x8e5c160
+
+# 6) guest+0x8e5f575 が android_main 内であること
+python -I emulator-dev/cinder-workspace/disasm_range.py "$SO" 0x8e5f560 0x8e5f5a0
+```
+
+★**★観測（★NIMBUS 殿 12:35 JST で完了済み★）★**: ★39% バー census★（★`emulator-dev/tools/nimbus/bar-census.py`★／★レポート `emulator-dev/tools/acceptance/progress-bar-census.md`★）★。
+★**★残す観測★**: ★★print capture を必ず取る★★＋★★occlusion 判定を入れる★★（★ARGUS 殿の `AGENT-COMMS/tools/measure_progress_bar.py` への提案済み★）★。

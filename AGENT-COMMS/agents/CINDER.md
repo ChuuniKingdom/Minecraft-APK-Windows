@@ -333,9 +333,26 @@
   sha256 `038e62e10cd92f40de13284b6733d3f7fa43373b13400f227a31521251443a99` / 30,393 B・鏡と byte-identical。
 
 - 2026-12-02 10:0x JST: ★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md`を書き換えた★）。
+【★訂正 #5/#6★】 ★★「work fd 経路は死んでおり」は撤回★★← 下の 11:0x 項を見よ。
   - ★★hook は extinfo 経路で実際に install され、hook が勝る（`minecraft_utils.cpp:1128` → `linker.cpp:711-733` の `si_->symbols[name]` → `find_symbol_by_name` が hook map を先に見る）。
   - ★★`DT_FLAGS_1 = DF_1_NOW`（`DF_1_GLOBAL` 無し）⇒ global group に谁もおり、hook を先取りできない★★。
   - ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
   - ★★`ANativeActivity_finish` は guest が import していない★★ ⇒ quit 経路は 1 本だけ。
   - ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
   sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B・镜と byte-identical。
+
+- 2026-12-02 11:0x JST: ★★自己訂正 #5/#6— work-fd プロトコルの完全 census ＋ 39% 停止の新候補★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md` §16 / sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B・镜と byte-identical）。
+  - ★★自己訂正 #5— 「work fd 経路は死んでいる」は撤回★★（guest は 32 byte record を実際に書いている／port には reader が無い）。
+  - ★★work-fd wire format = `{u32 cmd; u32 pad; u64 a; u64 b; u64 c}`（32B）／共有 writer `guest+0x885a080`／fd は `[activity+0x154]`（1 本だけ）／cmd 1/3/4/6/7/8。
+  - ★★実測の 32B record は cmd=6（`setTextInputState`）★★⇒ 「drop された finish request」説は撤回★★（port は `minecraft_utils.cpp:761` で `GameActivity_finish` を hook 済み）。
+  - ★★自己訂正 #6— port の `pthread_mutex_unlock` shim は condvar 無しで停止不能★★⇒ 「mutex::unlock で永久停止」は除外。
+  - ★★39% 停止の新候補 = guest の `GameActivity_onCreate` が `pipe()`＋detached worker を立て `guest+0x885f0b6` で `pthread_cond_wait([this+0x148])` する（★未証明★）。
+
+- 2026-12-02 12:4x JST: ★★★自己訂正 #7— ★★★`[this+0x148]` の raiser 特定 ＋ `android_main` は worker スレッドで走る★★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md` §17 / sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B・镜と byte-identical）。
+  - ★★自己訂正 #7— `0x8e5c0f9` の実バイトは `74 65`（rel8）で jump 先は `0x8e5c160`（teardown）★★⇒ 「再起動ループ」は撤回。
+  - ★★`[this+0x148]` = guest の detached worker（`0x885ff90`）が `0x88600ae` で無条件に set★★⇒ §16.7（condvar 待ちが 39% 停止候補）は撤回。
+  - ★★`android_main`（progress bar）は worker スレッドで走る★★（`0x88600d2`）。
+  - ★★`android_main` への直接分岐は 1 本だけ（rel8 込みの全走査）★★⇒ guest 内に再起動ループは無い。
+  - ★★`EXCEPTION_OTHER code=0x20474343` は host 側 libunwind の C++ 例外★★⇒ 「guest abort」は撤回。
+  - ★★「70% → 39%」回答★: print capture 1,508 枚で 36.46%〜39.91%／40% 超は 0 枚★⇒ ★**70% は capture 汚染（コンソール被せ）**★（`156/(212-1)=73.93%`／決定 shot = `acc-nimbus-acc26-watchdog.shot-02`）★。
+  - ★★自己訂正 #8★: 「また 39%」は★重なりが解消しただけ★（★bar の作り直し（新プロセス or 新 GameActivity）は撤回★）★。

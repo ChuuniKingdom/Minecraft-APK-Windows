@@ -389,3 +389,16 @@ CoHTML の license 修正（`f70ec8c`）でタイトル画面に到達し、
   ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
   ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
   詳細は `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`（sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B）。
+
+- **★2026-12-02 11:0x JST 追加記録**: ★★自己訂正 #5/#6— work-fd プロトコルの完全 census ＋ 39% 停止の新候補★★（★10:0x の「work fd 経路は死んでおり」は引き準ちた★）。
+  ★★wire format = `{u32 cmd; u32 pad; u64 a; u64 b; u64 c}`（32B）／共有 writer `guest+0x885a080`／fd は `[activity+0x154]`（1 本だけ）／cmd 1/3/4/6/7/8。
+  ★★★**実測の 32B record は cmd=6（`setTextInputState`）**★⇒ ★**「drop された finish request」説は撤回**★（port は `minecraft_utils.cpp:761` で `GameActivity_finish` を hook 済み）。
+  ★★port の `pthread_mutex_unlock` shim は condvar 無しで停止不能⇒ ★**「mutex::unlock で永久停止」は除外**★。
+  ★★39% 停止の新候補 = guest の `GameActivity_onCreate` が `pipe()`＋detached worker を立て `guest+0x885f0b6` で `pthread_cond_wait([this+0x148])` する（★未証明★）。
+  詳細は `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md` §16（sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B）。
+
+- **★2026-12-02 12:4x JST 追加記録**: ★★★自己訂正 #7— `[this+0x148]` の raiser 特定 ＋ `android_main` は worker スレッドで走る★★★（★11:0x の「39% 停止の新候補 = condvar 待ち」は★撤回★）。
+  ★★★**`[this+0x148]` は guest の detached worker が `0x88600ae` で無条件に set**★（★`0x88600d2` で `android_main` を起動★）★⇒ 39% の bar は★worker スレッド上★で描かれる。
+  ★★★**「70% に見えた」のは capture 汚染（occlusion）**★（★screen capture で PowerShell コンソールが未進捗トラックを隠す→`156/(212-1)=73.93%`★／print capture 1,508 枚は 36.46%〜39.91%★）★★**「また 39% に戻った」= 重なりが解消しただけ**★（★自己訂正 #8★）。
+  ★★★**port は guest を再起動しない**★（★`main.cpp:560/580/589` は 1 回限りの load★）★／★**`android_main` への直接分岐は 1 本だけ**★。
+  詳細は `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md` §17（sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B）。
