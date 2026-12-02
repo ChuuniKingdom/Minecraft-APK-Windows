@@ -37,3 +37,14 @@
 
 - getLocale は flagless のため guest の static 呼び出しは Unresolved dummy に落ちる（arm 7-10 の意図どおり）が、ecdsa wip 適用下では abort せず sisu まで到達（arm 11 の abort は ecdsa の null が原因だったことが確定）
 - webview 未発火の直接原因は「InvokeMSA が呼ばれない」こと。なぜ呼ばれないか（getLocale 等の dummy 化 → XAL が MSA 腿をスキップ、等）の切り分けは XalLogger による XAL 内部ログ可視化（3f 殿の次手順。共有ツリーの descriptor wip に XalLogger/LogEntry/LogLevel が既にある）でのみ可能
+
+
+---
+
+## 訂正（2026-12-03 04:10 JST — 3f 殿の静的解析 + 08 の証跡で確定）: 上記追記の因果を訂正します
+
+- `libminecraftpe.so` 内に文字列 "InvokeMSA" は **0 件**。この XAL は idp Interop 経由ではなく内部の `GetMsaTicket` / `AuthorizeWithSisu` / `SisuCallMode` で動いており（"MSA ticket operation requires UI but no webview was received" 等の文字列が so 内にあり: GetMsaTicket ×5 / AuthorizeWithSisu ×2 / SisuCallMode ×1 / no webview ×2）
+- webview 入口の実契約は `BrowserLaunchActivity.showUrl`（so 内 ×2。port 側 descriptor も STATIC 登録済み）
+- arm 13 の 3 run（xal13/xal13p1/xal13p2）では `showUrl` の GetMethodID は **0 件**（`FindClass com/microsoft/xal/browser/BrowserLaunchActivity` は起動時に 1 回のみ）→ XAL は UI モードに入らず sisu POST へ直行
+- **訂正**: webview 未発火の直接原因は「InvokeMSA が呼ばれない」こと**ではなく**「XAL が UI モードに入っていない（showUrl を一度も呼ばない）」こと。port 側の `invokeMSA` descriptor はこの XAL 版では未使用の Java 面であり、「InvokeMSA 不発」は異常ではない
+- 次の切り分けは変わらず: XAL がなぜ UI モードに入らないか（sisu 403 との順序、SisuCallMode の決定要因）を XalLogger 内部ログで見る。sisu **要求** body のダンプは fd 殿へ依頼済みとのこと（3f 殿）
