@@ -10,17 +10,28 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---- Stage 1-4 runtime stack (identical to stage4\CMakeLists.txt) ----
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-linker mcpelauncher-linker)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../libc-shim libc-shim)
+# ARGENT 2026-12-02: the logger has to be added BEFORE jnivm.  jnivm's own
+# CMakeLists only wires HAVE_LOGGER + the logger library when the `logger`
+# target already exists (`if(TARGET logger)`); adding logger afterwards left
+# jnivm on its plain-printf fallback, which is block-buffered and loses the
+# last lines of a run.  The logger target itself has no dependencies, so
+# moving it up is safe.
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../jnivm jnivm-build)
 # ARGENT 2026-12-02: temporary sign-in measurement - jnivm's FindClass /
 # unresolved-symbol trace (the fix23 faillog) without editing jnivm sources.
-target_compile_definitions(baron PRIVATE JNI_TRACE)
+# NOTE: the trace code lives in the `jnivm` library itself
+# (src/jnivm/internal/method.cpp, internal/findclass.cpp, vm.cpp) - NOT in the
+# `baron` target, which is a single file (src/baron/jvm.cpp) with no JNI_TRACE
+# blocks.  Defining JNI_TRACE on `baron` therefore produced no trace output at
+# all, which made an earlier "JNIVM unresolved 0 lines" measurement worthless.
+target_compile_definitions(jnivm PRIVATE JNI_TRACE)
 # jnivm's `baron` target (its combined baron/fake-jni flavor, what the client's
 # <baron/baron.h> + <fake-jni/*.h> resolve against) sets no PUBLIC includes, so
 # point it at jnivm's header dir. NOTE: the standalone baron/ and fake-jni/
 # repos in the tree define the SAME target names - never add them here
 # (stage4 also builds from jnivm alone).
 target_include_directories(baron PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../jnivm/include)
-add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/base64 base64)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/rapidxml rapidxml)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../file-util file-util)
