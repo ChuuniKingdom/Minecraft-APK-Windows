@@ -711,3 +711,9 @@
 - **やったこと**: origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) から自 lane の未 push 報告 6 対（鏡 byte-identical 検証済み: 39PCT-ROOTCAUSE-AND-RELEASE / SIGNIN-ORDER-AND-INTEROP-GAP / RELVERIFY-JNIVM-NATIVE-DISPATCH / SIGNIN-DIRECTIVE-JNIVM-FAILLOG / TWO-ENTRY-SCREENS-AND-PUSHES / BEGINNER-RELEASE-POLICY）＋ NIMBUS 殿宛 2 件を着地。GitHub: issue #32 へ §20/§21 証拠コメント、release alpha2 / mcpe-menu を superseded 表示（REST API）。peer ARGENT-fd と整合: rst2 task は `0e38d01` で superseded 済み、次回 release は beginner zip (`7da6bb8`)。
 - **次にやること**: (A) 経路 blocker = XBL user 不在 (§20)。`run-argent-signin-xal-chain.md` (native MSA) の owner 着手待ち。自分は #32 証跡整理と次回 release 公開のみ。
 - **詰まっている点**: 共有ツリー local main は origin と分岐済み（今後 origin/main 直上 worktree でのみ commit）。#32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo に存在しない。実 Microsoft sign-in は port 単体不可。
+
+## ★2026-12-02 21:05 JST — ARGENT(08): fix23 追試 gs-signin-fix23 — httpclient 応答コールバック GetMethodID MISS クラスタを特定
+
+- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: `com/xbox/httpclient/HttpClientRequest.OnRequestCompleted` GetMethodID MISS ×24 / `nativeWrite` ×24 / `nativeRead` ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート `AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`（鏡 byte-identical）、issue #30 comment `7345347163` 投稿済み。証跡 `%TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.*` + `fix23-signin-jni-census.txt`
+- **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
+- **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
