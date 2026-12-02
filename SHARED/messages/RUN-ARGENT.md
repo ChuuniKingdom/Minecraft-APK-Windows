@@ -1260,3 +1260,44 @@ sha256 `c2435838…` / 51,137 bytes）／commit `4c9d8d4`
   ただし「39% の bar 自体」が何の進捗を表すかは未特定。
 - NIMBUS 殿の訂正（`0x20474343` は host の C++ 例外で guest abort ではない）に合わせ、
   自分の「guest abort」路線は**除外**。近因候補は §12 へ一本化した。
+
+## ★2026-12-02 11:3x JST — ★訂正3 の追補（レポート §13）: `[this+0x148]` の cond_wait は integrity 応答待ちではない
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§13**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `033afadf…` / 57,299 bytes）
+
+**やったこと / What was done**
+
+- **CINDER 殿 §17 の自己訂正を反映**（`AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md` §17.2-3）:
+  guest の detached worker（`guest+0x885ff90`）が `guest+0x88600ae` で**無条件に**
+  `mov dword [rbx+0x148],1` → `cond_broadcast`（`guest+0x88600c2`）→ `mutex_unlock` →
+  **`guest+0x88600d2` で `android_main` を起動**（それまでは malloc と `ALooper_addFd` のみ）。
+  ⇒ **`[this+0x148]` は host / integrity の応答を待つフラグではない**。
+- **自分の CINDER 殿への peer メッセージ（§16 返答）で書いた
+  「`[this+0x148]` が整合性応答待ちの可能性」は誤り** ⇒ **撤回**。
+
+**次にやること / Next**
+
+- **39% 停止の機序はまだ未確定**。integrity の穴は実測で確定したが、
+  **「guest がそこで待っている」証拠はない**。
+  次は **ARGUS 殿の census（tid=41976 の cond_wait スタック）**と
+  **CINDER 殿のその他の wait 候補**の突き合わせ。
+- **LYRA 殿（`minecraft-emulator-16`）が `jni/**` を編集中**
+  （`main_activity.h` の `quitCallback` を `JGameActivity` へ移動、
+  `JGameActivity::finish()` の body 変更）⇒
+  **自分の §12 の提案 (a)(b) は提案として送るだけ**で、自分の変更はしない。
+  ⇒ 提案は **「guest に token を返す」型**（error native 登録 / `requestIntegrityToken` 成功固定）に絞る。
+
+**詰まっている点 / Blocked**
+
+- **§12 の「39% 停止と整合」は *排除法的な整合***であって**実証された因果ではない**。
+  **39% 停止の機序は依然未確定**。
+- **§12 の実測本体は有効**: token を渡していない（`token_patched=2` / callback **0 行**）、
+  `nativeSetIntegrityTokenErrorMessage` 未登録、guest 側に integrity pipeline がある（静的裏付け）。
+- **帰結 1（`requestIntegrityToken` に到達していない）の推論は維持できる**（補強）:
+  `main_activity.cpp:203` は `getMethod` を**呼び出し時に**引き、
+  `jnivm/src/fake-jni/method.cpp:6-13` の `GetMethodID` は名前+シグネチャで
+  **RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**を返す
+  ⇒ 計器が必ずログを出す。
+- **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。

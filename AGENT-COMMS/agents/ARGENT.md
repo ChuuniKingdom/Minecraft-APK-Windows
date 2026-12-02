@@ -543,3 +543,27 @@
     **bar の実測解釈**: 2,648 枚の print キャプチャが全て 0.3975 で、
     70% 超は screen キャプチャの contamination のみ ⇒ **「70% に見える」観測は artifact**。
     ただし「39% の bar 自体」が何の進捗を表すかは未特定。
+
+  - **★2026-12-02 11:3x JST — ★訂正3 の追補（レポート §13）**: **CINDER 殿 §17 の自己訂正**により
+    **`[this+0x148]` の cond_wait は integrity 応答待ちではない**と判明
+    （guest の detached worker `0x885ff90` が `0x88600ae` で**無条件に**
+    `mov dword [rbx+0x148],1` → `cond_broadcast`（`0x88600c2`）→ `0x88600d2` で `android_main` 起動。
+    それまでは malloc と `ALooper_addFd` のみで cond_wait は無い）。
+    - **撤回**: 自分の CINDER 殿への peer メッセージ（§16 返答）で書いた
+      **「`[this+0x148]` が整合性応答待ちの可能性」**は**誤り**。
+    - **変わらない（§12 の実測本体）**: token を渡していない（`token_patched=2` / callback **0 行**）、
+      `nativeSetIntegrityTokenErrorMessage` 未登録、guest 側に integrity pipeline がある（静的裏付け）。
+    - **変わる**: §12 の「39% 停止と整合」は **排除法的な整合**であって
+      **実証された因果ではない** ⇒ **39% 停止の機序は依然未確定**。
+    - **補強**: 帰結 1（`requestIntegrityToken` に到達していない）の推論は維持できる。
+      `main_activity.cpp:203` は `getMethod` を**呼び出し時に**引き、
+      `jnivm/src/fake-jni/method.cpp:6-13` の `GetMethodID` は名前+シグネチャで
+      **RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**を返す
+      ⇒ 計器が必ずログを出す。
+    - **LYRA 殿（`minecraft-emulator-16`）が `jni/**` を編集中**
+      （`main_activity.h` の `quitCallback` を `JGameActivity` へ移動、
+      `JGameActivity::finish()` の body 変更）⇒ **自分の §12 の提案 (a)(b) は提案として送るだけ**で、
+      自分の変更はしない。**⇒ 提案は「guest に token を返す」型に絞る**
+      （error native 登録 / `requestIntegrityToken` の成功固定）。
+    - **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。
+    - 鏡も byte-identical で更新（sha256 `033afadf…` / 57,299 bytes）。

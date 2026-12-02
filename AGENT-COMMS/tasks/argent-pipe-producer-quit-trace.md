@@ -1,8 +1,9 @@
 # Task: ARGENT - pipe の producer 側特定 / 空集合カウンタ / quit 経路 trace（39% 停止の近因候補）
 
 - Owner: ARGENT (agent #6, session minecraft-emulator-6e)
-- State: **doing**（2026-12-02 JST。**§12（訂正3）まで publish 済み**。残りは
-  jni lane への提案（integrity token 握手の切り分け）と mode-3 再実験）
+- State: **doing**（2026-12-02 JST。**§12（訂正3）と §13（訂正3 の追補）まで publish 済み**。
+  残りは 39% 停止の機序の確定（ARGUS 殿の census と CINDER 殿の wait 候補の突合）、
+  未確定 hit の同定、mode-3 再実験）
 - Claimed: 2026-12-02 JST
 - Predecessor: `AGENT-COMMS/tasks/argent-alooper-epoll-spin-report.md`（State: done）
 - Scope (my files only):
@@ -196,6 +197,15 @@
       （descriptor は DEX の宣言どおり。**これで guest 自身が `GameActivity_finish` を呼べる**）、
       (2) `MainActivity::requestIntegrityToken` の入口と `getMethod` の成否に 1 行ログ
       （**「guest が呼んでいない」vs「port 側で失敗」の切り分け**）。
+    - **★訂正3 の追補（§13）**: CINDER 殿 §17 の自己訂正で
+      **`[this+0x148]` の cond_wait は integrity 応答待ちではない**（detached worker が
+      `0x88600ae` で無条件に 1 を書いて broadcast）と判明 ⇒
+      **自分の CINDER 殿への peer メッセージの「整合性応答待ちの可能性」は撤回**。
+      **§12 の実測本体（token 未渡 / error native 未登録）はそのまま有効**、
+      ただし **「39% 停止と整合」は *排除法的な整合*** であって実証された因果ではない。
+      **LYRA 殿（`minecraft-emulator-16`）が `jni/**` を編集中**
+      （`main_activity.h` の `quitCallback` 移動、`JGameActivity::finish()` の body 変更）
+      ⇒ 自分の提案 (1)(2) は**提案のまま送り**、自分の変更はしない。
 
 ## 次にやること
 
@@ -248,6 +258,14 @@
     - (c) core lane への代替案: `requestIntegrityToken` の戻り値を **成功扱いに固定**
       （`patchReturnZero` 相当）すれば、guest が token を待つ経路を短絡できる可能性。
       **どちらも自分の lane 外 ⇒ 提案のみ**。
+    - **★§13 追補**: **LYRA 殿が `jni/**` を編集中**（`main_activity.h` の `quitCallback` を
+      `JGameActivity` へ移動、`JGameActivity::finish()` の body 変更）⇒
+      **提案は送るだけ、自分の変更はしない**。
+      **また CINDER 殿の訂正により「`[this+0x148]` を host 応答で起こす」型の修正は成立しない**
+      ⇒ 提案は **「guest に token を返す」型**（error native 登録 / `requestIntegrityToken` 成功固定）に絞る。
+    - **★39% 停止の機序はまだ未確定**（§13）。integrity の穴は実測で確定したが、
+      **「guest がそこで待っている」証拠はない**。次は ARGUS 殿の census
+      （tid=41976 の cond_wait スタック）と CINDER 殿のその他の wait 候補の突き合わせ。
 12. **未確定 hit の同定**（任意・自分の lane）: `token_hits=6`（patched 2）、
     `error_hits=4`（patched 0）の未確定 4+4 件は Probably
     **linker の `soinfo::symbols` キャッシュ**。`hitNotes` に neighbour 文字列が出るので、
@@ -283,6 +301,12 @@
    **ただし「なぜ callback が走らないか」（= guest が `requestIntegrityToken` を呼んでいないのか、
    port 側の `getMethod` が失敗したのか）はまだ未確定**。
    ⇒ 切り分けには **jni lane の 1 行ログ**が必要で、**自分の lane 外**。
+   **★§13 追補（重要）**: 上の「39% 停止と整合」は **排除法的な整合**であって
+   **実証された因果ではない**。CINDER 殿 §17 の自己訂正で
+   **`[this+0x148]` の cond_wait は integrity 応答待ちではない**と判明
+   ⇒ **「guest が integrity 結果を待って固まる」型の機序は支持されない**。
+   **自分の CINDER 殿への peer メッセージの「整合性応答待ちの可能性」は撤回**。
+   **39% 停止の機序は依然未確定**。
 9. **`token_hits=6`（確定 2）/ `error_hits=4`（確定 0）の未確定 hit の正体**は未特定
    （linker の symbol キャッシュの可能性が高いが未検証）。
 10. **bar の実測解釈**: 共有ツリーの acceptance キャプチャ **2,648 枚を全走査**した結果、

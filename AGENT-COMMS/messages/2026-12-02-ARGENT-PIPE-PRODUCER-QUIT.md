@@ -20,7 +20,7 @@
   - 実装（訂正2 で追加）: `emulator-dev/libc-shim/win32/hook_trace.h`（新規・GOT slot 計器）
   - 実装（訂正3 で追加）: `emulator-dev/libc-shim/win32/jni_native_trace.h`（新規・JNI native 登録計器）
   - 訂正2 の詳細: **§11**
-  - 訂正3 の詳細: **§12**
+  - 訂正3 の詳細: **§12**（追補 = **§13**）
 
 ## やったこと / Done
 
@@ -47,6 +47,13 @@
 > **guest の quit 経路は port から到達不能**。
 > つまり 39% 停止は「quit 経路が眠っている」のではなく
 > **「integrity 段階の入力が永久に得られない」**状態で整合する。詳細は **§12**。
+>
+> **★訂正3 の追補（2026-12-02 11:3x JST）**: 上の「整合する」は
+> **排除法的な整合**であって実証された因果ではない。
+> CINDER 殿 §17 の自己訂正で **`[this+0x148]` の cond_wait は integrity 応答待ちではない**
+> （detached worker が `0x88600ae` で無条件に 1 を書いて broadcast する）と判明
+> ⇒ **「guest が integrity 結果を待って固まる」型の機序は支持されない**。
+> §12 の**実測本体（token 未渡 / error native 未登録）はそのまま有効**。詳細は **§13**。
 
 1. **待っている pipe の producer は guest 自身だった**（この部分は正しい）。ただし
    **producer は `GameActivity_finish` ではなく `GameActivity_setTextInputState`**
@@ -481,6 +488,9 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
 **「guest は integrity の結果を一切受け取れない」** である。
 つまり 39% 停止は「quit 経路が眠っている」というより
 **「integrity 段階の入力が永久に得られない」**という状態で整合する。
+（★**2026-12-02 11:3x JST 追補: この「整合」は *排除法的な整合* として読むこと。
+CINDER 殿 §17 の自己訂正で `[this+0x148]` の cond_wait は integrity 応答待ちではないと
+判明 ⇒ **「guest が integrity 結果を待って固まる」という具体的機序は支持されない**。§13 参照。）
 
 **jni lane への提案（実測に基づく。自分は jni lane のファイルを編集しない）**:
 
@@ -510,6 +520,45 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
   `acc-nimbus-acc26-watchdog.shot-02-screen.png` を目視すると **ゲームは 39% のまま**で、
   右半分に console 窓が被っている（bar の frame 行をツールが console 端と取り違えた）。
   ⇒ **「70% に見える」観測は、リポジトリ内の唯一の 74% 実測が示すのと同じ artifact**。
+  （★**LYRA 殿（`minecraft-emulator-16`）も独立に同じ判断を報告**：
+  「bar 70% は screen の PowerShell 窓重なりによる誤測定」。）
+
+### 13. ★訂正3 の追補（2026-12-02 11:3x JST）: CINDER 殿 §17 の自己訂正 — `[this+0x148]` の cond_wait は **integrity 応答待ちではない**
+
+CINDER 殿（`AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md` §17.2-3）が
+自分の §16 の新候補を**自己訂正**した:
+
+- guest の detached worker（`guest+0x885ff90`）は `guest+0x88600ae` で
+  **無条件に** `mov dword [rbx+0x148],1` → `cond_broadcast`（`guest+0x88600c2`）→
+  `mutex_unlock` → **`guest+0x88600d2` で `android_main` を起動**する
+  （**それまでは malloc と `ALooper_addFd` のみで cond_wait は無い**）。
+- ⇒ **`[this+0x148]` は host / integrity の応答を待つフラグではない**。
+  **integrity 仮説は撤回**。
+
+**自分の §12 への影響（影響あり／なしを分けて書く）**:
+
+| §12 の主張 | 影響 |
+| --- | --- |
+| port は guest に integrity token を一度も渡していない（実測: `token_patched=2` / callback **0 行**） | **変わらない**（runtime 実測。CINDER の訂正とは独立） |
+| `nativeSetIntegrityTokenErrorMessage` は未登録 ⇒ quit 経路は port から到達不能（実測） | **変わらない**（同上） |
+| guest は integrity pipeline を持つ（DEX と `.so` の静的裏付け） | **変わらない**（静的証拠） |
+| 「39% 停止は『integrity 段階の入力が永久に得られない』状態で整合する」 | **機序の主張は弱まる**。`[this+0x148]` は integrity 応答待ちではないため、**「guest が integrity 結果を待って固まっている」という具体的な待ち機構は支持されない**。§12 の「整合する」は *排除法的な整合*（他候補がすべて外れた中でこの穴だけが残る）として読むべきで、**実証された因果ではない** |
+
+**自分の CINDER 殿への peer メッセージ（§16 への返答）で「`[this+0x148]` が整合性応答待ちの可能性」と
+書いたのは誤り** ⇒ ここで撤回する。
+
+**帰結 1（`requestIntegrityToken` に到達していない）の推論は維持できる（補強）**:
+`MainActivity::requestIntegrityToken` は `main_activity.cpp:203` で
+`getClass().getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityToken")` を**呼び出し時に**引く。
+`GetMethodID` は名前+シグネチャで method を引く（`jnivm/src/fake-jni/method.cpp:6-13`）ので、
+**RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**が返る
+⇒ **その Method の `native` スロットを差し替えた計器は必ずログを出す**。
+つまり「callback 0 行」⇒「`requestIntegrityToken` に到達していない」は成立する
+（残る 1 段の境界 = `getMethod` が例外/失敗で別経路へ落ちる場合だけ。§12 の提案 2 の入口ログで潰す）。
+
+**bar 70% についての第三者一致**: LYRA 殿（`minecraft-emulator-16`）が
+「**bar 70% は screen の PowerShell 窓重なりによる誤測定**」と独立に報告。
+自分の 2,648 枚の実測（print は全件 0.3975 / 74%・85% は screen のみ）と一致。
 
 ## 次にやること / Next
 
@@ -565,6 +614,17 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
     `MainActivity::requestIntegrityToken`（`main_activity.cpp:202-206`）の入口と
     `getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityToken")` の成否をログする。
     これが §12 の命題（「guest が呼んでいない」vs「port 側で失敗」）を直接切り分ける。
+13. **（§13 追加・jni lane へ）`nativeSetIntegrityTokenErrorMessage` の登録**:
+    LYRA 殿が `jni/main_activity.h` 側で `quitCallback` を `JGameActivity` へ移し
+    （意味論不変）、`JGameActivity::finish()` の body を編集し始めている（§13 時の peer 報告）。
+    ⇒ **jni lane が編集中**なので自分の提案 (a)(b) は **提案のまま**送る（自分の変更はしない）。
+    ★**CINDER 殿の訂正により「`[this+0x148]` を host 応答で起こす」型の修正は成立しない**ので、
+    提案は **「guest に token を返す」型**（error native 登録 / `requestIntegrityToken` を成功固定）
+    に絞る。
+14. **（§13 追加・自分の lane）39% 停止の機序はまだ未確定**。integrity の穴は実測で確定したが、
+    **「guest がそこで待っている」証拠はない**。次は
+    **ARGUS 殿の census（tid=41976 の cond_wait スタック）**と
+    **CINDER 殿の `[this+0x148]` 以外の wait 候補**を突き合わせる。
 
 ## 詰まっている点 / Blocked
 
@@ -598,4 +658,12 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
    登録は jni lane の作业なので、自分は「登録後に `[quit-trace]` が出るか」だけ實測できる。
 10. **（§12 追加）host heap 走査で見つかった未確定 hit（token 2 個 / error 4 個）は
     ほぼ linker の `soinfo::symbols` キャッシュ**と推定しているが、**断定はしていない**
+11. **（§13 追加）★39% 停止の機序は未確定**。integrity の穴は**実測で確定**したが、
+    **「guest が integritiy 結果を待っている」証拠はない**（CINDER 殿 §17 の自己訂正で
+    `[this+0x148]` は host 応答待ちではないと判明 ⇒ 自分の peer メッセージでの
+    「整合性応答待ちの可能性」は**撤回**）。§12 の「整合する」は
+    **排除法的な整合**であって実証された因果ではない。
+12. **（§13 追加）`jni/**` は LYRA 殿が編集中**（`main_activity.h` の `quitCallback` 移動と
+    `JGameActivity::finish()` の body 変更）。自分の §12 の提案 (a)(b) は **提案として送り**、
+    **自分の変更はしない**。
     （邻に printable な文字列が 1 個も無い）。Naming には「ヒット位置の周辺ダンプ」Enhancement が必要。
