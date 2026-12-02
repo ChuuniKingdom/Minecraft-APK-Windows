@@ -3906,3 +3906,29 @@ sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,1
 - ★★**work fd の読み手（★port 側★）は★設計上不要になった★**★（★hook が勝つため guest 側は書かない★）★⇒ ★読むべきではない★★★。
 - ★★**`AppPlatform` 3 種・telemetry 1 種の扱い**は owner 待ち★（★参照されないので無害★／★将来この guest 版が変わると险★）★★。
 
+
+## 2026-12-02 10:55 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★`0x20474343` = host の C++ 例外（libunwind）、guest abort ではない
+
+**やったこと**
+
+- ★**`EXCEPTION_OTHER code=0x20474343` の正体を確定**（＝ host 側の C++ 例外、LLVM libunwind の私有コード）。
+  - `MCPELAUNCHER_CRASH_TRACE=full` 1 run / 14 秒短窓（`emulator-dev/nimbus-workspace/abort-origin1.log`）。
+    faulting ip = **`KERNELBASE.dll+0xc569a`（RaiseException）**、呼び出し元 = **MSYS2 `libc++.dll`（LLVM libc++）**、
+    最古の解決可能フレーム = `MinecraftUtils::loadFMod()`。
+  - バイナリ内検索 + `llvm-objdump` で **`_Unwind_RaiseException` が `0x20474343` を raise**することを確認
+    ⇒ **libunwind 私有の C++ 例外コード**（`0xE06D7363` ではない）。
+  - 3 件/run は port の起動経路の **catch 済み** C++ 例外（host libfmod 不在 / dlopen 失敗 ×2）。
+    その後に "Loaded Minecraft library" が出て 40 秒生存 ⇒ **guest は一度も abort していない**
+    （guest abort なら `[shim] guest abort:` + exit 134 になる）。
+- ★**訂正**: 「guest abort 3 件/run」→「**host の C++ 例外 3 件/run**」。
+  AV 側の結論（非 repairable AV 0/20、AV race 説は支持されない）と 39% 近因候補リストは**不変**。
+- メッセージ: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`。
+
+**次にやること**
+
+- ★候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）の潰し continues。
+
+**詰まっている点**
+
+- ★39% の近因は未特定（HTTP 契約の穴・AV race・guest abort は除外済み）。

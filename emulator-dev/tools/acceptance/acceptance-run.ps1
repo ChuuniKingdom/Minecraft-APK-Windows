@@ -217,12 +217,22 @@ foreach ($m in [regex]::Matches($text, "reverify=(\d+)")) {
     if ($r -gt $reverify) { $reverify = $r }
 }
 $fsStormOther = ([regex]::Matches($text, "fault=0x28")).Count - $fsStorm
-# A guest null dereference is an access violation at address 0.  The abort
-# fast-fail (EXCEPTION_OTHER code=0x20474343, which is what an uncaught
-# guest exception reaches on the host) also prints fault=0x0, so the two
-# have to be told apart: only EXCEPTION_ACCESS_VIOLATION is a dereference.
+# A guest null dereference is an access violation at address 0.  The host's
+# C++ exceptions (EXCEPTION_OTHER code=0x20474343 - LLVM libunwind's private
+# exception code, raised by _Unwind_RaiseException in libc++.dll) also print
+# fault=0x0, so the two have to be told apart: only EXCEPTION_ACCESS_VIOLATION
+# is a dereference.
 $nullDeref = ([regex]::Matches($text, "EXCEPTION_ACCESS_VIOLATION[^\n]*fault=0x0")).Count
-$guestAbort = ([regex]::Matches($text, "code=0x20474343")).Count
+# NOTE (2026-12-02 10:55 JST, NIMBUS): 0x20474343 is NOT a guest abort.  It is
+# LLVM libunwind's private C++-exception code, i.e. an ordinary host-side
+# throw that the port catches (host libfmod missing, dlopen failures).  A real
+# guest abort goes through libc-shim's api_abort(), which prints
+# "[shim] guest abort: <msg>" and exits with code 134.
+# The variable name is kept so existing parsers keep working; $cppException is
+# the accurate alias and $guestAbortReal counts the real guest aborts.
+$cppException = ([regex]::Matches($text, "code=0x20474343")).Count
+$guestAbort = $cppException
+$guestAbortReal = ([regex]::Matches($text, "\[shim\] guest abort:")).Count
 # The CoHTML license check (issue #19).  cohtml::VerifiyLicenseKey() logs
 # "License verification: ..." when the key does not decode, and
 # cohtml::LibraryImpl::Initialize() then returns false, so the guest's CoHTML
@@ -317,7 +327,7 @@ $checks = [ordered]@{
     "cpuinfo/XNNPACK abort"                              = $text -match "failed to parse processor information"
     "access violation          (0xC0000005)"                = $text -match "C0000005"
     "pthread_mutex_lock"                                  = $text -match "pthread_mutex_lock"
-    "guest abort()"                                       = $text -match "abort"
+    "guest abort()"                                       = $guestAbortReal -gt 0
     "GL swap evidence          (swapBuffers/eglSwap)"      = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
     "guest draw call          (guest draw call #1 seen)"   = $drawSeen
     "draw/present instr.      (instrumentation installed)" = $instrumented
@@ -328,6 +338,8 @@ $checks = [ordered]@{
     "TLS fs base storm        (fault=0x28 fs_base=0x0)"   = ($fsStorm -gt 10)
     "guest null deref         (AV fault=0x0)"             = ($nullDeref -gt 0)
     "guest abort fast-fail    (0x20474343)"               = ($guestAbort -gt 0)
+    "host C++ exception       (0x20474343)"               = ($cppException -gt 0)
+    "real guest abort         ([shim] guest abort:)"      = ($guestAbortReal -gt 0)
     "CoHTML license failed    (License verification)"      = $licenseError
     "hook candidates found    (Found hook:)"              = ($hookFound -gt 0)
     "hook install confirmed   (Hook installed)"           = ($hookInstalled -gt 0)
@@ -484,7 +496,8 @@ $v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff=
 $v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
 $v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
 $v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))
-$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} reverify={2} nullDeref={3} guestAbort={4})  : {5}" -f $fsStorm, $maxRepairs, $reverify, $nullDeref, $guestAbort, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} reverify={2} nullDeref={3} guestAbort={4} cppException={5} guestAbortReal={6})  : {7}" -f $fsStorm, $maxRepairs, $reverify, $nullDeref, $guestAbort, $cppException, $guestAbortReal, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("  note: guestAbort= counts EXCEPTION_OTHER code=0x20474343, which is the HOST C++ exception code (LLVM libunwind), not a guest abort; guestAbortReal counts '[shim] guest abort:'" -f "")
 $v += ("A6 CoHTML license verified (#19)  (licenseError={0})                              : {1}" -f $licenseError, $(if ($A6) { "PASS" } else { "FAIL" }))
 $v += ""
 $v += "--- hook effectiveness (CINDER) ---"

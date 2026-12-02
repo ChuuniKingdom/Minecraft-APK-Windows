@@ -622,3 +622,68 @@ baseline 3/3・fixed 3/3 とも **A1 PASS / A5 PASS / exit code=0 / draws>0** �
 - ★**null store の実装理由と owner が未決**（自分の lane 外）。
 - ★**guest abort の正体（#24）**は「起動窓内に毎回 3 件・毎回同じ rip」で characteristics は確定したが、
   **原因 exception は未特定**（`unhandled C++ exception` の行は出ない ⇒ guest 側の `abort()`）。
+
+## 2026-12-02 10:55 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★`0x20474343` の正体確定 — 「guest abort」ではなく host の C++ 例外（LLVM libunwind）
+
+**やったこと**
+
+- ★**矛盾の解消**: `EXCEPTION_OTHER code=0x20474343`（run あたり 3 件、t ≤ 1.0099 s、以降 40 秒生存）の正体を特定した。
+  - `MCPELAUNCHER_CRASH_TRACE=full`（14 秒短窓、成果物 `emulator-dev/nimbus-workspace/abort-origin1.log`）で
+    `crash_trace` の verbose 経路を使い、faulting ip を module+offset に解決:
+    **`0x7ffc3ff5569a  C:\WINDOWS\System32\KERNELBASE.dll+0xc569a` = RaiseException**。
+    生スタックには EXCEPTION_RECORD がそのまま出ていた
+    （code / flags=0x80000000 = EXCEPTION_NONCONTINUABLE / ExceptionAddress / NumberParameters=1 /
+    ExceptionInformation[0] = guest 空間のポインタ）。
+  - 呼び出し元は **MSYS2 clang64 の `libc++.dll`（LLVM libc++）**。
+    最も古い解決可能フレームは `mcpelauncher-client.exe+0x1a7f73` = **`MinecraftUtils::loadFMod()`**
+    （`llvm-addr2line`）。同スタックに **`typeinfo for std::runtime_error`**。
+  - バイナリ内検索（little-endian `43 43 47 20`）: **libc++.dll に 4 箇所**、
+    `mcpelauncher-client.exe` に 1 箇所、**ucrtbase.dll / KERNELBASE.dll / guest の
+    libc++_shared.so / libminecraftpe.so / libfmod.so には 0 箇所**。
+  - `libc++.dll` の逆アセンブル: `__libunwind_seh_personality` が `cmpl $0x20474343, %ecx`、
+    `_Unwind_RaiseException` が `movq/movl $0x20474343` と `movabsq $0x120474343`（NONCONTINUABLE|code）。
+    ⇒ **`0x20474343` は LLVM libunwind が Windows で raise する C++ 例外の私有コード**
+    （MSVC ランタイムの `0xE06D7363` ではない）。
+- ★**3 件/run の中身**（merged log の行番号で 1 対 1、**すべて port 自身が catch している**）:
+
+  | # | log 行 | 発生源 | 処理された証拠 |
+  |---|---|---|---|
+  | 1 | 34 | `loadFMod()` が host libfmod 不在で `std::runtime_error` | 行 105 `[FMOD] Failed to load host libfmod`（`main.cpp:505` の catch） |
+  | 2 | 124 | `loadMinecraftLib()` 1 回目: dlopen が `glBindRenderbuffer` 欠落で失敗 | 行 213 `[MinecraftUtils] Failed to load Minecraft: dlopen failed ...` |
+  | 3 | 218 | OPENGL_ES2 フォールバック後の 2 回目も同様に失敗 | 行 342 `[Launcher] Loaded Minecraft library` ⇒ 以降 40 秒生存 |
+
+- ★**guest abort ではありえない根拠**: win32 の guest 向けシンボル表（`libc-shim/win32/runtime.cpp:89`）は
+  common 側と別物で、`abort` は `misc.cpp:1082` の `{"abort", (void*)api_abort}` だけ
+  （`api_abort` は `"[shim] guest abort: ..."` と backtrace を出して `TerminateProcess(...,134)`）。
+  ⇒ guest が abort していたら `[shim] guest abort:` 行が出て process は死ぬ。
+  **今回の log にはその行が無く 40 秒生存した ⇒ guest は一度も abort していない。**
+- ★**訂正（自分が公開した記述）**: 「guest abort 3 件/run」は誤り
+  ⇒ 正しくは「**host の C++ 例外 3 件/run（すべて起動窓内、すべて port が catch 済み）**」。
+  影響を受ける Published 記述: 自分の AV Phase 1 レポート、acceptance harness の `guestAbort` カウンタ、
+  ARGUS 殿 census の `guest abort fast-fail (0x20474343) YES`、`guest_gl.cpp:22` のコメント、
+  #24 で `0x20474343` が guest abort の証拠として引用されていたこと。
+  **guest abort の真の signature は `[shim] guest abort: <msg>` + exit code 134**。
+- ★**AV 側の結論は揺るがない**: 「非 repairable AV 0/20 / repairable TLS AV 1 件/run」は
+  AV 判定（`EXCEPTION_ACCESS_VIOLATION`）がベースなので `0x20474343` の同定変更の影響を受けない
+  ⇒ **「AV race 説は支持されない」はそのまま有効**。
+- ★**39% 近因の候補リストは不変**（null store / `XalInitialize` stub / Java 層不在 / 応答待ち）だが、
+  **「guest abort」候補は改めて除外**。
+- メッセージ: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`（byte-identical）。
+- ランナー: `emulator-dev/tools/nimbus/abort-origin.ps1`（新規・14 秒短窓・`CRASH_TRACE=full`）。
+
+**次にやること**
+
+- ★**候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）**の潰し continues。
+- ★**harness のラベル訂正**（`emulator-dev/tools/acceptance/acceptance-run.ps1`、既存キーは壊さず追記形）。
+- ★**`crash_trace.cpp` は自分の lane 外** ⇒ owner 殿に
+  「`0x20474343` を crash として数えない」フィルタの要否を相談。
+
+**詰まっている点**
+
+- ★**39% の近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件、guest abort も無かった）。
+- ★**例外 #2/#3 の特定は log の隣接関係に基づく**
+  （生スタックには data 語も混ざるため `addr2line` は一意に決められない）。
+- ★**「NONCONTINUABLE なのに process が死ななかった」機構**
+  （libunwind の SEH personality が私有コードを認知して unwinding を継続し、port の catch が受ける）は
+  逆アセンブルと整合するが、personality の return 経路は未検証（観測事実のみ確定）。

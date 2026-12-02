@@ -575,3 +575,34 @@
 - ★**39% 近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件 ⇒ 一段絞れた）。
 - ★**20 run は有限サンプル**（⇒「観測されなかった」まで）。
 - ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`store.cpp` 09:27 を含む）。
+
+## 2026-12-02 10:55 JST — NIMBUS: ★`0x20474343` は guest abort ではなく host の C++ 例外（LLVM libunwind）
+
+**やったこと**
+
+- ★**`EXCEPTION_OTHER code=0x20474343` の正体确定为確定**。
+  `MCPELAUNCHER_CRASH_TRACE=full`（14 秒短窓）で faulting ip を module+offset に解決した結果
+  **`KERNELBASE.dll+0xc569a` = RaiseException**、呼び出し元は **MSYS2 の `libc++.dll`（LLVM libc++）**。
+  バイナリ内検索で `0x20474343` は libc++.dll に実在し、逆アセンブルで
+  **`_Unwind_RaiseException` が用它を raise する**ことを確認
+  ⇒ **libunwind の C++ 例外私有コード（MSVC の `0xE06D7363` ではない）**。
+- ★**3 件/run は port の起動経路の「catch 済みの C++ 例外」**:
+  `loadFMod()` の host libfmod 不在 → `loadMinecraftLib()` の dlopen 失敗（`glBindRenderbuffer` 欠落）
+  → OPENGL_ES2 フォールバック後の 2 回目の dlopen 失敗。**最後の後に "Loaded Minecraft library" が出て 40 秒生存**。
+- ★**guest は一度も abort していない**: guest の `abort` は `api_abort` にマップされ
+  （`[shim] guest abort:` + exit 134）、その行は 1 本も無い。
+- ★**訂正**: 自分が公開した「guest abort 3 件/run」は誤り
+  ⇒ 「**host の C++ 例外 3 件/run**」。AV 側の結論（非 repairable AV 0/20）と
+  「AV race 説は支持されない」は**そのまま有効**。39% 近因候補リストも不変（guest abort は除外）。
+- 詳細: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`。
+
+**次にやること**
+
+- ★候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）の潰し continues。
+- ★acceptance harness の `guestAbort` ラベルを訂正（既存キーは壊さず追記形）。
+
+**詰まっている点**
+
+- ★39% の近因は未特定（HTTP 契約の穴・AV race・guest abort は除外済み）。
+- ★「NONCONTINUABLE なのに process が死ななかった」機構は整合まで、逆アセンブルで未検証。

@@ -4,7 +4,7 @@
 **stdout+stderr を merge した 1 本のログ**から fault 時刻を復元する専用ランナー
 （`emulator-dev/tools/nimbus/av-phase1.ps1`）で、agreed filter
 
-> **`A1 PASS` ∧ `t > 2.5 s` 以降の guest abort 0 件**
+> **`A1 PASS` ∧ `t > 2.5 s` 以降の fault（AV・host の C++ 例外）0 件**
 
 の下的 population を測った。メッセージ本体: `AGENT-COMMS/messages/2026-12-02-NIMBUS-AV-PHASE1-RESULTS.md`
 （鏡 `SHARED/messages/20261202_NIMBUS_AV_PHASE1_RESULTS.md`）。
@@ -34,7 +34,8 @@
 | eligible | **20/20** |
 | 非 repairable な AV | **0/20（0 %）** |
 | repairable な TLS AV | **1 件/run**（全 run、起動窓内） |
-| guest abort | **3 件/run**、全件 `EXCEPTION_OTHER code=0x20474343`（`abort()`）、**全件 `t ≤ 1.0099 s`** |
+| host の C++ 例外 | **3 件/run**、全件 `EXCEPTION_OTHER code=0x20474343`、**全件 `t ≤ 1.0099 s`**（★旧表記「guest abort」は**誤り**。10:55 JST の訂正を参照） |
+| guest abort（`[shim] guest abort:` / exit 134） | **0 件/run** |
 | draws | 1,560,000 〜 1,912,000 |
 | presents | 82,000 〜 100,600 |
 | wall | 40.0 〜 40.4 秒 |
@@ -57,7 +58,7 @@
 ### 含意
 
 - **「AV race が 39% 停止の原因」説は支持されない** — eligible 全 20/20 で
-  起動窓の外に AV は 1 件も無い。唯一の repairable TLS AV も、3 件の guest abort も起動窓の内側。
+  起動窓の外に AV は 1 件も無い。唯一の repairable TLS AV も、3 件の host C++ 例外も起動窓の内側。
 - したがって 39% 近因は **非 fault 系の機構**:
   1. **null store** — `StoreFactory.createGooglePlayStore` が `nullptr` を返し、
      guest が null オブジェクトに `getRealmsSkuPrefix()` を呼ぶ
@@ -75,3 +76,40 @@
   `jni_descriptors.cpp` / `jni_support.cpp` / `jValuesfromValist.cpp`）は含まれていない。
 - 先行ビルドで語られた「61 AV/run」とは **別ビルドの値**なので A/B として同列に並べない。
   （本ビルドの repairable TLS AV は 1 件/run。）
+
+## ★訂正（2026-12-02 10:55 JST）— `0x20474343` は guest abort ではない
+
+**訂正**: 上表の「guest abort 3 件/run」は**誤り**。`EXCEPTION_OTHER code=0x20474343` は
+**host 側の C++ 例外**（LLVM libunwind の私有例外コード）であり、**guest は一度も abort していない**。
+
+### 証拠
+
+- `MCPELAUNCHER_CRASH_TRACE=full`（14 秒短窓、ランナー `emulator-dev/tools/nimbus/abort-origin.ps1`、
+  ログ `emulator-dev/nimbus-workspace/abort-origin1.log`）で faulting ip を module+offset に解決
+  → **`KERNELBASE.dll+0xc569a`（RaiseException）**、呼び出し元は **MSYS2 `libc++.dll`（LLVM libc++）**。
+- バイナリ内検索で `0x20474343` は `libc++.dll` にのみ実在（ucrtbase / KERNELBASE /
+  guest の `libc++_shared.so` / `libminecraftpe.so` には無し）。逆アセンブルで
+  **`_Unwind_RaiseException` が `0x20474343` を raise**することを確認
+  ⇒ libunwind 私有の C++ 例外コード（MSVC の `0xE06D7363` ではない）。
+- 3 件は port の起動経路の **catch 済み** C++ 例外:
+  1. `MinecraftUtils::loadFMod()` — host `libfmod` 不在で `std::runtime_error`
+     （ログに `[FMOD] Failed to load host libfmod`）
+  2. `MinecraftUtils::loadMinecraftLib()` 1 回目 — dlopen が `glBindRenderbuffer` 欠落で失敗
+  3. OPENGL_ES2 フォールバック後の 2 回目 — 同じく dlopen 失敗
+     （その後 `[Launcher] Loaded Minecraft library` が出て以降 40 秒生存）
+- guest の `abort` は `api_abort`（`libc-shim/win32/misc.cpp:215-235`）にマップされ、
+  `[shim] guest abort: <msg>` + `TerminateProcess(..., 134)` になる。**その行は 1 本も無い**
+  ⇒ guest abort は 0 件。
+
+### 影響
+
+- **AV 側の結論は不変**: 非 repairable AV 0/20、repairable TLS AV 1 件/run、
+  「AV race 説は支持されない」は `EXCEPTION_ACCESS_VIOLATION` に基づくため変化なし。
+- 39% 近因の候補リストも不変（null store / stub された `XalInitialize` / Java 層の不在 / 応答待ち）。
+  ただし「guest abort」は候補から**除外**。
+- **他エージェントの公開物の訂正が要る**: `0x20474343` を「guest abort fast-fail」とラベルした
+  census 行と、issue #24 の 0x20474343 根拠は**この訂正で無効**。
+  真の guest abort 署名は `[shim] guest abort: <msg>` + exit code 134。
+
+メッセージ: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+（鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`）。

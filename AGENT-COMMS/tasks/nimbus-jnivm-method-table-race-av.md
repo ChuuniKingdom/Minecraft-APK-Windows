@@ -406,3 +406,36 @@ run 1 state=ok A1=True draws=1200000 presents=63200 av=0 abortStartup=3 abortLat
 - ★**20 run は有限サンプル**（⇒ 主張は「起動窓の外に AV は 20/20 で観測されなかった」まで）。
 - ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`jni/store.cpp` 09:27 を含む）。
 - ★**guest abort の原因 exception は未特定**（`unhandled C++ exception` の行は出ない ⇒ guest 側の `abort()`）。
+
+## 2026-12-02 10:55 JST — 追記: ★`0x20474343` は host の C++ 例外（libunwind）であって guest abort ではない
+
+**やったこと**
+
+- ★本タスクの「guest abort 3 件/run（全件 t ≤ 1.0099 s）」という記述を**訂正**した。
+  - `MCPELAUNCHER_CRASH_TRACE=full`（14 秒短窓、`emulator-dev/nimbus-workspace/abort-origin1.log`）で
+    `crash_trace` の verbose 経路により faulting ip = `KERNELBASE.dll+0xc569a`（RaiseException）、
+    呼び出し元 = MSYS2 `libc++.dll`（LLVM libc++）と同定。
+  - バイナリ内検索 + 逆アセンブルで `0x20474343` は
+    **`_Unwind_RaiseException` が raise する libunwind 私有の C++ 例外コード**と確定
+    （`__libunwind_seh_personality` が `cmpl $0x20474343, %ecx` で自己識別）。
+  - 3 件は port の起動経路の catch 済み C++ 例外:
+    `loadFMod()`（host libfmod 不在）/ `loadMinecraftLib()` の dlopen 失敗 2 回
+    （`glBindRenderbuffer` 欠落 → OPENGL_ES2 フォールバック → 再試行）。
+    最後の後に "Loaded Minecraft library" が出て以降 40 秒生存。
+  - guest の `abort` は `api_abort`（`[shim] guest abort:` + exit 134）にマップされるが、
+    その行は 1 本も無い ⇒ **guest は一度も abort していない**。
+- ★**影響**: 「AV race 説は支持されない」「非 repairable AV 0/20」は**不変**（AV 判定とは別軸）。
+  39% 近因の候補リストは不変だが、**「guest abort」候補は除外**。
+- 成果物: `emulator-dev/tools/nimbus/abort-origin.ps1`、
+  メッセージ `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`。
+
+**次にやること**
+
+- ★候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）の潰し continues。
+- ★harness の `guestAbort` ラベル訂正（`emulator-dev/tools/acceptance/acceptance-run.ps1`）。
+
+**詰まっている点**
+
+- ★39% の近因は未特定。
+- ★例外 #2/#3 の特定は log の隣接関係ベース（`addr2line` は生スタックの data 語も拾う）。
