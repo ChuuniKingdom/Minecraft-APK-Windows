@@ -62,7 +62,12 @@ BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT"
     {Function<&Locale::getScript>{}, "getScript"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(UUID){Function<&UUID::randomUUID>{}, "randomUUID"},
+    // randomUUID/fromString are STATIC: without the flag the guest's
+    // GetStaticMethodID misses them, jnivm hands back a function-less dummy
+    // Method, the call resolves to defaultVal() (null jobject), and the guest
+    // then calls toString() on that null -> AV (arm 3/5, 2026-12-02).
+    BEGIN_NATIVE_DESCRIPTOR(UUID){Function<&UUID::randomUUID>{}, "randomUUID", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&UUID::fromString>{}, "fromString", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&UUID::toString>{}, "toString"},
     END_NATIVE_DESCRIPTOR
 
@@ -345,11 +350,19 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){NativeStoreListenerCtor{}}, // ARGE
 // T81bd 2026-11-29: XboxInterop/XboxLocalStorage definitions live in xbox_live.cpp,
 // which is excluded under MCPELAUNCHER_NO_XBOXLIVE - guard the descriptors too.
 #ifndef MCPELAUNCHER_NO_XBOXLIVE
-    BEGIN_NATIVE_DESCRIPTOR(XboxInterop){Function<&XboxInterop::getLocalStoragePath>{}, "GetLocalStoragePath", JMethodID::PUBLIC | JMethodID::STATIC},
-    {Function<&XboxInterop::readConfigFile>{}, "ReadConfigFile", JMethodID::PUBLIC | JMethodID::STATIC},
-    {Function<&XboxInterop::getLocale>{}, "getLocale", JMethodID::PUBLIC | JMethodID::STATIC},
-    {Function<&XboxInterop::invokeMSA>{}, "InvokeMSA"},
-    {Function<&XboxInterop::invokeAuthFlow>{}, "InvokeAuthFlow"},
+    // 2026-12-02 arm 7-10 実測 (ARGENT, run-argent-signin-xal-chain.md):
+    // the five init-time methods below MUST stay flagless (dummy resolution).
+    // With STATIC set, the guest's static lookup resolves the real function and
+    // the guest throws an uncaught Xal::Exception right after GetLocale returns
+    // (arm 7/8/9 abort at t=1s); flagless, the dummy path is tolerated and the
+    // run is clean (arm 10: 90s, sign-in dialog reached). InvokeMSA /
+    // InvokeAuthFlow stay STATIC: they only fire on the sign-in click and are
+    // the real MSA ticket path.
+    BEGIN_NATIVE_DESCRIPTOR(XboxInterop){Function<&XboxInterop::getLocalStoragePath>{}, "GetLocalStoragePath"},
+    {Function<&XboxInterop::readConfigFile>{}, "ReadConfigFile"},
+    {Function<&XboxInterop::getLocale>{}, "getLocale"},
+    {Function<&XboxInterop::invokeMSA>{}, "InvokeMSA", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XboxInterop::invokeAuthFlow>{}, "InvokeAuthFlow", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&XboxInterop::initCLL>{}, "InitCLL"},
     {Function<&XboxInterop::logCLL>{}, "LogCLL"},
     END_NATIVE_DESCRIPTOR
@@ -517,7 +530,14 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
     BEGIN_NATIVE_DESCRIPTOR(SecureRandom){Function<&SecureRandom::GenerateRandomBytes>{}, "GenerateRandomBytes", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(WebView){Function<&WebView::showUrl>{}, "showUrl"},
+    // 2026-12-02 (ARGENT, run-argent-signin-xal-chain.md arms 6-10): guest calls
+    // WebView::showUrl as a STATIC method with sig
+    // (JLandroid/content/Context;Ljava/lang/String;Ljava/lang/String;I[Ljava/lang/String;[Ljava/lang/String;Z)V.
+    // Without the STATIC flag the lookup misses and jnivm returns a function-less
+    // dummy void, so XAL believes it opened the TCUI web view and then waits
+    // forever for the urlOperation callback (silent stall). STATIC makes the real
+    // host web view (CLI / Win32 per XAL_WEBVIEW_USE_*) launch on sign-in.
+    BEGIN_NATIVE_DESCRIPTOR(WebView){Function<&WebView::showUrl>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(BrowserLaunchActivity){Function<&BrowserLaunchActivity::showUrl>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},

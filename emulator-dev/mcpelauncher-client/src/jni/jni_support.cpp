@@ -245,12 +245,20 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
     // native implementation with it would pass garbage to it.
     registerNatives(HttpClientRequest::getDescriptor(), {{"OnRequestCompleted", "(JLcom/xbox/httpclient/HttpClientResponse;)V"}, {"OnRequestFailed", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"}}, symResolver);
     registerNatives(HttpClientWebSocket::getDescriptor(), {{"onMessage", "(Ljava/lang/String;)V"}, {"onBinaryMessage", "(Ljava/nio/ByteBuffer;)V"}, {"onOpen", "()V"}, {"onClose", "(I)V"}, {"onFailure", "()V"}}, symResolver);
+    // The guest .so only exports the BrowserLaunchActivity_* variants of the
+    // XAL browser natives (verified with llvm-nm on libminecraftpe.so); the
+    // WebView class' urlOperationSucceeded is implemented by the same native.
+    // Binding WebView's entry to the WebView_* name made RegisterNatives fail
+    // with "Missing native symbol" and the sign-in result could never be
+    // handed back to the guest.
     registerNatives(WebView::getDescriptor(), {
-                                                  {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},
+                                                  {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V",
+                                                   "Java_com_microsoft_xal_browser_BrowserLaunchActivity_urlOperationSucceeded"},
                                               },
                     symResolver);
     registerNatives(BrowserLaunchActivity::getDescriptor(), {
                                                                 {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},
+                                                                {"checkIsLoaded", "()Z"},
                                                             },
                     symResolver);
     registerNatives(NativeInputStream::getDescriptor(), {
@@ -309,7 +317,12 @@ void JniSupport::registerNatives(std::shared_ptr<FakeJni::JClass const> clazz,
 
     std::vector<JNINativeMethod> javaEntries;
     for(auto const& ent : entries) {
-        auto cppSymName = std::string("Java_") + cppClassName + "_" + ent.name;
+        // 2026-12-02: the guest's WebView class is a thin Java wrapper around
+        // BrowserLaunchActivity's natives, so "Java_com_microsoft_xal_browser_
+        // WebView_urlOperationSucceeded" does not exist in the guest .so.  The
+        // NativeEntry can name the concrete guest symbol explicitly.
+        auto cppSymName = ent.symbol ? std::string(ent.symbol)
+                                     : std::string("Java_") + cppClassName + "_" + ent.name;
         auto cppSym = symResolver(cppSymName.c_str());
         if(cppSym == nullptr) {
             Log::error("JniSupport", "Missing native symbol: %s", cppSymName.c_str());

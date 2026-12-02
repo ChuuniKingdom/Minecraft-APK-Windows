@@ -11,6 +11,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-linker mcpelauncher-linker)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../libc-shim libc-shim)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../jnivm jnivm-build)
+# ARGENT 2026-12-02: temporary sign-in measurement - jnivm's FindClass /
+# unresolved-symbol trace (the fix23 faillog) without editing jnivm sources.
+target_compile_definitions(baron PRIVATE JNI_TRACE)
 # jnivm's `baron` target (its combined baron/fake-jni flavor, what the client's
 # <baron/baron.h> + <fake-jni/*.h> resolve against) sets no PUBLIC includes, so
 # point it at jnivm's header dir. NOTE: the standalone baron/ and fake-jni/

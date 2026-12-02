@@ -16,6 +16,12 @@ private:
     struct NativeEntry {
         const char *name;
         const char *sig;
+        // Optional override of the guest symbol name.  The default is
+        // "Java_<class>_<name>"; some guest classes implement another
+        // class' method (the XAL WebView class is a thin Java wrapper around
+        // BrowserLaunchActivity's natives), so the concrete guest symbol has
+        // to be named explicitly.
+        const char *symbol = nullptr;
     };
 
     bool isGameActivity;
