@@ -687,6 +687,33 @@ powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
 スクリプトは `emulator-dev/android-root/game` に移動してから
 `mcpelauncher-client.exe -dg . -dd ../data -ww 1920 -wh 1080` を起動します。
 
+### HTTP トレース（sign-in 診断用）
+
+`MCPELAUNCHER_HTTP_TRACE` を設定すると、HTTP クライアントの要求/応答を
+`[HttpTrace]` 行で標準出力に出します（通常 run の挖きは変わりません）。
+
+```powershell
+$env:MCPELAUNCHER_HTTP_TRACE = "xboxlive"   # URL に "xboxlive" を含む要求だけ
+$env:MCPELAUNCHER_HTTP_TRACE = "*"          # 全部
+powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
+```
+
+印字される行:
+
+| 行 | 内容 |
+|------|------|
+| `code=... method=... url=... body=N bytes` | 応答の HTTP コード / メソッド / URL / 保持した本文の長さ |
+| `req: method=... reqbody=N bytes (captured M)` | 要求本文の**総バイト数**と、保持したバイト数 |
+| `reqbody: ...` | 要求本文（先頭 2048 B。secret らしきフィールドの**値**は `<redacted, N chars>`） |
+| `req hdr: ...` | 要求ヘッダ（`Authorization` / `X-XBL-Auth` / token 名は値を伏せて長さだけ） |
+| `body: ...` | 応答本文（同上記の則律。`x-err` 等の診断情報は `hdr:` 行に出る） |
+| `hdr: ...` | 応答ヘッダ |
+
+- 本文は要求/応答とも最大 4 KB まで保持します（`body=4096 bytes` は上限到達の印字）。
+- **生の token 値**が必要なときだけ `MCPELAUNCHER_HTTP_TRACE_RAW=1` を足してください
+  （その出力は貿付禁止。local 確認用）。
+- sign-in の 403（`x-err: 2148916277`）を追うときは `MCPELAUNCHER_HTTP_TRACE=sisu` がノイズ最少です。
+
 ---
 
 ## ディレクトリ構成
