@@ -2,6 +2,7 @@
 
 #include <fake-jni/fake-jni.h>
 #include "java_types.h"
+#include "android_stubs.h"
 #include "../text_input_handler.h"
 #include "../guest_abi.h"
 
@@ -55,6 +56,10 @@ public:
     std::shared_ptr<PackageManager> getPackageManager() {
         return std::make_shared<PackageManager>(PackageManager());
     }
+
+    static std::shared_ptr<FakeJni::JString> INPUT_METHOD_SERVICE;
+
+    void startActivity(std::shared_ptr<Intent>) {}
 };
 
 class ContextWrapper : public Context {
@@ -76,7 +81,7 @@ class JGameActivity : public NativeActivity {
 public:
     class TextInputConnection* connection;
     DEFINE_CLASS_NAME("com/google/androidgamesdk/GameActivity", NativeActivity)
-    void finish();
+    virtual void finish();
     // LYRA 2026-12-02: this member used to live in MainActivity, but
     // JGameActivity::finish() (the GameActivity.finish entry the guest calls)
     // needs it, and MainActivity derives from JGameActivity -- so it is
@@ -85,6 +90,12 @@ public:
     std::function<void()> quitCallback;
     void setWindowFlags(FakeJni::JInt flags, FakeJni::JInt mask);
     void setImeEditorInfoFields(FakeJni::JInt inputType, FakeJni::JInt actionId, FakeJni::JInt imeOptions);
+    std::shared_ptr<Insets> getWindowInsets(FakeJni::JInt) {
+        return std::make_shared<Insets>();
+    }
+    std::shared_ptr<Insets> getWaterfallInsets() {
+        return std::make_shared<Insets>();
+    }
 };
 
 class NetworkMonitor : public FakeJni::JObject {
@@ -100,12 +111,58 @@ public:
 #ifdef __APPLE__
         return std::make_shared<FakeJni::JString>("macOS");
 #else
-        return std::make_shared<FakeJni::JString>("Linux");
+        return std::make_shared<FakeJni::JString>("13");
 #endif
+    }
+    // The guest looks this one up as an instance method; C++ cannot overload
+    // static/instance with the same signature, so the instance entry is
+    // registered under this C++ name.
+    std::shared_ptr<FakeJni::JString> getAndroidVersionInstance() {
+        return getAndroidVersion();
     }
 
     std::shared_ptr<FakeJni::JString> getInstallerPackageName() {
         return std::make_shared<FakeJni::JString>("com.mojang.minecraftpe");
+    }
+
+    static std::shared_ptr<FakeJni::JString> getSoCName() {
+        return std::make_shared<FakeJni::JString>("Unknown");
+    }
+    static std::shared_ptr<FakeJni::JString> getSerialNumber() {
+        return std::make_shared<FakeJni::JString>("Unknown");
+    }
+    static FakeJni::JInt getPerformanceCoreCount() {
+        return 4;
+    }
+    static FakeJni::JInt getNumCores() {
+        return 8;
+    }
+    static FakeJni::JInt getNumClusters() {
+        return 1;
+    }
+    static std::shared_ptr<FakeJni::JString> getDeviceModelName() {
+        return std::make_shared<FakeJni::JString>("PC");
+    }
+    static std::shared_ptr<FakeJni::JString> getCPUType() {
+        return std::make_shared<FakeJni::JString>("x86_64");
+    }
+    static std::shared_ptr<FakeJni::JString> getCPUName() {
+        return std::make_shared<FakeJni::JString>("x86_64");
+    }
+    static std::shared_ptr<FakeJni::JString> getCPUFeatures() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    static std::shared_ptr<FakeJni::JString> getBoard() {
+        return std::make_shared<FakeJni::JString>("PC");
+    }
+    FakeJni::JInt getSignaturesHashCode() {
+        return 0;
+    }
+    std::shared_ptr<FakeJni::JString> getSecureId() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    FakeJni::JBoolean getIsRooted() {
+        return false;
     }
 };
 #include <fstream>
@@ -325,6 +382,103 @@ public:
 
     FakeJni::JLong getAllocatableBytes(std::shared_ptr<FakeJni::JString> path);
     FakeJni::JBoolean supportsSizeQuery(std::shared_ptr<FakeJni::JString> path);
+
+    FakeJni::JInt checkLicense() {
+        return 1;
+    }
+
+    // Startup-path no-ops: the guest calls these on the activity during load;
+    // unresolved lookups return null and degrade into null-receiver chains.
+    void vibrate(FakeJni::JInt) {}
+    void setVolume(FakeJni::JFloat) {}
+    void quit() {
+        if (quitCallback) quitCallback();
+    }
+    void setKeepScreenOnFlag(FakeJni::JBoolean) {}
+    void setIsPowerVR(FakeJni::JBoolean) {}
+    void setMulticastReferenceCounting(FakeJni::JBoolean) {}
+    void acquireMulticast() {}
+    void releaseMulticast() {}
+    void initializeMulticast() {}
+    FakeJni::JBoolean isMulticastHeld() { return false; }
+    void setFileDialogCallback(FakeJni::JLong) {}
+    void setSecureStorageKey(std::shared_ptr<FakeJni::JString>, std::shared_ptr<FakeJni::JString>) {}
+    std::shared_ptr<FakeJni::JString> getSecureStorageKey(std::shared_ptr<FakeJni::JString>) {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    void requestStoragePermission(FakeJni::JInt) {}
+    void initiateUserInput(FakeJni::JInt) {}
+    void openAndroidAppSettings() {}
+    void buyGame() {}
+    void displayDialog(FakeJni::JInt) {}
+    void deviceIdCorrelationStart() {}
+    void copyToPickedFile(std::shared_ptr<FakeJni::JString>) {}
+    void updateLocalization(std::shared_ptr<FakeJni::JString>, std::shared_ptr<FakeJni::JString>) {}
+    FakeJni::JBoolean supportsTTSLanguage(std::shared_ptr<FakeJni::JString>) { return false; }
+    void startTextToSpeech(std::shared_ptr<FakeJni::JString>) {}
+    void stopTextToSpeech() {}
+    void setTTSLanguage(std::shared_ptr<FakeJni::JString>) {}
+    FakeJni::JBoolean isTextToSpeechInProgress() { return false; }
+    FakeJni::JBoolean isTTSInstalled() { return false; }
+    FakeJni::JBoolean isTTSEnabled() { return false; }
+    void setCachedDeviceId(std::shared_ptr<FakeJni::JString>) {}
+    static void saveScreenshot(std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt,
+                               std::shared_ptr<FakeJni::JIntArray>) {}
+    static void postScreenshotToFacebook(std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt,
+                                         std::shared_ptr<FakeJni::JIntArray>) {}
+    std::shared_ptr<FakeJni::JString> getAccessToken() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    std::shared_ptr<FakeJni::JString> getProfileName() {
+        return std::make_shared<FakeJni::JString>("Player");
+    }
+    std::shared_ptr<FakeJni::JString> getProfileId() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    std::shared_ptr<FakeJni::JString> getClientId() {
+        return createUUID();
+    }
+    std::shared_ptr<FakeJni::JString> getLegacyDeviceID() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    std::shared_ptr<FakeJni::JString> getClipboardText() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    std::shared_ptr<FakeJni::JString> getPlatformStringVar(FakeJni::JInt) {
+        return std::make_shared<FakeJni::JString>("");
+    }
+    FakeJni::JInt getAPIVersion(std::shared_ptr<FakeJni::JString>) { return 0; }
+    std::shared_ptr<FakeJni::JObject> getSystemService(std::shared_ptr<FakeJni::JString>) {
+        return nullptr;
+    }
+    std::shared_ptr<Window> getWindow() {
+        return std::make_shared<Window>();
+    }
+    std::shared_ptr<FakeJni::JArray<FakeJni::JString>> getUserInputString() {
+        return std::make_shared<FakeJni::JArray<FakeJni::JString>>();
+    }
+    FakeJni::JInt getUserInputStatus() { return 0; }
+    FakeJni::JLong getTotalSpace(std::shared_ptr<FakeJni::JString>) { return 1LL << 40; }
+    FakeJni::JLong getDebugMemoryInfo(std::shared_ptr<FakeJni::JString>) { return 0; }
+    FakeJni::JLong getTimeFromProcessStart() { return 0; }
+    FakeJni::JLong getLowMemoryThreshold() { return 0; }
+    FakeJni::JFloat getKeyboardHeight() { return 0; }
+    FakeJni::JBoolean getIsRunningInBrowserStack() { return false; }
+    FakeJni::JBoolean isTablet() { return false; }
+    FakeJni::JBoolean hasBuyButtonWhenInvalidLicense() { return false; }
+    std::shared_ptr<CrashManager> initializeCrashManager(std::shared_ptr<FakeJni::JString>,
+                                                         std::shared_ptr<FakeJni::JString>) {
+        return std::make_shared<CrashManager>();
+    }
+    std::shared_ptr<AppExitInfoHelper> initializeAppExitInfoHelper() {
+        return std::make_shared<AppExitInfoHelper>();
+    }
+    std::shared_ptr<ThermalMonitor> getThermalMonitor() {
+        return std::make_shared<ThermalMonitor>();
+    }
+    std::shared_ptr<BatteryMonitor> getBatteryMonitor() {
+        return std::make_shared<BatteryMonitor>();
+    }
 };
 
 class JellyBeanDeviceManager : public FakeJni::JObject {

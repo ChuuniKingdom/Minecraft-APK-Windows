@@ -99,6 +99,13 @@ static std::vector<jvalue> SysVWalk(SysVVaTag* tag, const char* signature) {
             if (semicolon == end) {
                 throw std::invalid_argument("Signature missing ';' after 'L'");
             }
+            // Skip the class name.  Without this the walk keeps iterating
+            // over "com/example/Class" one character per argument, so every
+            // argument after an object parameter was read from the wrong
+            // slot of the jvalue vector (and the vector grew by one entry
+            // per character).  The host va_list walker below does the same
+            // skip via `signature = std::find(signature, end, ';')`.
+            signature = semicolon;
             values.back().l = (jobject)SysVGp(tag);
             break;
         }

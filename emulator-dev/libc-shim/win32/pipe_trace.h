@@ -72,8 +72,6 @@ struct PipeTraceStat {
     unsigned long long last_write_ms = 0;
     const void* last_read_caller = nullptr;
     const void* last_write_caller = nullptr;
-    bool peeked = false;
-    unsigned int last_peek_head = 0;
 };
 
 // The map and the mutex are heap-allocated so they outlive the static
@@ -126,42 +124,6 @@ inline std::string pipe_trace_name(int fd) {
     return std::string(buffer);
 }
 
-// Peeks the bytes waiting in a pipe **without consuming them** and prints the
-// first word.  The caller holds the lock.
-//
-// The guest's GameActivity command pipe is the interesting one: it holds a
-// 32 byte record whose first word is the command code (1 = finish, 6 = set
-// text input state, ...).  PeekNamedPipe copies the bytes without removing
-// them, so the probe does not change what the guest sees.
-//
-// The line is printed only when the head word changes, so a pipe that keeps
-// the same record does not flood the log.
-inline void pipe_trace_peek_locked(int fd, PipeTraceStat& stat) {
-    intptr_t handle = _get_osfhandle(fd);
-    if (handle == -1)
-        return;
-    unsigned char buffer[16] = {};
-    DWORD read = 0;
-    DWORD avail = 0;
-    if (!PeekNamedPipe(reinterpret_cast<HANDLE>(handle), buffer, sizeof(buffer), &read, &avail,
-                       nullptr))
-        return;
-    if (read == 0)
-        return;
-    unsigned int head = 0;
-    std::memcpy(&head, buffer, read < sizeof(head) ? read : sizeof(head));
-    if (stat.peeked && stat.last_peek_head == head)
-        return;
-    stat.peeked = true;
-    stat.last_peek_head = head;
-    std::fprintf(stderr, "[pipe-trace] peek fd=%d avail=%lu read=%lu head=0x%08x bytes=", fd,
-                 avail, read, head);
-    for (DWORD i = 0; i < read && i < 8; ++i)
-        std::fprintf(stderr, "%02x", buffer[i]);
-    std::fprintf(stderr, "\n");
-    std::fflush(stderr);
-}
-
 // Prints one line per pipe and one line per pipe name.  The caller holds the
 // lock.
 inline void pipe_trace_report_locked() {
@@ -174,7 +136,6 @@ inline void pipe_trace_report_locked() {
                      stat.fd, stat.name.c_str(), stat.reads, stat.read_bytes, stat.writes,
                      stat.write_bytes, stat.last_read_result, stat.last_write_result,
                      pipe_trace_avail(stat.fd));
-        pipe_trace_peek_locked(stat.fd, stat);
         if (!stat.name.empty()) {
             std::string& list = by_name[stat.name];
             if (!list.empty())

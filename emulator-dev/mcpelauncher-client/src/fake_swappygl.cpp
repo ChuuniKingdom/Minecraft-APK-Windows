@@ -55,6 +55,60 @@ bool swappyDisabled() {
     return v == 1;
 }
 
+// H11: Hit counters for SwappyGL hooks (per CINDER 23:0x JST)
+// These help diagnose which hooks are actually being called by the guest.
+struct SwappyHitCounters {
+    std::atomic<uint64_t> init{0};
+    std::atomic<uint64_t> destroy{0};
+    std::atomic<uint64_t> isEnabled{0};
+    std::atomic<uint64_t> setWindow{0};
+    std::atomic<uint64_t> swap{0};
+    std::atomic<uint64_t> recordFrameStart{0};
+    std::atomic<uint64_t> setAutoSwapInterval{0};
+    std::atomic<uint64_t> setMaxAutoSwapIntervalNS{0};
+    std::atomic<uint64_t> getRefreshPeriodNanos{0};
+    std::atomic<uint64_t> getFenceTimeoutNS{0};
+    std::atomic<uint64_t> getSupportedRefreshPeriodsNS{0};
+    std::atomic<uint64_t> getSwapIntervalNS{0};
+    std::atomic<uint64_t> getUseAffinity{0};
+    std::atomic<uint64_t> setBufferStuffingFixWait{0};
+    std::atomic<uint64_t> setFenceTimeoutNS{0};
+    std::atomic<uint64_t> setSwapIntervalNS{0};
+    std::atomic<uint64_t> setUseAffinity{0};
+    std::atomic<uint64_t> enableFramePacing{0};
+    std::atomic<uint64_t> vsyncDrive{0};
+
+    void report() const {
+        fprintf(stderr,
+            "[swappy] hit counts: init=%llu destroy=%llu isEnabled=%llu setWindow=%llu swap=%llu "
+            "recordFrameStart=%llu setAutoSwapInterval=%llu setMaxAutoSwapIntervalNS=%llu "
+            "getRefreshPeriodNanos=%llu getFenceTimeoutNS=%llu getSupportedRefreshPeriodsNS=%llu "
+            "getSwapIntervalNS=%llu getUseAffinity=%llu setBufferStuffingFixWait=%llu "
+            "setFenceTimeoutNS=%llu setSwapIntervalNS=%llu setUseAffinity=%llu "
+            "enableFramePacing=%llu vsyncDrive=%llu\n",
+            (unsigned long long)init.load(), (unsigned long long)destroy.load(),
+            (unsigned long long)isEnabled.load(), (unsigned long long)setWindow.load(),
+            (unsigned long long)swap.load(), (unsigned long long)recordFrameStart.load(),
+            (unsigned long long)setAutoSwapInterval.load(), (unsigned long long)setMaxAutoSwapIntervalNS.load(),
+            (unsigned long long)getRefreshPeriodNanos.load(), (unsigned long long)getFenceTimeoutNS.load(),
+            (unsigned long long)getSupportedRefreshPeriodsNS.load(), (unsigned long long)getSwapIntervalNS.load(),
+            (unsigned long long)getUseAffinity.load(), (unsigned long long)setBufferStuffingFixWait.load(),
+            (unsigned long long)setFenceTimeoutNS.load(), (unsigned long long)setSwapIntervalNS.load(),
+            (unsigned long long)setUseAffinity.load(), (unsigned long long)enableFramePacing.load(),
+            (unsigned long long)vsyncDrive.load());
+    }
+};
+
+SwappyHitCounters g_swappyHits;
+
+// Report hit counters at process exit
+struct SwappyHitReporter {
+    ~SwappyHitReporter() {
+        g_swappyHits.report();
+    }
+};
+SwappyHitReporter g_swappyHitReporter;
+
 void resolveGuestOnChoreographer() {
     void* h = linker::dlopen("libminecraftpe.so", RTLD_NOLOAD);
     if (!h) {
@@ -123,6 +177,13 @@ void FakeSwappyGL::initHooks(std::vector<mcpelauncher_hook_t>& hooks) {
         }
         return ok;
     }});
+    // H9: Hook the 3 missing SwappyGL symbols that the guest imports via .rela.plt JUMP_SLOT.
+    // Without these, SwappyGL_init is a no-op stub so the guest's real SwappyGL C++ runs uninitialized.
+    // Per CINDER 22:0x JST: guest imports recordFrameStart, setAutoSwapInterval, setMaxAutoSwapIntervalNS
+    // but port did not hook them -> "inconsistent half-stub state".
+    hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_recordFrameStart", (void*)+[](void* window) MCPE_CLIENT_GUEST_ABI -> bool { return true; }});
+    hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_setAutoSwapInterval", (void*)+[](bool enabled) MCPE_CLIENT_GUEST_ABI -> void {}});
+    hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_setMaxAutoSwapIntervalNS", (void*)+[](uint64_t maxSwapIntervalNs) MCPE_CLIENT_GUEST_ABI -> void {}});
     // 1.21.90 weak symbols for APerformanceHint reporting when fps limiter is enabled
     // TODO refactor this code and implement native performance hint reporting
     hooks.emplace_back(mcpelauncher_hook_t{"APerformanceHint_getManager", (void*)+[]() MCPE_CLIENT_GUEST_ABI -> void* { return nullptr; }});
@@ -130,9 +191,6 @@ void FakeSwappyGL::initHooks(std::vector<mcpelauncher_hook_t>& hooks) {
     hooks.emplace_back(mcpelauncher_hook_t{"APerformanceHint_createSession", (void*)+[]() MCPE_CLIENT_GUEST_ABI -> void* { return nullptr; }});
     hooks.emplace_back(mcpelauncher_hook_t{"APerformanceHint_reportActualWorkDuration", (void*)+[]() MCPE_CLIENT_GUEST_ABI {  }});
     if (stubAllEnabled()) {
-        hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_recordFrameStart", (void*)+[]() MCPE_CLIENT_GUEST_ABI -> bool { return true; }});
-        hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_setAutoSwapInterval", (void*)+[]() MCPE_CLIENT_GUEST_ABI -> void {}});
-        hooks.emplace_back(mcpelauncher_hook_t{"SwappyGL_setMaxAutoSwapIntervalNS", (void*)+[]() MCPE_CLIENT_GUEST_ABI -> void {}});
         fprintf(stderr, "[swappy] stub-all: recordFrameStart/setAutoSwapInterval/setMaxAutoSwapIntervalNS hooked\n");
     }
 }
