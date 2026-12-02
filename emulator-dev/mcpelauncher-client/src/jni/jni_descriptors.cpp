@@ -79,8 +79,12 @@ BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT"
     {Function<&ContextWrapper::getCacheDir>{}, "getCacheDir"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(HardwareInfo){Function<&HardwareInfo::getAndroidVersion>{}, "getAndroidVersion", JMethodID::PUBLIC | JMethodID::STATIC},
-    {Function<&HardwareInfo::getAndroidVersionInstance>{}, "getAndroidVersion"},
+    // LYRA 2026-12-02: the DEX declares HardwareInformation.getAndroidVersion() as an
+    // *instance* method, and the instance entry below already registers it under that
+    // exact Java name.  The old static entry registered the same Java name with the
+    // STATIC modifier, which is a contract mismatch (the guest's GetMethodID() can
+    // never resolve it) and left two entries for one Java method.  Dropped.
+    BEGIN_NATIVE_DESCRIPTOR(HardwareInfo){Function<&HardwareInfo::getAndroidVersionInstance>{}, "getAndroidVersion"},
     {Function<&HardwareInfo::getInstallerPackageName>{}, "getInstallerPackageName"},
     {Function<&HardwareInfo::getSoCName>{}, "getSoCName", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&HardwareInfo::getSerialNumber>{}, "getSerialNumber", JMethodID::PUBLIC | JMethodID::STATIC},
@@ -206,7 +210,7 @@ BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
     {Function<&MainActivity::isTTSEnabled>{}, "isTTSEnabled"},
     {Function<&MainActivity::setCachedDeviceId>{}, "setCachedDeviceId"},
     {Function<&MainActivity::saveScreenshot>{}, "saveScreenshot", JMethodID::PUBLIC | JMethodID::STATIC},
-    {Function<&MainActivity::postScreenshotToFacebook>{}, "postScreenshotToFacebook", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&MainActivity::postScreenshotToFacebook>{}, "postScreenshotToFacebook", JMethodID::PUBLIC},
     {Function<&MainActivity::getAccessToken>{}, "getAccessToken"},
     {Function<&MainActivity::getProfileName>{}, "getProfileName"},
     {Function<&MainActivity::getProfileId>{}, "getProfileId"},
@@ -336,9 +340,9 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
 // T81bd 2026-11-29: XboxInterop/XboxLocalStorage definitions live in xbox_live.cpp,
 // which is excluded under MCPELAUNCHER_NO_XBOXLIVE - guard the descriptors too.
 #ifndef MCPELAUNCHER_NO_XBOXLIVE
-    BEGIN_NATIVE_DESCRIPTOR(XboxInterop){Function<&XboxInterop::getLocalStoragePath>{}, "GetLocalStoragePath"},
-    {Function<&XboxInterop::readConfigFile>{}, "ReadConfigFile"},
-    {Function<&XboxInterop::getLocale>{}, "getLocale"},
+    BEGIN_NATIVE_DESCRIPTOR(XboxInterop){Function<&XboxInterop::getLocalStoragePath>{}, "GetLocalStoragePath", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XboxInterop::readConfigFile>{}, "ReadConfigFile", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XboxInterop::getLocale>{}, "getLocale", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&XboxInterop::invokeMSA>{}, "InvokeMSA"},
     {Function<&XboxInterop::invokeAuthFlow>{}, "InvokeAuthFlow"},
     {Function<&XboxInterop::initCLL>{}, "InitCLL"},
@@ -354,7 +358,7 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
     {Function<&Ecdsa::sign>{}, "sign"},
     {Function<&Ecdsa::getPublicKey>{}, "getPublicKey"},
     {Function<&Ecdsa::generateKey>{}, "generateKey"},
-    {Function<&Ecdsa::restoreKeyAndId>{}, "restoreKeyAndId"},
+    {Function<&Ecdsa::restoreKeyAndId>{}, "restoreKeyAndId", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&Ecdsa::getUniqueId>{}, "getUniqueId"},
     END_NATIVE_DESCRIPTOR
 
@@ -500,14 +504,14 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
     END_NATIVE_DESCRIPTOR
 #endif
 
-    BEGIN_NATIVE_DESCRIPTOR(SecureRandom){Function<&SecureRandom::GenerateRandomBytes>{}, "GenerateRandomBytes"},
+    BEGIN_NATIVE_DESCRIPTOR(SecureRandom){Function<&SecureRandom::GenerateRandomBytes>{}, "GenerateRandomBytes", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(WebView){Function<&WebView::showUrl>{}, "showUrl"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(BrowserLaunchActivity){Function<&BrowserLaunchActivity::showUrl>{}, "showUrl"},
-    {Function<&BrowserLaunchActivity::showUrl2>{}, "showUrl"},
+    BEGIN_NATIVE_DESCRIPTOR(BrowserLaunchActivity){Function<&BrowserLaunchActivity::showUrl>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&BrowserLaunchActivity::showUrl2>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     // The guest calls these statically (android.util.Base64.decode,
@@ -677,6 +681,13 @@ BEGIN_NATIVE_DESCRIPTOR(AppExitInfoHelper){Function<&AppExitInfoHelper::readyFor
 END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(CrashManager)
+    // LYRA 2026-12-02: the guest's native code calls these three methods and the port
+    // had none of them, so each call fell through to "Call Unknown Member Function" and
+    // threw a host C++ exception (0x20474343) into the guest's game thread.
+    // The DEX declares all three as *instance* methods - no STATIC modifier here.
+    {Function<&CrashManager::getCrashUploadURI>{}, "getCrashUploadURI"},
+    {Function<&CrashManager::getExceptionUploadURI>{}, "getExceptionUploadURI"},
+    {Function<&CrashManager::uploadCrashFile>{}, "uploadCrashFile"},
 END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(ThermalMonitor)

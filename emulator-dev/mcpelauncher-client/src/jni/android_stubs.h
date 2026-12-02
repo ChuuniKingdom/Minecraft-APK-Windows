@@ -204,6 +204,26 @@ public:
 class CrashManager : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("com/mojang/minecraftpe/CrashManager")
+
+    // LYRA 2026-12-02: the guest's native code calls these three methods and the port
+    // had none of them, so every call fell through to "Call Unknown Member Function"
+    // and threw a host C++ exception (0x20474343) into the guest's game thread.
+    // The DEX declares all three as *instance* methods.  The requirement is only
+    // "must not throw" - the return values are unused by the guest, so an empty
+    // string is enough (spec: AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-LYRA-CRASHMANAGER-SPEC.md).
+    std::shared_ptr<FakeJni::JString> getCrashUploadURI() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+
+    std::shared_ptr<FakeJni::JString> getExceptionUploadURI() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+
+    std::shared_ptr<FakeJni::JString> uploadCrashFile(std::shared_ptr<FakeJni::JString>,
+                                                      std::shared_ptr<FakeJni::JString>,
+                                                      std::shared_ptr<FakeJni::JString>) {
+        return std::make_shared<FakeJni::JString>("");
+    }
 };
 
 class ThermalMonitor : public FakeJni::JObject {

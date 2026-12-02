@@ -424,8 +424,14 @@ public:
     void setCachedDeviceId(std::shared_ptr<FakeJni::JString>) {}
     static void saveScreenshot(std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt,
                                std::shared_ptr<FakeJni::JIntArray>) {}
-    static void postScreenshotToFacebook(std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt,
-                                         std::shared_ptr<FakeJni::JIntArray>) {}
+    // LYRA 2026-12-02: the DEX declares postScreenshotToFacebook as an *instance*
+    // method (saveScreenshot above is the static one).  It used to be a static C++
+    // member registered with JMethodID::STATIC, so the guest's instance lookup
+    // failed ("Unresolved symbol, Class=`com/mojang/minecraftpe/MainActivity`,
+    // Method=`postScreenshotToFacebook`") and the call degenerated into a host C++
+    // exception on the guest's game thread.  Made an instance member to match.
+    void postScreenshotToFacebook(std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt,
+                                  std::shared_ptr<FakeJni::JIntArray>) {}
     std::shared_ptr<FakeJni::JString> getAccessToken() {
         return std::make_shared<FakeJni::JString>("");
     }
