@@ -531,7 +531,13 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
     ＝ **guest の quit 経路は Play-Integrity 失敗経路**。port はその JNI 関数を一度も呼ばない
     ⇒ `[quit-trace]` 0 行は**正常**。
   - **帰結**: **39% 停止を「drop された finish 要求」で説明する説は成立しない**。
-    鏡も byte-identical で更新（sha256 `884ccf98…` / 38,329 bytes）。
+    鏡も byte-identical で更新（sha256 `125357bb…` / 39,543 bytes）。
+  - **current main で再現（4 本目の腕）**: push した `origin/main`（VOLTA2 / CINDER / NIMBUS の
+    commit 込み）を build し直して 40 s 短窓腕 → `class=host_hook`
+    （`value` == `Found hook: GameActivity_finish @ 00007ff6f6b76ff0`）と
+    `peek head=0x00000006` を再現。A1 PASS（draws=1,714,000 / presents=90,200）/ A5 PASS
+    （fsFaults=5, guestAbort=3）、`TIMEOUT_AFTER_40s`、
+    **guest abort fast-fail `0x20474343` = YES**。
 
 **次にやること / Next**
 

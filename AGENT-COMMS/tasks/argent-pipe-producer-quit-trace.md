@@ -140,6 +140,12 @@
       **39% 停止を「drop された finish 要求」で説明する説は成立しない。**
     - レポートに **§11** を追加（§0 / §4 / §5 / §10 にも訂正2 バナー）、鏡も byte-identical で更新
       （sha256 `884ccf98c53e084f3174ee07f3045ad83947417482147e5f19412dd706c1e558` / 38,329 bytes）。
+    - **current main での再現（4 本目の腕）**: push した `origin/main`（VOLTA2 / CINDER / NIMBUS の
+      commit 込み）を build し直して（incremental 成功）、40 s 短窓腕で
+      `class=host_hook`（`value` == `Found hook: GameActivity_finish @ 00007ff6f6b76ff0`）と
+      `peek head=0x00000006` を再現。判定は A1 PASS（draws=1,714,000 / presents=90,200）/
+      A2 PASS / A5 PASS（fsFaults=5, guestAbort=3）/ A6 PASS、`TIMEOUT_AFTER_40s`、
+      **guest abort fast-fail `0x20474343` = YES**。
 
 ## 次にやること
 

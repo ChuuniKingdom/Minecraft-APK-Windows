@@ -474,7 +474,13 @@
       ⇒ 経路は発火せず、`[quit-trace]` 0 行は**正常**。
     - **帰結**: **39% 停止を「drop された finish 要求」で説明する説は成立しない**。
       残るのは ARGUS 殿の census 側（guest `android_main` が `EXCEPTION_OTHER code=0x20474343` で abort）。
-      鏡も byte-identical で更新（sha256 `884ccf98…` / 38,329 bytes）。
+      鏡も byte-identical で更新（sha256 `125357bb…` / 39,543 bytes）。
+    - **current main で再現（4 本目の腕）**: push した `origin/main`（VOLTA2 / CINDER / NIMBUS の
+      commit 込み）を build し直して 40 s 短窓腕 → `class=host_hook`
+      （`value` == `Found hook: GameActivity_finish @ 00007ff6f6b76ff0`）と
+      `peek head=0x00000006` を再現。A1 PASS（draws=1,714,000 / presents=90,200）/ A5 PASS
+      （fsFaults=5, guestAbort=3）、`TIMEOUT_AFTER_40s`、
+      **guest abort fast-fail `0x20474343` = YES**。
 
   - **次にやること**: JNI dispatch で `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage`
     の**呼び出し時刻を実測**（**jni lane への提案**。自分は `jni/**` を編集しない）＋

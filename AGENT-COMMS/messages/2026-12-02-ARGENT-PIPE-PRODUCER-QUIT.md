@@ -369,6 +369,26 @@ hook 設置の有無の証拠にはならない。
   - つまり hook は**正しく仕え（設置され relocation を勝ち）ているが一度も呼ばれないだけ**。
     **「drop」は起き得ない**。
 
+**current main での再現（4 本目・peer commit 込みの main で 40 s 短窓腕）**:
+
+- push した `origin/main`（VOLTA2 / CINDER / NIMBUS の commit を含む）を r5 worktree で
+  build し直して（incremental 6 目標・成功）、同じ計器で 40 s 腕を実行:
+
+```
+[hook-trace] image=libminecraftpe.so base=0x2c25ff40000 images=1 slot=base+0x1835c308
+             addr=0x2c27829c308 value=0x7ff6f6b76ff0 class=host_hook
+             guest_def=0x2c26879a060 plt=0x2c2778c98e0 host=0x7ff6f6b76ff0
+[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006 bytes=06000000f67f0000
+Found hook: GameActivity_finish @ 00007ff6f6b76ff0
+```
+
+  - **`class=host_hook` かつ `value` == `Found hook:` のアドレス**（4 本目）。
+  - **command code = 6**（4 本目）。`[quit-trace]` は **0 行**。
+  - 判定: **A1 PASS**（draws=1,714,000 / presents=90,200）/ A2 PASS / A5 PASS（fsFaults=5,
+    guestAbort=3）/ A6 PASS、status `TIMEOUT_AFTER_40s`、**guest abort fast-fail
+    `0x20474343` = YES**（⇒ §11 末尾の「残る候補」と整合）。
+  - ⇒ **§11 の結論は current main でも再現する**（自分の commit の固有挙動ではない）。
+
 **訂正後の帰結**:
 
 - **§0-1 の残る真の部分**: 「port は GameActivity の work fd（read end fd 4）を一度も読まない」
