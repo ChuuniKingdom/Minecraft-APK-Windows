@@ -47,6 +47,8 @@ namespace guest_tcb {
 // definition lives in libc-shim/win32/guest_tcb.cpp; the header is not on
 // this target's include path, hence the local declaration.
 size_t patch_fs_canary_reads(void* base, size_t size);
+// The process-wide stack guard, computed on first use and never zero.
+uintptr_t stack_guard();
 }
 } }
 // Windows: no fork/exec/waitpid for the Google credentials helper.
@@ -690,6 +692,30 @@ void MinecraftUtils::setupApi() {
 std::unordered_map<std::string, MinecraftUtils::HookEntry> MinecraftUtils::preinitHooks;
 
 void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hideMousePointerCallback, void* fullscreenCallback, void* closeCallback, std::vector<mcpelauncher_hook_t> hooks) {
+#ifdef _WIN32
+    // LYRA 2026-12-02: redirect the guest's stack-protector loads as soon as
+    // an image is mapped, before any of its code runs.
+    //
+    // The canary-load patch used to run once, after libminecraftpe.so was
+    // loaded, so every image that the guest dlopen()s later (the guest loads
+    // libMediaDecoders_Android.so that way) kept reading the guard through
+    // the TLS slot -- and the host cannot keep that slot alive for a thread
+    // whose FS base it has not published.  The guest then compared a saved
+    // guard against a different one and died in __stack_chk_fail
+    // ("[shim] FORTIFY: stack protector: canary smashed", exit 134), which is
+    // the blocker of issue #27.
+    //
+    // The linker calls this callback for every image right before the image's
+    // constructors run (see mcpelauncher-linker's linker.h), so no guest code
+    // ever runs unpatched.
+    linker::set_image_prepare_callback(+[](void* base, size_t size) {
+        // The patch copies the process-wide guard into the page it points the
+        // loads at, and the guard is computed on first use -- so make sure it
+        // exists before the first image is prepared.
+        shim::win32::guest_tcb::stack_guard();
+        return shim::win32::guest_tcb::patch_fs_canary_reads(base, size);
+    });
+#endif
     auto libcxx = linker::dlopen("libc++_shared.so", 0);
     if(!libcxx) {
         Log::error("MinecraftUtils", "Failed to load libc++_shared: %s", linker::dlerror());
