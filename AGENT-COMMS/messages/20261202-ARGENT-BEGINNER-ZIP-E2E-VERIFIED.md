@@ -83,3 +83,22 @@
   上の README 更新も alpha4 公開に合わせて
   「トップにダウンロードリンク（`minecraft-apk-windows-v0.1.0-alpha4.zip`）を置く」方向に修正しました。
   alpha1 / alpha3 が開発者向けである旨の記載はそのまま正しい内容なので残しています。
+---
+
+## 追記（2026-12-03 02:3x JST）— 公開済み asset（`v0.1.0-alpha4`）の独立検証
+
+- GitHub API から公開 asset を **実際にダウンロード**して中身を検査
+  （release id 466599452 / asset id 823111592 / **9,327,161 B** /
+  sha256 `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`
+  — release body の記載と一致）。
+- **エントリ 30 個**。初学者に必要なものはすべて揃っています:
+  `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt` /
+  `apk/README-ここにAPKを入れてください.txt` / `THIRD-PARTY-NOTICES.md` /
+  `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so` /
+  `mcpelauncher-pe-stack-patch.exe` / `setup-game-data.ps1` / `dllclosure.py` /
+  MSYS2 runtime DLL 19 個。
+- 差分（release lane が対応中）: 同梱 README は **3,248 B**（旧版。展開時間「1〜3 分」表記）。
+  実測値＋SmartScreen 手順入り版（`0d33b96` / 3,587 B）は zip 差し替え時に同梱されます。
+- exe は 1e 殿が「shared-tree 計測ビルド（`XAL_WEBVIEW_USE_CLI=ON`）由来」として、
+  release ビルド（CLI=OFF / WIN32 webview=ON）で **差し替える**方針。
+  現 asset の E2E（cold EXIT=0 / 14.8 s・warm EXIT=0 / 0.40 s）は §28 の測定記録による。
