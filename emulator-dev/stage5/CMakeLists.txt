@@ -64,7 +64,18 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemet
 set(MCPELAUNCHER_NO_XBOXLIVE OFF CACHE BOOL "" FORCE)
 set(MCPELAUNCHER_NO_DAEMON  ON CACHE BOOL "" FORCE)
 set(XAL_WEBVIEW_USE_QT      OFF CACHE BOOL "" FORCE)
-set(XAL_WEBVIEW_USE_CLI     ON CACHE BOOL "" FORCE)
+# The web view implementation is picked by the factory in this order:
+# QT -> CLI -> WIN32.  The CLI variant prints the sign-in URL to stdout and
+# reads the final URL back from stdin, which does not work for a release
+# build that is started from a .bat file without a console.  Windows has the
+# native implementation instead (system browser + a paste dialog), so the CLI
+# variant is only forced on the platforms that have no better option.
+if (WIN32)
+    set(XAL_WEBVIEW_USE_CLI    OFF CACHE BOOL "" FORCE)
+    set(XAL_WEBVIEW_USE_WIN32  ON  CACHE BOOL "" FORCE)
+else()
+    set(XAL_WEBVIEW_USE_CLI    ON  CACHE BOOL "" FORCE)
+endif()
 set(ENABLE_ERROR_WINDOW     OFF CACHE BOOL "" FORCE)
 # OpenSSL is wired now (msys2 clang64 libssl.a/libcrypto.a; msa already links it).
 # jni_support.cpp guards Ecdsa/EcdsaPublicKey/ShaHasher with the same define -
