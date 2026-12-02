@@ -126,18 +126,22 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **推奨: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、origin/main 直近 product codeの stage5 ビルド 2026-12-03 00:27 JST から `package-beginner-release.ps1` で作成）—
+- **推奨: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、release ビルド — 測定用 CLI webview ではなく
+  Windows 版 XalWebView 同梱: `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON` — 2026-12-03 に
+  worktree でビルドし `package-beginner-release.ps1` + 再梱包で作成。§33）—
   初学者向け beginner zip（exe strip 済み 7.4 MB + MSYS2 runtime DLL closure 19 + `bridge.so` / `bridge-libc.so` +
   `mcpelauncher-pe-stack-patch.exe` + `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt` /
-  `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `apk/` プレースホルダ = 計 30 エントリ）。
+  `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt` / `apk/` プレースホルダ = 計 31 エントリ）。
   （v0.1.0-mcpe-menu の「DLL 欠落で起動不可」問題は §26 で同じく完全版 zip に差し替え済み）
-  - asset: **`minecraft-apk-windows-v0.1.0-alpha4.zip`**（9,327,161 B /
-    sha256 `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`、
-    `mcpelauncher-client.exe` sha256 `2168d94560d209fcea5d8f4bf07a14a1d3af7ca7101a22ab8e3b5cbb0e3b4877`）
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha4.zip`**（9,332,530 B /
+    sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`、asset id 823596535 /
+    release id 466599452。API ダウンロードで sha256 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha4
   - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
-    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§28）: cold **EXIT=0 / 14.8 s**（`game/` へ 1.4 GB 展開、
-    `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認）、warm **EXIT=0 / 0.40 s**（stamp スキップ）
+    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§33）: cold **EXIT=0 / 12.8 s**（`game/` へ 1.4 GB 展開、
+    `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認）、warm **EXIT=0 / 0.29 s**（stamp スキップ）。
+    空白・日本語を含むパス（`テスト 初学者 v3`）でも cold **EXIT=0 / 12.7 s**
   - 既知の残課題: alpha3 と同じ。サインインは現状失敗（issue #30）だが、遊ぶだけなら `Get started` からサインイン不要。
 
 ### cmd 11 の解決について

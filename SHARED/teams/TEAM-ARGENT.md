@@ -915,3 +915,18 @@
 - **次にやること**: sisu 403 の原因は device key ではなく MSA user token 不在（host は compact token 1 個を InvokeMSA で渡す (§20-§23)）。XalLogger descriptor wip（共有ツリー jni_descriptors +58 行）で XAL 内部ログ可視化へ。PR #34/#35/#36 merge 待ち
 - **詰まっている点**: sisu 403 は x-err のみで body 空。実アカウント E2E は人間依存（issue #30）。計測 wip は未 push のまま
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM13-DEVICE-KEY.md`（鏡 byte-identical, sha256 68fc4c576883e03e…）
+
+## §33 (2026-12-03 04:24 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 asset を release ビルド版へ差し替え
+
+- **やったこと**:
+  - 旧 asset 823111592（測定用 CLI webview 入り exe）を削除し、release ビルド版 zip を同名 `minecraft-apk-windows-v0.1.0-alpha4.zip` で upload
+    （新 asset id 823596535 / release id 466599452、9,332,530 B、sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`、31 エントリ）。
+  - exe: argent-wt-rel worktree（9644545 + local sed で `XAL_WEBVIEW_USE_CLI` OFF、WIN32 webview ON — PR #35 は未 merge のため同等構成を local で達成）
+    の RelWithDebInfo ビルドを strip（sha256 `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`、7,417,344 B）。
+  - zip は origin/main 最新の launcher 一式（launch.ps1 の「SSD なら 15 秒前後」表示 0ad5c6f + partial-unzip 日本語ガード c1c463b の `runtime-dlls.txt`）を反映して再梱包。
+  - 検証: 出荷 asset を API（Accept: application/octet-stream）で DL し sha256 がローカル zip と一致; release body を v3 実測値に PATCH し re-GET で確認;
+    出荷 zip そのものを展開 + 実 APK（1.09 GB）で E2E — cold **EXIT=0 / 12.8 s**、warm **EXIT=0 / 0.29 s**（`MCPELAUNCHER_NOGAME=1` 検証まで）、
+    空白+日本語パス `テスト 初学者 v3` で cold **EXIT=0 / 12.7 s**。
+  - README の alpha4 推奨ブロックと `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` を v3 実測値に更新。
+- **次にやること**: PR #34/#35/#36 の merge 後は main の stage5 既定値（CLI webview 強制 ON）が直るので、release ビルドの local sed は不要になる見込み。
+- **詰まっている点**: sisu 403（x-err 2148916277, body 空）は別 lane 所有（§32 arm 13 参照）。実 Xbox サインインは issue #30/#32・PR #33 系で継続中。

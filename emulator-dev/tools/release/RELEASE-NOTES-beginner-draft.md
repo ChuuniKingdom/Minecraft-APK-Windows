@@ -2,10 +2,11 @@
   ARGENT (fd) 2026-12-03: 初学者パッケージ用 release notes のドラフト。
   release lane（1e 殿）が alpha4 の notes に転記するためのもの。
   2026-12-03 1e: プレースホルダを alpha4 出荷 zip の実測値で確定
-  （zip sha256 87b996c2… / exe sha256 2168d945…、E2E cold 14.8 s / warm 0.40 s）。
+  （zip sha256 eee9b5c5… / exe sha256 5e5a982b…、E2E cold 12.8 s / warm 0.29 s。§33 で asset 差し替え済み）。
   根拠: AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md（§25）／
         AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）／
-        §28 (1e): alpha4 zip E2E 実測（この release の asset そのもの）
+        §28 (1e): alpha4 zip E2E 実測（旧 asset 823111592）／
+        §33 (1e): release ビルド版 asset 823596535 へ差し替え・E2E 再実測
 -->
 
 ## v0.1.0-alpha4 — はじめての方へ（3 ステップで起動）
@@ -28,7 +29,7 @@
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
 - MSYS2 runtime DLL 一式（依存閉包 19 個・`dllclosure.py` で検証済み）
 - `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`
-- `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py`
+- `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt`
 - `apk/README-ここにAPKを入れてください.txt`
 
 ※ Mojang / Xbox Game Studios の著作物（APK・ゲームデータ）は zip に含まれません。
@@ -51,17 +52,20 @@
   - 2 回目（warm）: **0.28 秒**（展開スキップ）
   - 入力（ターミナル操作）は **ゼロ**
   - レポート: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`
-- **この alpha4 asset そのものでの再実測（2026-12-03, §28）**: 出荷 zip 展開 → 実 APK（1.09 GB）を `apk/` へ →
-  `Minecraft-Windows.bat` を `cmd /c call … < NUL`（ダブルクリック相当・`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
-  - cold: **EXIT=0 / 14.8 s**（`game/` に 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）
-  - warm: **EXIT=0 / 0.40 s**（stamp 再利用で展開スキップ）
-- exe sha256: `2168d94560d209fcea5d8f4bf07a14a1d3af7ca7101a22ab8e3b5cbb0e3b4877` /
-  zip sha256: `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`（9,327,161 bytes = 9.33 MB、30 エントリ）
+- **この alpha4 asset そのものでの再実測（2026-12-03, §33）**: 出荷 asset（id 823596535、release ビルド:
+  `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`）を API ダウンロードして sha256 検証後、展開 →
+  実 APK（1.09 GB）を `apk/` へ → `Minecraft-Windows.bat` をダブルクリック相当（`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
+  - cold: **EXIT=0 / 12.8 s**（`game/` に 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）
+  - warm: **EXIT=0 / 0.29 s**（stamp 再利用で展開スキップ）
+  - 空白・日本語を含むパス（`テスト 初学者 v3`）: cold **EXIT=0 / 12.7 s**
+- exe sha256: `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`（stripped, 7,417,344 B） /
+  zip sha256: `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`（9,332,530 bytes = 9.33 MB、31 エントリ）
 
 ### うまく動かないとき
 
 - Windows が「Windows によって保護されています」「発行元の不明の表示名」と表示する
   → 「詳細情報」→「実行する」を押してください（公式ではないファンプロジェクトのため未署名です）
+- 「実行に必要なファイルが N 個見つかりません」と出る → zip がすべて解凍されていません。「すべて展開」し直してから起動してください
 - 「DLL が見つかりません」と出る → zip をすべて解凍してから起動してください
 - `mcpelauncher-client.exe` を直接起動した → 必ず `Minecraft-Windows.bat` から起動してください
 - 起動直後に閉じる → 黒画面末尾のエラー行と終了コードを issue へ貼ってください
