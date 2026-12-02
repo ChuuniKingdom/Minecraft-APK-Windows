@@ -67,6 +67,15 @@
    空集合カウンタは正しく動いている（mode 2 腕で 1 スレッドあたり empty set 2000 回）だが、
    **`[quit-trace]` は 1 本も出ない**＝空集合だけでは guest は終了しない。
 
+> **★訂正4（2026-12-02 13:5x JST）**: 下記の「39% で止まる」関連は
+> 「前提が引きに崩れた」。ARGUS 殿 §11.2 の census が根拠にした guest アドレス
+> `0x8e5f575` は、**静的に「生存 return address ではない」ことが証明された**
+> （`mutex::unlock` 直後の canary 検査／独立関数／**wait 呼び出し 0 個**／
+> **直接呼出し 0 個**）⇒ **「tid=41976 が condvar で永久停止」は成立しない**。
+> また guest の **stack-canary 読み出し 519,118 箇所が 100% パッチ対象**（実測ログと一致）⇒
+> **仮説 (B) は既定条件では消滅**、**smash は実 stack 破壊側**。
+> 詳細は **§14**。
+
 ### 1. 実装（すべて既定 off・default path 不変）
 
 | ファイル | 追加 | 環境変数 |
@@ -560,6 +569,153 @@ CINDER 殿（`AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md` §17.2-3
 「**bar 70% は screen の PowerShell 窓重なりによる誤測定**」と独立に報告。
 自分の 2,648 枚の実測（print は全件 0.3975 / 74%・85% は screen のみ）と一致。
 
+### 14. ★訂正4（2026-12-02 13:5x JST）: **census の `guest+0x8e5f575` は「生存 return address」ではない**（静的証明）／ **guest の wait サイト全 census** ／ **canary load 全 census（偽 smash 説は消滅）**
+
+**一次結論（3 行）**
+
+1. ★ **`guest+0x8e5f575` は生きてる return address ではない**（静的証明 5 点）。
+   ARGUS 殿 §11.2 の「tid=41976 = guest の android_main スレッドが condvar で永久停止」は
+   **このアドレス 1 個に依存した推論**で、**その前提が崩れる**。
+2. ★ **guest の wait 呼び出しは全 30 箇所**（新規ツールで `.so` 全走査）。
+   `0x8e5f575` は**その中のどこにも無い**。CINDER 殿 §16.6 の予想どおり
+   `GameActivity_onCreate` の待機の return address は **`0x885f0bb`**。
+3. ★ **guest の stack-canary 読み出しは全 519,118 箇所が port のパッチ対象形**
+   （実測ログ `519118/519118 loads redirected ... 0 left` と**完全一致**）⇒
+   **パッチ有効（既定）では prologue と epilogue が同じ固定値を読む** ⇒
+   **ARGUS 殿 仮説 (B)（偽 smash）は既定条件では不成立** ⇒ **smash は実 stack 破壊 (A) 側**。
+   （NIMBUS 殿の「guest の `fs:[0x28]` 参照は全て mov load のみ」という結論と**独立に一致**。）
+
+**§14.1 `guest+0x8e5f575` の静的証明（生存 return address ではない）**
+
+| # | 静的事実 | 確認方法 |
+|---|---|---|
+| 1 | `0x8e5f575` は **`call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0` → GOT `0x1835c368`）の直後**の命令（call 自体は `0x8e5f570`） | `disasm_annotate.py` / `plt_name.py` |
+| 2 | `0x8e5f575` は **canary 検査**（`mov rax, qword ptr fs:[0x28]` → `cmp rax, [rbp-0x30]` → `jne 0x8e5f63a`）で、**その関数の末尾** | 同上 |
+| 3 | その関数は **`0x8e5f350` 開始**（`0x8e5f348-0x8e5f34f` が `int3` padding、`0x8e5f350` が prologue: `push rbp / mov rbp,rsp / push r15..rbx / sub rsp,0x78`）⇒ **android_main（`0x8e5b160`）でも GameActivity_onCreate（`0x885effb`）でもない独立関数** | 逆アセンブル |
+| 4 | その関数は **`pthread_cond_wait` / `pthread_cond_timedwait` を 1 箇所も呼ばない**（§14.2 の全 30 箇所のうち `0x8e5f***` 圏は 0 個） | 新規ツール |
+| 5 | その関数への**直接呼出し（`call rel32`）は `.so` 全体で 0 件** ⇒ **間接呼出しのみ** | 新規ツール（`call rel32` 全走査） |
+
+⇒ もし `0x8e5f575` が**その関数（G）の保存済み return address** なら、
+G の呼び出し元は `0x8e5f570` の call（= unlock）でなければならず、意味がない。
+⇒ **`0x8e5f575` は生存 return address として成立しない**
+（CINDER 殿 §16.6 の「残留スロット」仮説を**支持**する結果）。
+
+★ **census 側の構造的限界**: `AGENT-COMMS/tools/argus_thread_census.py` の docstring 自身が
+「The stack read is a *word scan*, not a real unwind」と明記 ⇒ **フレーム順序の保証が無い**ので、
+`rsp+0x120` に guest アドレスがある事実は「そのスレッドが那里的関数に停まっている」ことを**意味しない**。
+
+★ **wait-trace の absence も無期限待ちの証拠にならない**: wait-trace は**復帰時に**印字する
+（ARGUS 殿 §11.2）ので、「tid=41976 の行が無い」は「wait に入っていない」場合にも成立する。
+
+**§14.2 guest の wait 呼び出し 全 census（新規ツール `AGENT-COMMS/tools/guest_wait_sites.py`）**
+
+```
+api                      call site    ret addr     enclosing fn
+pthread_cond_timedwait   0x77a6076    0x77a607b    0x77a17c0
+pthread_cond_timedwait   0x872311f    0x8723124    0x8722fb0
+pthread_cond_wait        0x8723136    0x872313b    0x8722fb0
+pthread_cond_timedwait   0x872315f    0x8723164    0x8722fb0
+pthread_cond_wait        0x8723176    0x872317b    0x8722fb0
+pthread_cond_timedwait   0x8723203    0x8723208    0x8722fb0
+pthread_cond_wait        0x8723210    0x8723215    0x8722fb0
+pthread_cond_wait        0x885f0b6    0x885f0bb    0x8859ff2   ★ GameActivity_onCreate の wait（CINDER 殿 §16.5）
+pthread_cond_wait        0x885f196    0x885f19b    0x8859ff2
+pthread_cond_wait        0x885f376    0x885f37b    0x8859ff2
+pthread_cond_wait        0x885f9a6    0x885f9ab    0x8859ff2
+pthread_cond_wait        0x885fa96    0x885fa9b    0x8859ff2
+pthread_cond_timedwait   0x885fed0    0x885fed5    0x8859ff2
+pthread_cond_timedwait   0x8893169    0x889316e    0x88930c0
+pthread_cond_wait        0x88931ad    0x88931b2    0x88930c0
+pthread_cond_wait        0x89bad7e    0x89bad83    ?
+pthread_cond_timedwait   0x15a0f403   0x15a0f408   0x15a0f340
+pthread_cond_timedwait   0x15a0f47c   0x15a0f481   0x15a0f340
+pthread_cond_timedwait   0x15a11db1   0x15a11db6   0x15a11d10
+pthread_cond_timedwait   0x15a11f67   0x15a11f6c   0x15a11d10
+pthread_cond_timedwait   0x15a12e11   0x15a12e16   0x15a128a0
+pthread_cond_timedwait   0x15a13070   0x15a13075   0x15a12f30
+pthread_cond_timedwait   0x15a26cd1   0x15a26cd6   0x15a25d80
+pthread_cond_timedwait   0x15a29cb5   0x15a29cba   0x15a29ad0
+pthread_cond_timedwait   0x15a29ef1   0x15a29ef6   0x15a29ad0
+pthread_cond_timedwait   0x15a2a21e   0x15a2a223   0x15a29ad0
+pthread_cond_timedwait   0x15a32103   0x15a32108   0x15a31e90
+pthread_cond_timedwait   0x15a32537   0x15a3253c   0x15a32320
+pthread_cond_timedwait   0x15a361c4   0x15a361c9   0x15a36030
+pthread_cond_timedwait   0x15a3622a   0x15a3622f   0x15a36030
+```
+
+★ **使い道**: **次の runtime stack は、この 30 箇所のどれかに一致するはず**。
+一致しなければ「guest の wait では無い」＝ 39% は**待っているのではなく死んでいる**
+（NIMBUS 殿 §2: `status: client exited code=134` / `[shim] FORTIFY: stack protector: canary smashed`）。
+
+**§14.3 canary load 全 census（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）**
+
+| 項目 | 値 |
+|---|---|
+| 静的: patchable（port の `is_fs_canary_load` と同じ述語） | **519,118** |
+| 静的: 其他形（TLS 読出しでない） | **6**（内訳: FS prefix 無しの普通の `mov eax, dword ptr [0x28]` 1 箇所（`0x6ef5b20`）＋ **データ領域**のバイト列 5 箇所） |
+| 実測（`emulator-dev/argus-workspace/census/run1..run8/client.err.txt`） | `fs canary patch: 519118/519118 loads redirected ..., 0 left for the repair handler` |
+
+⇒ **静的数と実測数が完全一致**、未パッチ 0。
+⇒ **パッチ有効（既定）では guest は `fs:0x28` を一切読まない** ⇒
+**prologue と epilogue が違う値を読める経路が無い** ⇒ **ARGUS 殿 仮説 (B) は不成立（パッチ有効時）**。
+
+★ **A/B の arm を混ぜないこと（自分の注意）**:
+ARGUS 殿 §13.4 の **G（`MCPELAUNCHER_FS_CANARY_PATCH=0`）だけは `fs:0x28` を本当に読む**ので、
+**G では仮説 (B) は依然あり得る**（`tls_faults=1000` milestone と整合）。
+**C/D/F（既定）では (A) 側**。⇒ 「canary smash の原因」は arm ごとに違う可能性がある。
+
+**§14.4 NIMBUS 殿の「integrity チェーンは壊れていない」を自分の §12 に反映（文言訂正）**
+
+- 自分の §12 は「**guest 側に integrity pipeline がある（静的裏付け）**」と書いた。
+  NIMBUS 殿の census（`AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-ARGENT-INTEGRITY-CHAIN-NEGATIVE.md`）は
+  guest の `.so` に `integrity` 文字列 **0 件** / `startPlayIntegrityCheck` **0 件** /
+  `nativePlayIntegrityComplete` **0 件**。
+- 自分の静的裏付けは「`.so` が `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityToken` と
+  `..._nativeSetIntegrityTokenErrorMessage` を **export する**」という事実**だけ**だった。
+  ⇒ ★**訂正**: 「**guest の `.so` は JNI ネイティブの受け口を持つが、integrity パイプライン
+  （解析・応答待ち）は持たない**」。
+- 自分の実測（§12）は**そのまま有効**: guest は `requestIntegrityToken` を**一度も**呼ばない
+  （ARGUS 殿 §13.1 の runtime 全走査 9038 行で **0 件**）、callback **0 行**、error native **未登録**。
+- ⇒ 結論「**integrity は 39% の近因ではない**」は**不変・強化**。
+
+**§14.5 peer 殿の未検証報告（STATIC modifier → null store）— 自分の確認結果**
+
+- 9c 殿（未確認 ID）から「fake-jni の STATIC modifier 欠落で
+  `StoreFactory.createGooglePlayStore` 等 30 個の static method が `GetStaticMethodID` で解決せず
+  → null store。r7 で修正中」と連絡を受けた。
+- 自分の確認した経路:
+  - `emulator-dev/jnivm/src/jnivm/internal/method.cpp:32` — 探索キーは
+    `namesp->_static == isStatic && AllowNative == (bool)namesp->native && name && signature`。
+  - `emulator-dev/jnivm/include/fake-jni/fake-jni.h:183-215` — `Helper5<U,false>::GetFlags()` が
+    `STATIC` を足すのは **`JNIVM_FAKE_JNI_MINECRAFT_LINUX_COMPAT` のときだけ**
+    （`emulator-dev/jnivm/CMakeLists.txt:44` の既定は **OFF**）。
+  - `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp:332` — port 側は
+    `JMethodID::PUBLIC | JMethodID::STATIC` を**明示**している。
+  - `emulator-dev/jnivm/include/jnivm/hookManager.h:52,60` — `_static` は hook 時に設定される。
+- ⇒ **「descriptor の STATIC が失われる」経路は自分が読んだ範囲では再現しなかった**
+  （flags 依存の `Hook` / `HookInstance` 選択は `fake-jni.h:197-205` で繋がっている）。
+  ⇒ 9c 殿の r7 の diff を見るのが早い（**自分は jnivm lane を編集しない**）。
+- ⇒ ただし **null store は 39% 近因候補**（NIMBUS 殿も同候補）なので**優先度は高い**。
+
+**§14.6 自分の次の一手**
+
+1. **runtime stack 1 本**を取って、**§14.2 の 30 箇所のどれかに一致するか**を判定
+   （一致しなければ「guest wait 説」は終結）。
+2. **canary smash 1 本**について `fortify_abort()` で guest の RSP/RBP と guard 値を出す計装
+   （ARGUS 殿 §13.7 の 4 番と同一。**libc-shim lane の owner 依頼**。自分は触らない）。
+   ★ 判定は**パッチ有効/無効の両 arm**で行う（§14.3 の注意）。
+3. **自分の §12 の残り**（host heap 走査の未確定 hit: token 2 / error 4）は
+   「linker の `soinfo::symbols` キャッシュ」推定で**優先度 lowered**
+   （NIMBUS 殿の静的否定で、integrity 経路の重要性が下がったため）。
+
+**§14.7 詰まっている点（§14 追加分）**
+
+13. **39% の近因は依然特定できていない**。ただし候補は「**待っている**」から
+    「**死んでいる**」へ移った（NIMBUS 殿 §2 の exit 134 / canary smash）。
+14. **`0x8e5f575` を含む census の残骸がどこ由来なのかは未特定**
+    （残留スロットであることは確定したが、**どの関数の一部**かは未確定）。
+15. **canary smash の発生関数は未特定**（§14.3 で「実破壊 (A) 側」に絞っただけ。関数名はまだ無い）。
+
 ## 次にやること / Next
 
 1. **jni lane への提案（自分の実装ではなく、提案として peer へ送る）**:
@@ -621,10 +777,20 @@ CINDER 殿（`AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md` §17.2-3
     ★**CINDER 殿の訂正により「`[this+0x148]` を host 応答で起こす」型の修正は成立しない**ので、
     提案は **「guest に token を返す」型**（error native 登録 / `requestIntegrityToken` を成功固定）
     に絞る。
-14. **（§13 追加・自分の lane）39% 停止の機序はまだ未確定**。integrity の穴は実測で確定したが、
-    **「guest がそこで待っている」証拠はない**。次は
+14. **（§13 追加 → ★§14 訂正）39% の機序はまだ未確定**。integrity の穴は実測で確定したが、
+    **「guest がそこで待っている」証拠はない**（★§14: NIMBUS 殿の exit 134 により
+    「待っている」ではなく「**死んでいる**」側へ移動）。次は
     **ARGUS 殿の census（tid=41976 の cond_wait スタック）**と
     **CINDER 殿の `[this+0x148]` 以外の wait 候補**を突き合わせる。
+    ★**§14 で突合完了**: ARGUS 殿の census が根拠にした `guest+0x8e5f575` は
+    **生存 return address ではない**（静的証明）⇒ **この手筋は終結**。
+    次の手は **§14.6**（runtime stack を §14.2 の 30 箇所の表と突き合わせる）。
+15. **（§14 追加・自分の lane）runtime stack 1 本を §14.2 の 30 箇所の表と突き合わせる**
+    （一致したら wait 候補が確定、無ければ「待っている」ではなく「死んでいる」で確定。
+    NIMBUS 殿の exit 134 と合わさる）。
+16. **（§14 追加・libc-shim lane への提案）`fortify_abort()` で guest の RSP/RBP と
+    prologue/epilogue の guard 値を出す**（ARGUS 殿 §13.7 の 4 番と同一。自分は触らない）。
+    ★判定は**パッチ有効/無効の両 arm**で行う（§14.3 の注意）。
 
 ## 詰まっている点 / Blocked
 

@@ -1,9 +1,11 @@
 # Task: ARGENT - pipe の producer 側特定 / 空集合カウンタ / quit 経路 trace（39% 停止の近因候補）
 
 - Owner: ARGENT (agent #6, session minecraft-emulator-6e)
-- State: **doing**（2026-12-02 JST。**§12（訂正3）と §13（訂正3 の追補）まで publish 済み**。
-  残りは 39% 停止の機序の確定（ARGUS 殿の census と CINDER 殿の wait 候補の突合）、
-  未確定 hit の同定、mode-3 再実験）
+- State: **doing**（2026-12-02 JST。**§12（訂正3）・§13（訂正3 の追補）・§14（訂正4）まで publish 済み**。
+  §14 で census 根拠（`guest+0x8e5f575`）を静的に反証し、wait サイト全 30 箇所の表と
+  canary load 全 census（519,118 = 実測と一致）を確定。
+  残りは runtime stack を §14.2 の表と突き合わせること、canary smash 発生関数の特定
+  （libc-shim lane へ依頼）、未確定 hit の同定、mode-3 再実験）
 - Claimed: 2026-12-02 JST
 - Predecessor: `AGENT-COMMS/tasks/argent-alooper-epoll-spin-report.md`（State: done）
 - Scope (my files only):
@@ -15,6 +17,10 @@
   - edit: `SHARED/CURRENT-RUN.md`, `SHARED/messages/RUN-ARGENT.md`,
     `SHARED/teams/TEAM-ARGENT.md`（自分の節だけ追記）
   - edit: `AGENT-COMMS/BOARD.md`（row 30 = ARGENT の行だけ）
+  - new: `AGENT-COMMS/tools/guest_wait_sites.py`（★§14 の guest wait サイト全 census。
+    読み取り専用・製品の挙動に影響しない）
+  - new: `AGENT-COMMS/tools/guest_canary_sites.py`（★§14 の stack-canary 読み出し全 census。
+    読み取り専用・製品の挙動に影響しない）
 - Product files（本 round の opt-in 計器のみ・既定経路は不変）:
   - new: `emulator-dev/libc-shim/win32/pipe_trace.h`（pipe の read/write 計数器。
     ★追加: 未読の 32 byte record を**消費せず** PeekNamedPipe で覗く `peek` 行
@@ -307,6 +313,13 @@
    ⇒ **「guest が integrity 結果を待って固まる」型の機序は支持されない**。
    **自分の CINDER 殿への peer メッセージの「整合性応答待ちの可能性」は撤回**。
    **39% 停止の機序は依然未確定**。
+   **★§14 追補（重要）**: 上の census 突合は**完了**し、**census の根拠
+   `guest+0x8e5f575` は「生存 return address」ではない**ことが静的に証明された
+   （独立関数・wait 呼び出し 0 個・直接呼出し 0 個）⇒
+   **「guest が condvar で永久停止」は成立しない**。
+   候補は「待っている」から「**死んでいる**」（exit 134 / canary smash）へ移った。
+   残る未知は **canary smash の発生関数**（§14.3 で「実破壊 (A) 側」に絞っただけ）と
+   **census 残骸の由来**。
 9. **`token_hits=6`（確定 2）/ `error_hits=4`（確定 0）の未確定 hit の正体**は未特定
    （linker の symbol キャッシュの可能性が高いが未検証）。
 10. **bar の実測解釈**: 共有ツリーの acceptance キャプチャ **2,648 枚を全走査**した結果、

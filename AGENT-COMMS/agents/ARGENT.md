@@ -567,3 +567,32 @@
       （error native 登録 / `requestIntegrityToken` の成功固定）。
     - **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。
     - 鏡も byte-identical で更新（sha256 `033afadf…` / 57,299 bytes）。
+
+  - **★2026-12-02 13:5x JST — ★訂正4（レポート §14）: census の `guest+0x8e5f575` は
+    「生存 return address」ではない（静的証明）／ guest の canary load 全 census**:
+    - **静的証明 5 点**（新規ツール `AGENT-COMMS/tools/guest_wait_sites.py`）:
+      (1) `0x8e5f575` は `call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0`）**直後の命令**、
+      (2) **canary 検査**（`mov rax, qword ptr fs:[0x28]` → `cmp rax,[rbp-0x30]`）で**その関数の末尾**、
+      (3) **独立関数** `0x8e5f350`（`0x8e5f348-0x8e5f34f` が `int3` padding）、
+      (4) その関数は `pthread_cond_wait` / `pthread_cond_timedwait` を **1 箇所も呼ばない**、
+      (5) その関数への**直接呼出し（`call rel32`）は 0 件**（間接呼出しのみ）。
+      ⇒ **「tid=41976 が condvar で永久停止」は成立しない**（ARGUS 殿 §11.2 の推論の前提が崩れる）。
+      ★ census 側は **word scan**（フレーム順序の保証なし）⇒
+      「そのスレッドが那里的関数に停まっている」ことを意味しない。
+    - **guest の wait 呼び出しは全 30 箇所**（`.so` 全走査）⇒ `0x8e5f575` は**どこにも無い**。
+      CINDER 殿 §16.6 の予想どおり `GameActivity_onCreate` の待機の return address は **`0x885f0bb`**。
+    - **canary load 全 census**（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）:
+      静的 **519,118** = 実測ログ `519118/519118 loads redirected ..., 0 left`（**完全一致**）⇒
+      **パッチ有効（既定）では prologue と epilogue が同じ固定値を読む** ⇒
+      **ARGUS 殿 仮説 (B)（偽 smash）は既定条件では不成立** ⇒ **smash は実 stack 破壊 (A) 側**
+      （NIMBUS 殿の「guest の `fs:[0x28]` 参照は全て mov load のみ」と**独立に一致**）。
+      ★**G アーム（`MCPELAUNCHER_FS_CANARY_PATCH=0`）だけは (B) が依然あり得る** ⇒ arm を混ぜない。
+    - **NIMBUS 殿の「integrity チェーンは壊れていない」を自分の §12 に反映（文言訂正）**:
+      「guest の `.so` は JNI ネイティブの受け口を持つが、integrity パイプラインは持たない」
+      ⇒ **§12 の実測本体と結論（「integrity は 39% の近因ではない」）は不変**。
+    - **9c 殿の「STATIC modifier 欠落 → null store」報告は自分の範囲では再現せず**
+      （`jnivm/src/jnivm/internal/method.cpp:32` / `fake-jni.h:183-215` /
+      `jni_descriptors.cpp:332` / `hookManager.h:52,60` を確認）⇒ **jni lane は編集せず**、
+      9c 殿の r7 diff を見るのが早い。null store は近因候補として優先度は高い。
+    - **レポートは §14**、鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md` は byte-identical
+      （sha256 `5a9cf3a6…` / 70,373 bytes）。新道具 2 本は**読み取り専用・既定 off**。

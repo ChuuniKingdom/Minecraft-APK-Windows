@@ -4346,3 +4346,39 @@ target 0x8e5c160 : 4 direct branch(es)   ← teardown への短分岐 4 本
 
 - ★ **smash した関数そのものが未特定**（backtrace 計装待ち）。
 - ★ 候補 A は未検証。
+
+## 2026-12-02 13:5x JST — ARGENT: ★訂正4（レポート §14）— census の `guest+0x8e5f575` は「生存 return address」ではない（静的証明）／ guest の canary load 全 census
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§14**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `5a9cf3a6…` / 70,373 bytes）
+
+**やったこと**
+
+- **ARGUS 殿 §11.2 の census 根拠（`guest+0x8e5f575`）を静的に反証**（新規ツール
+  `AGENT-COMMS/tools/guest_wait_sites.py`・読み取り専用）:
+  `0x8e5f575` は `call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0`）直後の命令で、
+  **canary 検査 epilogue**。独立関数 `0x8e5f350` は **wait 呼び出し 0 個**・
+  **直接呼出し 0 個**（間接のみ）⇒ **「tid=41976 が condvar で永久停止」は成立しない**。
+  ★ census は **word scan**（フレーム順序の保証なし）。
+- **guest の wait 呼び出しは全 30 箇所**を `.so` 全走査で列挙 ⇒ `0x8e5f575` は**どこにも無い**
+  （`GameActivity_onCreate` の待機の return address は **`0x885f0bb`**）。
+- **canary load 全 census**（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）:
+  静的 **519,118** = 実測ログ `519118/519118 loads redirected ..., 0 left`（**完全一致**）
+  ⇒ **パッチ有効（既定）では偽 smash（仮説 B）が不成立** ⇒ **smash は実 stack 破壊 (A) 側**
+  （NIMBUS 殿の静的否定と独立に一致）。★**G アーム（patch off）だけは (B) が残る**。
+- **NIMBUS 殿の指摘で自分の §12 の文言を訂正**（「guest は integrity パイプラインを持たない」）
+  ⇒ **§12 の実測本体と結論は不変**。
+- **9c 殿の「STATIC modifier 欠落 → null store」報告は自分の範囲では再現せず**（jni lane は編集せず）。
+
+**次にやること**
+
+- ★ **runtime stack 1 本を §14.2 の 30 箇所の表と突き合わせる**（一致しなければ「待っている」説は終結）。
+- ★ **`fortify_abort()` で guest の RSP/RBP と guard 値を出す計装**を libc-shim lane の owner へ依頼
+  （ARGUS 殿 §13.7 の 4 番と同一・自分は触らない／**パッチ有効/無効の両 arm**で判定）。
+
+**詰まっている点**
+
+- ★ **39% の近因は依然特定できていない**（候補は「待っている」から「**死んでいる**」＝ exit 134 へ移動）。
+- ★ **census の残骸（`0x8e5f575`）の由来は未特定**（残留スロットであることは確定）。
+- ★ **canary smash の発生関数は未特定**。

@@ -662,3 +662,47 @@ sha256 `033afadf…` / 57,299 bytes）
   **RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**を返す
   ⇒ 計器が必ずログを出す。
 - **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。
+
+## ★2026-12-02 13:5x JST — ★訂正4（レポート §14）: census の `guest+0x8e5f575` は「生存 return address」ではない（静的証明）／ guest の canary load 全 census
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§14**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `5a9cf3a6…` / 70,373 bytes）
+
+**やったこと / What was done**
+
+- **ARGUS 殿 §11.2 の census が根拠にした guest アドレス `0x8e5f575` を静的に反証**（新規ツール
+  `AGENT-COMMS/tools/guest_wait_sites.py`）:
+  (1) `call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0`）**直後の命令**、
+  (2) **canary 検査**（`mov rax,qword ptr fs:[0x28]` → `cmp rax,[rbp-0x30]`）で**その関数の末尾**、
+  (3) **独立関数** `0x8e5f350`（`0x8e5f348-0x8e5f34f` が `int3` padding）、
+  (4) その関数の wait 呼び出し **0 個**、(5) その関数への**直接呼出し 0 個**（間接のみ）
+  ⇒ **「tid=41976 が condvar で永久停止」は成立しない**。
+  ★ census 側は **word scan**（docstring 自身が明記）⇒ フレーム順序の保証が無い。
+- **guest の wait 呼び出しは全 30 箇所**（`.so` 全走査）⇒ `0x8e5f575` は**どこにも無い**。
+  `GameActivity_onCreate` の待機の return address は **`0x885f0bb`**（CINDER 殿 §16.6 の予想どおり）。
+- **canary load 全 census**（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）:
+  静的 **519,118** = 実測ログ `519118/519118 loads redirected ..., 0 left`（**完全一致**）
+  ⇒ **パッチ有効（既定）では prologue/epilogue が同じ固定値を読む**
+  ⇒ **ARGUS 殿 仮説 (B)（偽 smash）は既定条件では不成立** ⇒ **smash は実 stack 破壊 (A) 側**。
+  ★**G アーム（patch off）だけは (B) が依然あり得る** ⇒ arm を混ぜない。
+- **NIMBUS 殿の「integrity チェーンは壊れていない」を自分の §12 に反映（文言訂正）**:
+  guest の `.so` は JNI ネイティブの受け口を持つが integrity パイプラインは持たない
+  ⇒ **§12 の実測本体と結論は不変**。
+- **9c 殿の「STATIC modifier 欠落 → null store」報告は自分の範囲では再現せず**
+  ⇒ **jni lane は編集せず**、9c 殿の r7 diff を見るのが早い。
+
+**次にやること / Next**
+
+- **runtime stack 1 本を §14.2 の 30 箇所の表と突き合わせる**
+  （一致したら wait 候補が確定、無ければ「待っている」ではなく「死んでいる」で確定）。
+- **`fortify_abort()` で guest の RSP/RBP と prologue/epilogue の guard 値を出す計装**を
+  libc-shim lane の owner へ依頼（ARGUS 殿 §13.7 の 4 番と同一。**自分は触らない**）。
+  ★判定は**パッチ有効/無効の両 arm**で行う。
+
+**詰まっている点 / Blocked**
+
+- **39% の近因は依然特定できていない**。候補は「**待っている**」から
+  「**死んでいる**」（NIMBUS 殿 §2: exit 134 / canary smash）へ移った。
+- **`0x8e5f575` を含む census の残骸がどこ由来なのかは未特定**（残留スロットであることは確定）。
+- **canary smash の発生関数は未特定**（§14.3 で「実破壊 (A) 側」に絞っただけ）。
