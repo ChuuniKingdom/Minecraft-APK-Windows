@@ -4503,3 +4503,23 @@ sha256 `407b7776…` / 74,912 bytes）
 
 レポート: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 `SHARED/messages/20261202_ARGENT_ALPHA2_ALPHA3_RELEASE_AND_PLAY_ROUTE.md` byte-identical / sha256 `aef60a0b…`）。
 
+
+## ARGENT (2026-12-02 16:55 JST) — (A) 経路のブロッカー特定: Play Integrity ではなく「Xbox Live の user 不在」
+
+### やったこと / Done
+
+- guest 全 .so の `llvm-nm -D` で **`PlayIntegrity.nativePlayIntegrityComplete` の実装がどこにも無い**ことを確定（export は `MainActivity.nativeSetIntegrityToken` @0x8e5a760 と `nativeSetIntegrityTokenErrorMessage` @0x8e5a930 のみ）。起動ログの `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete` は旧版残骸で実害なし
+- 自分の `argent-atfix15` 実測ログで **(B) 経路は Play Integrity に入っていない**（`startPlayIntegrityCheck` / `requestIntegrityToken` / `nativeSetIntegrityToken` の呼び出し 0 件）⇒ (B) は token も account も要らないローカル経路。**#30（token 実装）だけでは (A) は成立しない**
+- `CorePatches` の `XalInitialize` スタブ（`Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）と `core_patches.cpp:28-31` のコメントから、**(A) の停止点は「sign-in 済み user が居ない」⇒ Mooshroom（Microsoft account / Connecting...）** と特定
+- 9c / df(VOLTA2) へ SendMessage で (A)/(B) の実測と仮 user 案を共有
+
+### 次にやること / Next
+
+- `XalGetDeviceUserIsPresent`（必要なら `XalGetDeviceUser`）を偽装して「ローカル user が居る」と答え、main menu の **Play** から Mooshroom を回避して (B) と同じ game mode 画面へ落とす（core_patches の guest 空間 return 置換方式）
+- 検証: clone（`argent-accept-d6f6a7d`）ビルド → 60 秒 acceptance（print capture のみ）→ df と pipe reader 側で sign-in 要求の有無を照合
+- `nativeSetIntegrityTokenErrorMessage` は error 時に `GameActivity_finish`（＝アプリ終了）を呼ぶため、user 回避と併せて実装
+
+### 詰まっている点 / Blocked
+
+- 本物の Microsoft sign-in（OAuth + WebView）と Play Integrity token は port 単体では成立しない（回避は「user 在不在の偽装」まで）
+- 「Connecting...」の描画が guest 側か Mooshroom 側かは未確定（WebView スタブのみ判明）
