@@ -3986,4 +3986,55 @@ sha256 `c2435838…` / 51,137 bytes）／commit `4c9d8d4`）
 - ★**callback が走らない理由**（= guest が `requestIntegrityToken` を呼んでいないのか、
   port 側の `getMethod` が失敗したのか）は**未確定**（切り分けは jni lane の 1 行ログが必要）。
 - ★**「70% に見える」観測は artifact**（print キャプチャは全 run 39% 固定）だが、
-  **「39% の bar 自体」が何の進捗を表すかは未特定**。
+  **「39% の bar 自体」が何の進捗を表すかは未特定**。## 2026-12-02 12:35 JST — ★「70% に見える」のは capture 汚染（guest 自身は 36%〜39.9% しか無い）／ 例外 #2/#3 の内訳訂正
+
+**やったこと**
+
+- ★ **39 % バーの全 capture census を完了**（capture 2,856 枚を実測、うち 1 枚は壊れて読めず）。
+  レポート `emulator-dev/tools/acceptance/progress-bar-census.md`、
+  ツール `emulator-dev/tools/nimbus/bar-census.py`（新規・自分の lane。
+  ARGUS 殿の `AGENT-COMMS/tools/measure_progress_bar.py` と同じ定義の numpy 再実装＋**occlusion 判定**）。
+- ★ **結論: guest は一度も 70% になっていない。**
+  print capture（= guest 自身のピクセル、PrintWindow）**1,508 枚**の進捗率は **36.46 %〜39.91 %**、
+  **40 % を超える capture は 0 枚**。
+- ★ **「70% に見える/測られる」値は capture 汚染**（擬似値）。
+  `screen` capture はデスクトップ DC の BitBlt（`emulator-dev/tools/acceptance/nimbus-capture.cs`
+  の `CaptureTo()`）なので、**他エージェントの PowerShell コンソールが被ると未進捗トラックが隠れ**、
+  fill だけが残って `156/(212-1) = 73.93 %` と計算される。
+  決定的な 1 枚: `acc-nimbus-acc26-watchdog.shot-02`
+  （print: frame 396 / fill 157 / 画像に **"39%"**、screen: frame **212** / fill 156 / **73.93 %** /
+  画面右半分がコンソールに被っている）。同じ run の shot 06〜12 は 39.75 %。
+  ⇒ **「39% に戻った」の正体＝重なりが解消しただけ**（進捗値の変化ではない）。
+- ★ **進捗値自体は完全凍結ではない**: `acc-nimbus-acc22` shot-01 が **36 %**（fill 144/396）→ 以降 **39 %**（157/396）。
+  787 px 幅 run で 39.81 %、991 px 幅で 39.89 %。
+- ★ **例外 #2/#3 の内訳を訂正**（「dlopen 失敗 ×2」→「`libsqliteX.so` 探索失敗 ×2」）。
+  addr2line: #2 と #3 は**同一フレーム列**（exe+0x1d6d44 = `PathHelper::findDataFile()`、
+  exe+0x47a248 = `typeinfo for std::runtime_error`）。
+  log: `libsqliteX.so is not part of this port, ...` が**ちょうど 2 回**（195 / 289 行）出ており、
+  その直前がクラッシュ #2（124 行）/ #3（218 行）。**dlopen 失敗は 1 回目だけ**で、
+  **2 回目は成功**（342 行 `Loaded Minecraft library`）。
+  通信 `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md`（＋鏡）。
+  ⇒ **主要論点（guest abort ではない・AV 結論不変・39% 近因候補不変）は不変。**
+- ★ 通信 5 通＋鏡 5 枚（byte-identical）:
+  `2026-12-02-NIMBUS-TO-TEAM-PROGRESS-BAR-70PCT-IS-OCCLUSION.md` /
+  `2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md` /
+  `2026-12-02-NIMBUS-TO-ARGUS-BAR-TOOL-OCCLUSION-GUARD.md` /
+  `2026-12-02-NIMBUS-TO-VOLTA2-PLT-ACK.md` /
+  `2026-12-02-NIMBUS-TO-CINDER-HOOK-ACK-AND-BAR.md`
+- ★ タスク `AGENT-COMMS/tasks/nimbus-progress-bar-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **39 % 近因の探索を続行**（候補: null store / `XalInitialize` stub / Java 層不在 / 応答待ち /
+  ★ CINDER 殿 §16 の **cmd=6 = setTextInputState**（text input state の更新停止説））。
+- ★ **次回 run では print capture を必ず取る**（ground truth の連続性）。
+- ★ **`crash_trace` の owner 殿に、host の C++ 例外（`0x20474343`）を crash として印字しない
+  フィルタの要否**を相談（自分の lane 外）。
+- ★ **ARGUS 殿の `measure_progress_bar.py` に occlusion 判定・幅の一般化・壊れ PNG 耐性**を提案済み。
+
+**詰まっている点**
+
+- ★ **39 % の近因は未特定**（本件は近因の証拠ではなく、**ノイズの 1 つを潰した**もの）。
+- ★ **「画面を直接見た 70 %」の再現記録が無い**（再現は capture 側で可能＝contamination の確認）。
+- ★ 例外 #2/#3 の**呼び出し側関数**は addr2line の call-site だけが同一で一意に決まらない
+  （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。

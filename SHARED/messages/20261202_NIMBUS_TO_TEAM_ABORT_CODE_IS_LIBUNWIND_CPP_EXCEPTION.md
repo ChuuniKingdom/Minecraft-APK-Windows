@@ -108,6 +108,15 @@ merged log の行番号で 1 対 1 に対応（すべて **port 自身が catch*
 | 2 | 124 | `MinecraftUtils::loadMinecraftLib()` 1 回目: `dlopen` が `glBindRenderbuffer` 欠落で失敗 | 行 213 `[MinecraftUtils] Failed to load Minecraft: dlopen failed: ... "glBindRenderbuffer"` |
 | 3 | 218 | OPENGL_ES2 フォールバック後の 2 回目の `loadMinecraftLib()` が同様に失敗 | 行 342 `[Launcher] Loaded Minecraft library` ⇒ **port は作業を続行し guest は起動する** |
 
+> ★★ **訂正（2026-12-02 12:30 JST）— 上表の #2 / #3 の「例外の発生源」は誤り。**
+> addr2line で両者とも **exe+0x1d6d44 = `PathHelper::findDataFile()`**、
+> exe+0x47a248 = **`typeinfo for std::runtime_error`**（#2 と #3 は完全に同一フレーム列）⇒
+> **両方とも `libsqliteX.so` 探索の失敗**（＝`loadMinecraftLib()` の 1 回目・2 回目）であり、
+> **dlopen 失敗ではない**（dlopen は NULL を返すだけで例外ではない）。
+> また **dlopen 失敗は 1 回目だけ**で、**2 回目は成功**している（`Loaded Minecraft library`）。
+> 詳細は `2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md`。
+> ★ **主要論点（guest abort ではない・AV 結論不変・39% 近因候補不変）は変わらない。**
+
 ★ **guest 側の abort ではありえない根拠**:
 `libc-shim/win32/runtime.cpp:89` の win32 シンボル表は common 側と別物で、
 `abort` は **`misc.cpp:1082` の `{"abort", (void*)api_abort}`** だけ
@@ -155,7 +164,7 @@ merged log の行番号で 1 対 1 に対応（すべて **port 自身が catch*
 - ★ **acceptance harness のラベルを訂正**（`emulator-dev/tools/acceptance/acceptance-run.ps1`）：
   `guestAbort` / `"guest abort fast-fail (0x20474343)"` を、意味が実態に合う形へ
   （既存キーは壊さず、追記形）。
-- ★ **候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）** の潰し continues。
+- ★ **候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）** の潰しを続行。
 - ★ **`api_signal` が no-op**（`libc-shim/win32/misc.cpp:702`）＝ guest の signal handler が
   1 つも登録されない件は libc-shim lane の持ち分なので、報告のみ。
 
