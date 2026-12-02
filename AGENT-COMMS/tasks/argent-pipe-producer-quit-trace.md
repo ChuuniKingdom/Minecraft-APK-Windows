@@ -1,7 +1,8 @@
 # Task: ARGENT - pipe の producer 側特定 / 空集合カウンタ / quit 経路 trace（39% 停止の近因候補）
 
 - Owner: ARGENT (agent #6, session minecraft-emulator-6e)
-- State: **doing**（2026-12-02 JST。§11 まで publish 済み。残りは JNI dispatch 計測の提案と mode-3 再実験）
+- State: **doing**（2026-12-02 JST。**§12（訂正3）まで publish 済み**。残りは
+  jni lane への提案（integrity token 握手の切り分け）と mode-3 再実験）
 - Claimed: 2026-12-02 JST
 - Predecessor: `AGENT-COMMS/tasks/argent-alooper-epoll-spin-report.md`（State: done）
 - Scope (my files only):
@@ -26,6 +27,11 @@
   - new: `emulator-dev/libc-shim/win32/hook_trace.h`（★訂正後の次手の計器。`MCPELAUNCHER_HOOK_TRACE=1`
     で guest load 後に GOT slot（base+0x1835c308）を生で読み、guest 自身の定義／PLT stub／
     host の close callback のどれが入ったかを 1 行で出す。**既定 off**）
+  - new: `emulator-dev/libc-shim/win32/jni_native_trace.h`（★訂正3（§12）の計器。
+    `MCPELAUNCHER_JNI_NATIVE_TRACE=1` で host heap を走査し、
+    **登録済みの guest JNI native（`nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage`）を
+    発見して sysv_abi のログ付きラッパに差し替える**。callback 時刻ログ。
+    **既定 off**）
 - NOT touched:
   - `emulator-dev/mcpelauncher-client/src/jni/**`（HELIX / CINDER / NIMBUS lane・作業中。
     `MainActivity::quit()` の log は peer へ patch 案をメッセージで送るだけ）
@@ -146,6 +152,50 @@
       `peek head=0x00000006` を再現。判定は A1 PASS（draws=1,714,000 / presents=90,200）/
       A2 PASS / A5 PASS（fsFaults=5, guestAbort=3）/ A6 PASS、`TIMEOUT_AFTER_40s`、
       **guest abort fast-fail `0x20474343` = YES**。
+11. **★訂正3（2026-12-02 11:00 JST / §12）: 「port は guest に integrity token を渡しているか」を
+    実測し、**渡していない**と確定した**。
+    - **新規** `emulator-dev/libc-shim/win32/jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）:
+      jnivm は登録した関数ポインタを host heap に持つ（`jnivm/vm.cpp:263` `clazz->natives[name] = fnPtr` /
+      `vm.cpp:272` `m->native = fnPtr`）ので、host の writable メモリを走査して
+      **guest の定義アドレス（token=base+0x8e5a760 / error=base+0x8e5a930）を 8 byte で探す**。
+      ヒット位置の**手前 96 byte** にメソッド名文字列へのポインタがあるものだけを
+      「登録 slot」と確定し、**sysv_abi のログ付きラッパ**に差し替える（ラッパは patch 済み slot ではなく
+      **guest 自身の定義**を呼ぶので再入しない）。起動は `fake_looper.cpp` の `ALooper_prepare` から
+      （1 回走査 + 未登録なら 25x200ms の再試行 thread）。
+    - **実測 2 本（`arg-jni-01` 45 s / `arg-jni-02` 40 s、acceptance exit=0）**:
+      `token_hits=6 token_patched=2 / error_hits=4 error_patched=0`
+      ⇒ **`nativeSetIntegrityToken` は登録済み**、**`nativeSetIntegrityTokenErrorMessage` は未登録**、
+      かつ **`call method=nativeSetIntegrityToken` は 0 行**
+      ⇒ **port は登録済みの native を一度も呼んでいない＝ guest は token を一度も受け取っていない**。
+    - **静的裏付け**: APK の `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` は
+      `nativeSetIntegrityToken (Ljava/lang/String;)V` と
+      **`nativeSetIntegrityTokenErrorMessage (Ljava/lang/String;)V`** と
+      `requestIntegrityToken (Ljava/lang/String;)V` を **native** で宣言している。
+      guest の `libminecraftpe.so` には `requestIntegrityToken` / `integrityToken` /
+      `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` の文字列がある
+      ⇒ **guest には integrity pipeline があり、Java 側の `requestIntegrityToken` を呼ぶ**。
+      port にはその実装（`jni_descriptors.cpp:132` 公開、`main_activity.cpp:202-206` 実装）があるのに
+      **callback が走らない** ＝ **握手が成立していない**。
+    - **帰結**: §11 の「hook は設置済みで一度も呼ばれない」の**理由は**
+      「guest が finish を要求していない」だけではない。
+      実態は **「guest は integrity の結果を一切受け取れない」** ＝
+      **成功も失敗もできず待つ** ので **39% 停止と整合する**。
+      そして **guest の quit 経路（`nativeSetIntegrityTokenErrorMessage` → `GameActivity_finish`）は
+      port から到達不能**（未登録）。
+    - **自分の bar 実測も追加**: 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**
+      （壊れた PNG で中断する `measure_progress_bar.py` を例外 skip のラッパで再実行）。
+      **print キャプチャは 1 枚も 0.3975 を超えた**（全 run が 39% 固定）。
+      0.7393（74%）/ 0.8462（85%）は **screen キャプチャのみ**（他 agent の console 窓が重なっているもの）で、
+      同じ瞬間の print キャプチャは 0.3975。`acc-nimbus-acc26-watchdog.shot-02-screen.png` を
+      目視しても **ゲームは 39% のまま**（console が右半分に被っている）。
+    - レポートに **§12** を追加（§0 とヘッダに訂正3 バナー）、鏡も byte-identical で更新
+      （sha256 `c24358386480f7ab...` / 51,137 bytes）。
+    - コードは commit `4c9d8d4`（rebase 後。`jni_native_trace.h` 新規 + `fake_looper.cpp`）。
+    - **jni lane への提案（自分は `jni/**` を編集しない）**:
+      (1) `jni_support.cpp:160` に `{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加
+      （descriptor は DEX の宣言どおり。**これで guest 自身が `GameActivity_finish` を呼べる**）、
+      (2) `MainActivity::requestIntegrityToken` の入口と `getMethod` の成否に 1 行ログ
+      （**「guest が呼んでいない」vs「port 側で失敗」の切り分け**）。
 
 ## 次にやること
 
@@ -169,16 +219,39 @@
    計器を `hook_trace.h` として実装（`fake_looper.cpp` から呼び出し）。**3 本の腕で
    `class=host_hook`** を出して §10 の (a)/(b)/(c) を全て refuted した。**既定 off・default path 不変**。
 8. **（訂正2 の次手・jni lane への提案）port が guest に integrity token を渡しているかを実測**:
-   port の JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
-   呼び出し時刻ログ（既定 off の opt-in tracer）を入れる。**guest の quit 経路はこの 2 本の
-   JNI 関数のどちらかが host から呼ばれることでしか開かない**（§11）⇒
-   「guest が finish を要求しなかった」理由をここで掴む。`jni/main_activity.cpp` は jni lane が
-   編集中なので**自分は編集せず提案として送る**。
+   **★完了（§12）**。`jni/main_activity.cpp` を編集せず、**自分の lane** に
+   `libc-shim/win32/jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）を実装。
+   jnivm の登録 slot（host heap）を走査して **guest の定義アドレスを patch** し、
+   `call method=nativeSetIntegrityToken` のログで**呼び出しの有無**を判定。
+   **実測: `token_hits=6 token_patched=2 / error_hits=4 error_patched=0`、callback ログ 0 行**
+   ⇒ **port は token を一度も渡していない**、**guest の quit 経路は未登録で到達不能**。
+   **jni lane への提案は §12 に明記**（`jni_support.cpp:160` に error native を登録する 1 行、
+   および `requestIntegrityToken` 入口の 1 行ログ）。
 9. **`GameActivity_setTextInputState` の hook が無い**（port の hooks は `GameActivity_finish` だけ）。
    実測した 32 byte record は「text input state を切り替えろ」なので、UI 側は
    **そのコマンドを一度も受け取っていない**（core / jni lane への提案）。
 10. **guest の abort（`EXCEPTION_OTHER code=0x20474343`）の原因**。自分の計器は 39% 停止の
     直接原因をまだ掴めていない（ARGUS 殿の census と対比して切り分ける）。
+    **★訂正（2026-12-02 10:17 JST / NIMBUS 殿 §5）: `0x20474343` は guest abort ではなく
+    host 側の C++ 例外（LLVM libunwind の私有コード、`MinecraftUtils::loadFMod()` 等、port が catch 済み）。
+    ⇒ 自分心仪の「guest abort は 39% の近因」路線は**除外**。近因候補は
+    **§12 の「integrity token が guest に渡らない」**へ一本化する。**
+11. **★訂正3 の次手（jni lane への提案・自分は `jni/**` を編集しない）**:
+    - (a) `jni/jni_support.cpp:160` の MainActivity 登録リストに
+      **`{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加**。
+      descriptor は DEX（`classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;`）の宣言どおり。
+      **これが無いと guest の quit 経路（`GameActivity_finish`）は port から到達不能**（§12 実測）。
+    - (b) `jni/main_activity.cpp:202-206` の `requestIntegrityToken` に
+      **入口ログ 1 行 + `getMethod` の成否ログ 1 行**（既定 off）。
+      **「guest が呼んでいない」vs「port 側で失敗」の切り分け**（§12 で callback が
+      一度も走らなかったため、どちらなのか未確定）。
+    - (c) core lane への代替案: `requestIntegrityToken` の戻り値を **成功扱いに固定**
+      （`patchReturnZero` 相当）すれば、guest が token を待つ経路を短絡できる可能性。
+      **どちらも自分の lane 外 ⇒ 提案のみ**。
+12. **未確定 hit の同定**（任意・自分の lane）: `token_hits=6`（patched 2）、
+    `error_hits=4`（patched 0）の未確定 4+4 件は Probably
+    **linker の `soinfo::symbols` キャッシュ**。`hitNotes` に neighbour 文字列が出るので、
+    次の 1 本で neighbourhood をさらに掘る。
 
 ## 詰まっている点
 
@@ -204,3 +277,17 @@
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs
    `origin/main` `bc2777b`）。今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
 7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。
+8. **★訂正3（§12）で確定した穴**: **port は guest に integrity token を一度も渡していない**
+   （callback ログ 0 行）。かつ **`nativeSetIntegrityTokenErrorMessage` は未登録**
+   （`error_patched=0`）⇒ **guest は成功も失敗もできず待つ** ＝ **39% 停止と整合**。
+   **ただし「なぜ callback が走らないか」（= guest が `requestIntegrityToken` を呼んでいないのか、
+   port 側の `getMethod` が失敗したのか）はまだ未確定**。
+   ⇒ 切り分けには **jni lane の 1 行ログ**が必要で、**自分の lane 外**。
+9. **`token_hits=6`（確定 2）/ `error_hits=4`（確定 0）の未確定 hit の正体**は未特定
+   （linker の symbol キャッシュの可能性が高いが未検証）。
+10. **bar の実測解釈**: 共有ツリーの acceptance キャプチャ **2,648 枚を全走査**した結果、
+    **print キャプチャは 1 枚も 0.3975 を超えた**（= 39% 固定）。
+    **0.7393（74%）/ 0.8462（85%）は screen キャプチャのみ**（他 agent の console 窓が重なっているもの）で、
+    同じ瞬間の print キャプチャは 0.3975。⇒ **「70% に見える」観測は artifact**。
+    **ただし「39% の bar 自体」が何の進捗を表すかは未特定**（ロード中か、
+    整合性チェック待ちの spinner か）。**Captions 側の pixel 解读は自分の管轄外**。

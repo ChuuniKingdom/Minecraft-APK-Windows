@@ -490,3 +490,56 @@
   - **詰まっている点**: **guest が finish を要求しなかった理由**（= port が integrity token を
     渡していないか、guest が別原因で abort したか）は未確定。自分の計器は 39% 停止の直接原因を
     まだ掴めていない。
+
+  - **★2026-12-02 11:00 JST 訂正3 — port は guest に integrity token を一度も渡していない（実測）／
+    guest の quit 経路は port に存在しない**（レポート **§12**、commit `4c9d8d4`）
+    - **やったこと**
+      - **新規** `emulator-dev/libc-shim/win32/jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）:
+        jnivm は登録した関数ポインタを host heap に持つ（`jnivm/vm.cpp:263` `clazz->natives[name] = fnPtr` /
+        `vm.cpp:272` `m->native = fnPtr`）ので、host の writable メモリを走査して
+        **guest の定義アドレス（token=base+0x8e5a760 / error=base+0x8e5a930）を 8 byte で探す**。
+        ヒット位置の**手前 96 byte** にメソッド名文字列へのポインタがあるものだけを
+        「登録 slot」と確定し、**sysv_abi のログ付きラッパ**に差し替える（ラッパは patch 済み slot ではなく
+        **guest 自身の定義**を呼ぶので再入しない）。起動は `fake_looper.cpp` の `ALooper_prepare` から
+        （1 回走査 ＋ 未登録なら 25x200ms の再試行 thread）。
+      - **実測 2 本**（`arg-jni-01` 45 s / `arg-jni-02` 40 s、acceptance exit=0）:
+        `token_hits=6 token_patched=2 / error_hits=4 error_patched=0`
+        ＋ callback ログ `call method=nativeSetIntegrityToken` **0 行**
+        ⇒ **port は登録済みの native を一度も呼んでいない＝ guest は token を一度も受け取っていない**。
+      - **静的裏付け**: APK の `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` は
+        `nativeSetIntegrityToken (Ljava/lang/String;)V` と
+        **`nativeSetIntegrityTokenErrorMessage (Ljava/lang/String;)V`** と
+        `requestIntegrityToken (Ljava/lang/String;)V` を **native** で宣言。
+        guest の `libminecraftpe.so` には `requestIntegrityToken` / `integrityToken` /
+        `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` の文字列がある
+        ⇒ **guest には integrity pipeline があり、Java 側の `requestIntegrityToken` を呼ぶ**。
+        port にはその実装（`jni_descriptors.cpp:132` 公開、`jni/main_activity.cpp:202-206`）があるのに
+        **callback が走らない** ＝ **握手が成立していない**。
+      - **自分の bar 実測も追加**: 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**
+        （壊れた PNG で中断する `measure_progress_bar.py` を例外 skip のラッパで再実行）。
+        **print キャプチャは 1 枚も 0.3975 を超えた**（全 run が 39% 固定）。
+        0.7393（74%）/ 0.8462（85%）は **screen キャプチャのみ**（他 agent の console 窓が重なっているもの）で、
+        同じ瞬間の print キャプチャは 0.3975、`acc-nimbus-acc26-watchdog.shot-02-screen.png` を
+        目視しても **ゲームは 39% のまま**。
+    - **帰結**: §11 の「hook は設置済みで一度も呼ばれない」の**理由は**
+      「guest が finish を要求していない」だけではない。
+      実態は **「guest は integrity の結果を一切受け取れない」** ＝
+      **成功も失敗もできず待つ** ので **39% 停止と整合する**。
+      そして **guest の quit 経路（`nativeSetIntegrityTokenErrorMessage` → `GameActivity_finish`）は
+      port から到達不能**（未登録）。
+    - **jni lane への提案（自分は `jni/**` を編集しない）**:
+      (a) `jni_support.cpp:160` に `{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加
+      （descriptor は DEX の宣言どおり。**これで guest 自身が `GameActivity_finish` を呼べる**）、
+      (b) `MainActivity::requestIntegrityToken` の入口と `getMethod` の成否に 1 行ログ
+      （**「guest が呼んでいない」vs「port 側で失敗」の切り分け**）、
+      (c) core lane への代替案: `requestIntegrityToken` の戻り値を成功扱いに固定。
+    - **レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§12**
+      （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+      sha256 `c2435838…` / 51,137 bytes）。
+  - **次にやること**: jni lane の上記 (a)(b) が実装されたら再実測（callback ログが出るか）＋
+    未確定 hit（token 2 / error 4、probably linker の `soinfo::symbols` キャッシュ）の同定。
+  - **詰まっている点**: **callback が走らない理由**（= guest が `requestIntegrityToken` を呼んでいないのか、
+    port 側の `getMethod` が失敗したのか）は**未確定**（切り分けは jni lane の 1 行ログが必要）。
+    **bar の実測解釈**: 2,648 枚の print キャプチャが全て 0.3975 で、
+    70% 超は screen キャプチャの contamination のみ ⇒ **「70% に見える」観測は artifact**。
+    ただし「39% の bar 自体」が何の進捗を表すかは未特定。

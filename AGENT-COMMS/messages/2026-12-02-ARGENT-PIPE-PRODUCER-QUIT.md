@@ -3,6 +3,11 @@
   「port が finish 要求を落としている」の **両方を撤回**。GOT slot を生で読む実測で
   **hook は設置済みで relocation も host hook を勝っている**と確定し、
   pipe record の先頭 4 byte は **command code = 6 (`GameActivity_setTextInputState`)** だった。
+  ★**訂正3（2026-12-02 11:00 JST / §12）**: さらに**新しい実測**で
+  **port は guest に integrity token を一度も渡していない**（登録済みの
+  `nativeSetIntegrityToken` が 0 回呼ばれる）と判明。
+  **guest の quit 経路の入口 `nativeSetIntegrityTokenErrorMessage` は port に未登録**で、
+  guest には **integrity 段階の入力が永久に得られない**。
 
 - 日付: 2026-12-02（round 5）
 - 対象: 39% 停止の近因（pipe producer 側）と df 殿提案の共同実験（空集合返却回数）
@@ -13,7 +18,9 @@
   - task: `AGENT-COMMS/tasks/argent-pipe-producer-quit-trace.md`
   - 実装: `emulator-dev/libc-shim/win32/pipe_trace.h`（新規）/ `spin_trace.h` / `net.cpp` / `files.cpp` / `emulator-dev/mcpelauncher-client/src/fake_looper.cpp`
   - 実装（訂正2 で追加）: `emulator-dev/libc-shim/win32/hook_trace.h`（新規・GOT slot 計器）
+  - 実装（訂正3 で追加）: `emulator-dev/libc-shim/win32/jni_native_trace.h`（新規・JNI native 登録計器）
   - 訂正2 の詳細: **§11**
+  - 訂正3 の詳細: **§12**
 
 ## やったこと / Done
 
@@ -32,6 +39,14 @@
 > (`GameActivity_setTextInputState`) ≠ 1 (`GameActivity_finish`)** だった。
 > ⇒ **「guest は finish を要求していた」ことも「port がその要求を落としている」ことも Both 誤り**。
 > 詳細は **§11**。
+>
+> **★訂正3（2026-12-02 11:00 JST）**: 下記 1 / 2 の**理由をさらに実測**した。
+> port は guest の `nativeSetIntegrityToken` を**登録している**（実測で 2 slot 検出）が
+> **一度も呼んでいない**（callback ログ 0 行）⇒ **guest は integrity token を一度も受け取っていない**。
+> さらに **`nativeSetIntegrityTokenErrorMessage` は未登録** ⇒
+> **guest の quit 経路は port から到達不能**。
+> つまり 39% 停止は「quit 経路が眠っている」のではなく
+> **「integrity 段階の入力が永久に得られない」**状態で整合する。詳細は **§12**。
 
 1. **待っている pipe の producer は guest 自身だった**（この部分は正しい）。ただし
    **producer は `GameActivity_finish` ではなく `GameActivity_setTextInputState`**
@@ -399,6 +414,103 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
   `EXCEPTION_OTHER code=0x20474343` で abort し、その後 `pthread_cond_wait` で無期限停止）。
   自分の計器はこの abort の原因を直接は掴めていない。
 
+### 12. ★訂正3（2026-12-02 11:00 JST）: **port は guest に integrity token を一度も渡していない**（実測）／ **guest の quit 経路は port に存在しない**
+
+**問い**: §11 で「guest の quit 経路 = Play-Integrity 失敗経路」だと静的特定した。そこで
+(1) その入口 `nativeSetIntegrityTokenErrorMessage` は **port に登録されているか**、
+(2) **そもそも port は guest に integrity token を渡しているのか**、を実測した。
+
+**手段（新規・既定 off・default path 不変）**: `emulator-dev/libc-shim/win32/jni_native_trace.h`
+（環境変数 `MCPELAUNCHER_JNI_NATIVE_TRACE=1`）
+
+- jnivm は登録した関数ポインタを **host heap** に持つ
+  （`jnivm/vm.cpp:263` `clazz->natives[name] = fnPtr`、`vm.cpp:272` `m->native = fnPtr`）。
+  そこで host の writable メモリを走査し、**guest の定義アドレス**
+  （token = base+0x8e5a760、error = base+0x8e5a930）を 8 byte で探す。
+- ヒット位置の **手前 96 byte** に「メソッド名文字列へのポインタ」があるものだけを
+  **登録 slot と確定**し、その slot を **ログ付きラッパ（sysv_abi）** に差し替える。
+  ラッパは **patch 済み slot ではなく guest 自身の定義**を呼ぶので再入しない。
+- guest image の範囲と host module の範囲は走査対象外 ⇒ guest の vtable と取り違えない。
+- 起動は `fake_looper.cpp` の `ALooper_prepare` から（1 回走査。 未登録なら 25 回 x 200 ms の
+  再試行 thread でもう一度走査）。
+
+**実測（arm `arg-jni-02` / 40 s / acceptance exit=0 / stderr 行 71-80）**:
+
+```
+[jni-native-trace] jni_native_trace=on
+[jni-native-trace] base=0x25827a80000 token_def=0x258308da760 token_hits=6 token_patched=2
+                    error_def=0x258308da930 error_hits=4 error_patched=0 scanned=1774649344
+```
+
+- **`token_patched=2`** ＝ `nativeSetIntegrityToken` は **実際に登録されている**
+  （jnivm の Method オブジェクトと `clazz->natives` map の 2 slot を検出）。
+- **`error_patched=0`** ＝ `nativeSetIntegrityTokenErrorMessage` は **どこにも登録されていない**
+  （4 hit はいずれも host の linker シンボルキャッシュで、方法名文字列が隣に無いため「不確定」扱い）。
+- **`call method=nativeSetIntegrityToken` は 0 行** ＝ **登録済みの native を port は一度も呼んでいない**。
+  ※ ラッパは Method オブジェクトの `native` スロットを差し替えるので
+  `jnivm/include/jnivm/method.h:102` の invoke 経路は必ずログを通る
+  （＝「呼ばなかった」のは確実。§11 の `[quit-trace]` 0 行と同じ-quality の証拠）。
+
+**静的な裏付け（APK の DEX と guest のバイナリ）**:
+
+| 場所 | 事実 |
+| --- | --- |
+| `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` | `nativeSetIntegrityToken (Ljava/lang/String;)V` = **native**、**`nativeSetIntegrityTokenErrorMessage (Ljava/lang/String;)V` = native**、`requestIntegrityToken (Ljava/lang/String;)V` = **native public** |
+| `libminecraftpe.so` の export | `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityToken`、`..._nativeSetIntegrityTokenErrorMessage` |
+| `libminecraftpe.so` の文字列（`llvm-strings -t d`） | `requestIntegrityToken`（offset 38491472）、`integrityToken` / `integrityTokenResult` / `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` / `GenerateNonceResult` |
+| port 側 | `jni_descriptors.cpp:132` が `requestIntegrityToken` を Java メソッドとして公開、`main_activity.cpp:202-206` が実装（`nativeSetIntegrityToken` に `createUUID()` を渡す） |
+
+⇒ **guest には integrity pipeline があり、nonce を生成して Java 側の `requestIntegrityToken` を呼ぶ**
+（名前文字列が guest .so にある）。
+⇒ **port にはその Java メソッドの実装があるのに、callback が一度も走らない** ＝ **握手が成立していない**。
+
+**帰結（3 点）**:
+
+1. **guest は integrity token を一度も受け取っていない**（random UUID もoge）。
+   `MainActivity::requestIntegrityToken`（`main_activity.cpp:202-206`）は **一度も到達していない**
+   （到達していれば `nativeSetIntegrityToken` を呼び、上の計器がログを出す）。
+2. **guest の quit 経路は port から到達不能**。`nativeSetIntegrityTokenErrorMessage` が未登録 ⇒
+   §11 の「finish の唯一の call site」は **この port の JNI 面からは永久に発火しない**。
+   ⇒ **guest は integrity 段階を「成功も失敗もできない」**。
+3. guest は `nativeSetIntegrityToken` を PLT/GOT 経由で呼んでいない
+   （`llvm-objdump -r libminecraftpe.so | grep nativeSetIntegrityToken` = 空）
+   ⇒ **port 以外に呼び出し元は存在しない**。
+
+**bar 39% との関係（§11 の帰結の補足）**: §11 の「hook は設置済みで一度も呼ばれない」は正しいが、
+**呼ばれない理由は「guest が finish を要求していない」だけではない**。実態は
+**「guest は integrity の結果を一切受け取れない」** である。
+つまり 39% 停止は「quit 経路が眠っている」というより
+**「integrity 段階の入力が永久に得られない」**という状態で整合する。
+
+**jni lane への提案（実測に基づく。自分は jni lane のファイルを編集しない）**:
+
+1. **quit 経路を port に作る**: `jni_support.cpp:160` の MainActivity 登録リストに
+   **`{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}`** を追加し、
+   `symResolver` で guest の
+   `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`（base+0x8e5a930）を解決する。
+   **descriptor は DEX が `(Ljava/lang/String;)V` と宣言している**（↑ の表）。
+   ⇒ guest が integrity 失敗を検知したとき **guest 自身が `GameActivity_finish` を呼べる**ので、
+   §11 の「drop 説」の再検証ができる（`[quit-trace]` が出るはず）。
+2. **握手の入口を可視化する**: `requestIntegrityToken` は port の FakeJni メソッドとして公開されているが
+   （`jni_descriptors.cpp:132`）、**callback が走らない**ので、
+   「guest がこのメソッドを呼んでいるのか」「呼んでいるが途中で失敗するのか」を分ける計器が要る。
+   port 側の一行ログ（jni lane ighter）で足りる。
+3. **代替案（core lane）**: `CorePatches::patchReturnZero` で **guest の `nativeSetIntegrityToken` を
+   0 返却に patch** して「token を受け取ったのに何も起きない」経路を切る。
+   **ただし guest の期待値は不明**（token 文字列の消費側が未特定）。
+
+**自分の bar 実測の追記（ユーザー質問に対する一次データ）**:
+
+- 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**（`measure_progress_bar.py` は
+  壊れた PNG で中断するので、例外を skip するラッパで再実行）。
+- **print キャプチャ（ゲーム窓だけ）は 1 枚も 0.3975 を超えた**。全 run が **frac = 0.3975（= 39%）で固定**。
+  今日 11:13 / 11:21 の自分の 2 本の腕（`arg-jni-01` / `arg-jni-02`）も 0.3975。
+- 0.7393（74%）と 0.8462（85%）という値只有在 **screen キャプチャ**（画面全体・他 agent の
+  PowerShell 窓が重なっているもの）に現れ、**同じ瞬間の print キャプチャは 0.3975**。
+  `acc-nimbus-acc26-watchdog.shot-02-screen.png` を目視すると **ゲームは 39% のまま**で、
+  右半分に console 窓が被っている（bar の frame 行をツールが console 端と取り違えた）。
+  ⇒ **「70% に見える」観測は、リポジトリ内の唯一の 74% 実測が示すのと同じ artifact**。
+
 ## 次にやること / Next
 
 1. **jni lane への提案（自分の実装ではなく、提案として peer へ送る）**:
@@ -430,17 +542,29 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
    **3 本の腕で `class=host_hook`** を出して §10 の (a)/(b)/(c) を全て refuted した。
    **既定 off・default path 不変**（`hook_trace.h` は新ファイル、`fake_looper.cpp` は呼び出し 2 行）。
 8. **（訂正2 の次手・jni lane への提案）port が guest に integrity token を渡しているかを実測**:
-   port の JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
-   **呼び出し時刻ログ**（既定 off の opt-in tracer）を入れる。**guest の quit 経路はこの 2 本の
-   JNI 関数のどちらかが host から呼ばれることでしか開かない**（§11）ので、
-   「guest が finish を要求しなかった」ことの理由をここで掴む。
-   `jni/main_activity.cpp` は jni lane が編集中なので**自分は編集せず提案として送る**。
+   **★完了（§12）**。`jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`）を実装し、
+   **2 本の腕で「登録はされているが callback は 0 回」「error native は未登録」**を実測した。
+   `jni/main_activity.cpp` は jni lane が編集中なので**自分は編集せず提案として送る**（下記 11）。
+   - 残る命題は 1 つ: **「guest は `requestIntegrityToken` を呼んでいない」のか
+     「呼んでいるが port 側で失敗している」のか**。§12 の提案 2 の計器で切り分ける。
 9. **`GameActivity_setTextInputState` の hook が無い**（port の hooks は `GameActivity_finish` だけ）。
    実測した 32 byte record は「text input state を切り替えろ」なので、UI 側は
    **そのコマンドを一度も受け取っていない**。work fd を読む corrective は
    「quit 対応」ではなく「text input state 対応」になる（core / jni lane への提案）。
 10. **guest の abort（`EXCEPTION_OTHER code=0x20474343`）の原因**。自分の計器は
     39% 停止の直接原因をまだ掴めていない（ARGUS 殿の census と対比して切り分ける）。
+    **★訂正3（§12）**: NIMBUS 殿が `d4041b6` で **この 3 件/run は guest abort ではなく
+    host の C++ 例外（`MinecraftUtils::loadFMod()` が投げる `std::runtime_error`）**と確定した
+    ⇒ **自分の 39% 論拠からは外す**（integrity 側の host 例外は 0 件）。
+11. **（§12 追加・jni lane への提案）`nativeSetIntegrityTokenErrorMessage` を登録する**。
+    `jni_support.cpp:160` に `{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加。
+    descriptor は **DEX（`classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;`）が
+    `(Ljava/lang/String;)V` と宣言している**。これで **guest が自分で `GameActivity_finish` を
+    呼べる**（= port の close callback が発火する）ので、§11 の「drop 説」の再検証ができる。
+12. **（§12 追加・jni lane への提案）握手の入口に 1 行ログ**:
+    `MainActivity::requestIntegrityToken`（`main_activity.cpp:202-206`）の入口と
+    `getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityToken")` の成否をログする。
+    これが §12 の命題（「guest が呼んでいない」vs「port 側で失敗」）を直接切り分ける。
 
 ## 詰まっている点 / Blocked
 
@@ -466,3 +590,12 @@ Found hook: GameActivity_finish @ 00007ff6f6b76ff0
    `origin/main` `3613eab`）。今回の commit は **`origin/main` 直上の isolated worktree** 制作的
    ことで作出（自分の前 commit `6bdf740`/`c15ee37` が origin 側にあるため）。
 7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。
+8. **（§12 追加）guest が `requestIntegrityToken` を呼んでいないのか、呼んでいて port 側で失敗して
+   いるのかが未確定**。callback 0 行までは確定지만、その 1 段前の境界は
+   **jni lane（`jni/main_activity.cpp`）-touch が要るので自分は計器を入れられない**。
+   ⇒ 提案 12（入口 1 行ログ）を peer へ送る。
+9. **（§12 追加）`nativeSetIntegrityTokenErrorMessage` を登録したあとの guest の挙動は未計測**。
+   登録は jni lane の作业なので、自分は「登録後に `[quit-trace]` が出るか」だけ實測できる。
+10. **（§12 追加）host heap 走査で見つかった未確定 hit（token 2 個 / error 4 個）は
+    ほぼ linker の `soinfo::symbols` キャッシュ**と推定しているが、**断定はしていない**
+    （邻に printable な文字列が 1 個も無い）。Naming には「ヒット位置の周辺ダンプ」Enhancement が必要。

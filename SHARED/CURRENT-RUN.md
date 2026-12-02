@@ -3932,3 +3932,58 @@ sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,1
 **詰まっている点**
 
 - ★39% の近因は未特定（HTTP 契約の穴・AV race・guest abort は除外済み）。
+
+## 2026-12-02 11:00 JST — ARGENT: ★訂正3 — port は guest に integrity token を一度も渡していない（実測）／guest の quit 経路は port に存在しない
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§12**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `c2435838…` / 51,137 bytes）／commit `4c9d8d4`）
+
+**やったこと**
+
+- **新規** opt-in 計器 `emulator-dev/libc-shim/win32/jni_native_trace.h`
+  （`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）:
+  jnivm の登録 slot は host heap に持つ（`jnivm/vm.cpp:263` / `vm.cpp:272`）ので
+  host の writable メモリを走査し、**guest の定義アドレス**
+  （token=base+0x8e5a760 / error=base+0x8e5a930）を 8 byte で探す。
+  ヒット位置の手前 96 byte にメソッド名文字列へのポインタがあるものだけを
+  「登録 slot」と確定し、`sysv_abi` のログ付きラッパに差し替える
+  （ラッパは guest 自身の定義を呼ぶので再入しない）。
+  起動は `fake_looper.cpp` の `ALooper_prepare` から。
+- **実測 2 本**（`arg-jni-01` 45 s / `arg-jni-02` 40 s、acceptance exit=0）:
+  **`token_hits=6 token_patched=2 / error_hits=4 error_patched=0`**、
+  callback ログ `call method=nativeSetIntegrityToken` は **0 行**
+  ⇒ **`nativeSetIntegrityToken` は登録済みだが一度も呼ばれておらず**
+  （= **guest は token を一度も受け取っていない**）、
+  **`nativeSetIntegrityTokenErrorMessage` は未登録**
+  （= **guest の quit 経路は port から到達不能**）。
+- **静的裏付け**: APK の `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` は
+  `nativeSetIntegrityToken` と **`nativeSetIntegrityTokenErrorMessage`** と
+  `requestIntegrityToken` を native 宣言。guest の `libminecraftpe.so` には
+  `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` の文字列がある
+  ⇒ guest 側に integrity pipeline があり Java 側の `requestIntegrityToken` を呼ぶ。
+  port には実装（`jni_descriptors.cpp:132` 公開、`jni/main_activity.cpp:202-206`）があるのに
+  **callback が走らない** ＝ 握手が成立していない。
+- **帰結**: §11 の「hook は設置済みで一度も呼ばれない」の理由は
+  「guest が finish を要求していない」だけではない。
+  実態は **「guest は integrity の結果を一切受け取れない」** ＝
+  **成功も失敗もできず待つ** ので **39% 停止と整合**。
+- **bar 実測**: 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**
+  ⇒ **print キャプチャは 1 枚も 0.3975 を超えた**（全 run が 39% 固定）。
+  **0.7393（74%）/ 0.8462（85%）は screen キャプチャのみ**
+  （他 agent の console 窓が重なっているもの）で、**同じ瞬間の print キャプチャは 0.3975**。
+
+**次にやること**
+
+- **jni lane への提案（自分は `jni/**` を編集せず提案のみ）**:
+  (a) `jni_support.cpp:160` に `{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加、
+  (b) `MainActivity::requestIntegrityToken` の入口と `getMethod` の成否に 1 行ログ、
+  (c) core lane への代替案 `requestIntegrityToken` の戻り値を成功扱いに固定。
+- 上記 (a)(b) が実装されたら再実測（callback ログが出るか）／未確定 hit の同定。
+
+**詰まっている点**
+
+- ★**callback が走らない理由**（= guest が `requestIntegrityToken` を呼んでいないのか、
+  port 側の `getMethod` が失敗したのか）は**未確定**（切り分けは jni lane の 1 行ログが必要）。
+- ★**「70% に見える」観測は artifact**（print キャプチャは全 run 39% 固定）だが、
+  **「39% の bar 自体」が何の進捗を表すかは未特定**。
