@@ -19,46 +19,75 @@ namespace {
 // ---------------------------------------------------------------------------
 // setjmp / longjmp
 //
-// Bionic x86_64 jmp_buf (struct __jmp_buf_tag, 104 bytes):
+// Bionic x86_64 jmp_buf (struct __jmp_buf_tag, 88 bytes -- the port's own
+// bionic/libc/include/setjmp.h defines _JBLEN 11 for x86_64, i.e. 11 longs):
 //   +0   __jmpbuf: long[8] = rbx, rbp, r12, r13, r14, r15, rsp, ret_rip
-//   +64  __mask_was_saved (int)  -> always 0 here
-//   +72  __saved_mask (32 bytes) -> zeroed
+//   +64  __mask_was_saved (int)
+//   +68  padding
+//   +72  __saved_mask (16 bytes)
+// The buffer is 88 bytes; sigjmp_buf is 96 (_JBLEN + 1 longs).
 // setjmp is a real function: at entry, (%rsp) is our caller's return address
 // and 8(%rsp) is the caller's stack pointer, exactly the glibc layout.
+//
+// CINDER 2026-12-02: this used to zero +72..+104 -- it wrote 104 bytes into
+// the caller's 88-byte jmp_buf.  The guest's PNG writer (libminecraftpe.so
+// +0x13217c20) keeps its jmp_buf at [rbp-0x90] and its stack canary at
+// [rbp-0x30], exactly 96 bytes further up, so the tail of the old write
+// landed on the canary and zeroed it.  The guest's canary check then failed
+// and the client died with exit 134 ("stack protector: canary smashed").
+// The writes are now bounded to the buffer's real size.
 // ---------------------------------------------------------------------------
 
-SHIM_SYSV int api_setjmp(void* env) {
-    __asm__ volatile(
-        "movq %%rbx, 0(%0)\n\t"
-        "movq %%rbp, 8(%0)\n\t"
-        "movq %%r12, 16(%0)\n\t"
-        "movq %%r13, 24(%0)\n\t"
-        "movq %%r14, 32(%0)\n\t"
-        "movq %%r15, 40(%0)\n\t"
-        "leaq 8(%%rsp), %%rdx\n\t"
-        "movq %%rdx, 48(%0)\n\t"
-        "movq (%%rsp), %%rdx\n\t"
-        "movq %%rdx, 56(%0)\n\t"
-        :
-        : "r"(env)
-        : "rdx", "memory");
+static const size_t kJmpBufSize = 88;   // _JBLEN * sizeof(long)
+static const size_t kSigJmpBufSize = 96; // (_JBLEN + 1) * sizeof(long)
+
+// The register save has to happen in the function the guest calls: at its
+// entry (%rsp) holds the guest's return address and 8(%rsp) the guest's
+// stack pointer.  A shared helper would capture its own frame instead.
+#define BIONIC_SETJMP_SAVE(env)                                                   \
+    __asm__ volatile(                                                              \
+        "movq %%rbx, 0(%0)\n\t" "movq %%rbp, 8(%0)\n\t" "movq %%r12, 16(%0)\n\t"  \
+        "movq %%r13, 24(%0)\n\t" "movq %%r14, 32(%0)\n\t" "movq %%r15, 40(%0)\n\t"  \
+        "leaq 8(%%rsp), %%rdx\n\t" "movq %%rdx, 48(%0)\n\t"                        \
+        "movq (%%rsp), %%rdx\n\t" "movq %%rdx, 56(%0)\n\t"                          \
+        :                                                                         \
+        : "r"(env)                                                                \
+        : "rdx", "memory")
+
+// Optional trace: proves which implementation the guest's setjmp@plt reaches.
+static bool setjmp_trace_enabled() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_TRACE_SETJMP");
+        return value != nullptr && value[0] != '\0';
+    }();
+    return enabled;
+}
+
+SHIM_SYSV __attribute__((returns_twice)) int api_setjmp(void* env) {
+    BIONIC_SETJMP_SAVE(env);
     if (env) {
-        uint32_t* saved = reinterpret_cast<uint32_t*>(env);
-        saved[16] = 0; // __mask_was_saved at +64
-        // The __saved_mask area (+68..+87) must NOT be written here.
-        //
-        // Bionic's x86_64 jmp_buf is `long jmp_buf[11]` = 88 bytes, and
-        // bionic's setjmp (savemask=0) only ever writes the 8 registers and
-        // __mask_was_saved - the saved mask area stays whatever the caller
-        // left there (the guest's compiler zeroes it itself).
-        //
-        // Zeroing 32 bytes at env+72 used to run 16 bytes past the end of the
-        // guest's buffer.  The guest's stack canary sits 8 bytes past the
-        // jmp_buf in the guest's frame (env+96 == rbp-0.30), so the zeroing
-        // landed exactly on the canary.  Every guest function that uses
-        // setjmp (for example the libpng based screenshot encoder in
-        // libminecraftpe.so) then failed its own stack check and the guest
-        // died with exit 134 right after the 39% loading splash.
+        // +64 __mask_was_saved, +68 padding, +72..+87 __saved_mask.
+        memset(static_cast<char*>(env) + 64, 0, kJmpBufSize - 64);
+    }
+    if (setjmp_trace_enabled()) {
+        fprintf(stderr, "[setjmp] env=%p ret=%p\n", env, __builtin_return_address(0));
+        fflush(stderr);
+    }
+    return 0;
+}
+
+// bionic's sigsetjmp(env, savemask).  The guest's signal mask is never
+// restored on this port, but the buffer is 96 bytes, so the extra 8 bytes
+// are cleared as well -- and never a byte beyond the buffer.
+SHIM_SYSV __attribute__((returns_twice)) int api_sigsetjmp(void* env, int savemask) {
+    (void) savemask;
+    BIONIC_SETJMP_SAVE(env);
+    if (env) {
+        memset(static_cast<char*>(env) + 64, 0, kSigJmpBufSize - 64);
+    }
+    if (setjmp_trace_enabled()) {
+        fprintf(stderr, "[sigsetjmp] env=%p ret=%p\n", env, __builtin_return_address(0));
+        fflush(stderr);
     }
     return 0;
 }
@@ -79,6 +108,12 @@ SHIM_SYSV __attribute__((noreturn)) void api_longjmp(void* env, int value) {
         : "r"(env), "r"(rv)
         : "rax", "rbx", "rbp", "r12", "r13", "r14", "r15", "memory");
     __builtin_unreachable();
+}
+
+// siglongjmp has longjmp's semantics on this port: the buffer already holds
+// everything the jump needs.
+SHIM_SYSV __attribute__((noreturn)) void api_siglongjmp(void* env, int value) {
+    api_longjmp(env, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +621,14 @@ void add_extras_symbols(std::vector<shimmed_symbol>& list) {
         {"_setjmp", (void*)api_setjmp},
         {"longjmp", (void*)api_longjmp},
         {"_longjmp", (void*)api_longjmp},
+        // CINDER 2026-12-02: the host CRT's __sigsetjmp writes 200 bytes
+        // (64 registers + 8 + a 128-byte signal mask) into the guest's
+        // 96-byte sigjmp_buf and overwrites its stack frame the same way
+        // api_setjmp used to.  The guest's own bionic-ABI implementations
+        // have to win here.
+        {"sigsetjmp", (void*)api_sigsetjmp},
+        {"__sigsetjmp", (void*)api_sigsetjmp},
+        {"siglongjmp", (void*)api_siglongjmp},
         {"mbsrtowcs", (void*)api_mbsrtowcs},
         // ALPHA (Stage 5): closure gap, see the block comment above.
         {"islower", (void*)api_islower},

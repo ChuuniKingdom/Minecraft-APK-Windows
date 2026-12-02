@@ -23,6 +23,8 @@
 #include "sdl3audio.h"
 #endif
 #include "accounts.h"
+#include "activity_thread.h"
+#include "android_stubs.h"
 #ifndef NO_OPENSSL
 #include "ecdsa.h"
 #endif
@@ -51,6 +53,19 @@
 #endif
 #include "fake_looper.h"
 
+std::shared_ptr<Context> Application::contextDelegate;
+
+#ifdef MCPELAUNCHER_NO_XBOXLIVE
+std::shared_ptr<FakeJni::JString> LocalStorageStub::getPath(std::shared_ptr<Context> context) {
+    if (context) {
+        auto dir = context->getFilesDir();
+        if (dir)
+            return dir->getPath();
+    }
+    return std::make_shared<FakeJni::JString>("");
+}
+#endif
+
 void JniSupport::registerJniClasses() {
     vm.registerClass<File>();
     vm.registerClass<ClassLoader>();
@@ -65,7 +80,35 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<HardwareInfo>();
     vm.registerClass<Activity>();
     vm.registerClass<NativeActivity>();
+    vm.registerClass<Application>();
+    vm.registerClass<ActivityThread>();
+    vm.registerClass<AgsdkConfig>();
+    vm.registerClass<HashMap>();
     vm.registerClass<NetworkMonitor>();
+    vm.registerClass<NetworkObserver>();
+    vm.registerClass<Intent>();
+    vm.registerClass<IBinder>();
+    vm.registerClass<View>();
+    vm.registerClass<Window>();
+    vm.registerClass<Insets>();
+    vm.registerClass<WindowInsetsCompatType>();
+    vm.registerClass<LocaleList>();
+    vm.registerClass<Configuration>();
+    vm.registerClass<MotionEvent>();
+    vm.registerClass<KeyEvent>();
+    vm.registerClass<DateTimeHelper>();
+    vm.registerClass<AchievementsClient>();
+    vm.registerClass<PlayGames>();
+    vm.registerClass<HttpResponseMultiplayer>();
+    vm.registerClass<BrazeManager>();
+    vm.registerClass<AppExitInfoHelper>();
+    vm.registerClass<CrashManager>();
+    vm.registerClass<ThermalMonitor>();
+    vm.registerClass<BatteryMonitor>();
+    vm.registerClass<AudioDeviceInfo>();
+#ifdef MCPELAUNCHER_NO_XBOXLIVE
+    vm.registerClass<LocalStorageStub>();
+#endif
     vm.registerClass<MainActivity>();
     // android/util/Log - see android_log.h
     vm.registerClass<AndroidLog>();
@@ -159,10 +202,22 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
     // produced a "Missing native symbol" error on every start.
     registerNatives(MainActivity::getDescriptor(), {{"nativeWaitCrashManagementSetupComplete", "()V"}, {"nativeShutdown", "()V"}, {"nativeStopThis", "()V"}, {"nativeOnDestroy", "()V"}, {"nativeResize", "(II)V"}, {"nativeSetTextboxText", "(Ljava/lang/String;II)V"}, {"nativeBackPressed", "()V"}, {"nativeReturnKeyPressed", "()V"}, {"nativeOnPickImageSuccess", "(JLjava/lang/String;)V"}, {"nativeOnPickImageCanceled", "(J)V"}, {"nativeOnPickFileSuccess", "(Ljava/lang/String;)V"}, {"nativeOnPickFileCanceled", "()V"}, {"nativeProcessIntentUriQuery", "(Ljava/lang/String;Ljava/lang/String;)V"}, {"nativeSetIntegrityToken", "(Ljava/lang/String;)V"}, {"nativeRunNativeCallbackOnUiThread", "(J)V"}}, symResolver);
     registerNatives(NetworkMonitor::getDescriptor(), {{"nativeUpdateNetworkStatus", "(ZZZ)V"}}, symResolver);
+    // The DEX declares all ten StoreListener callbacks twice: a public shape
+    // that the guest's native code calls, and a native shape that also takes
+    // the listener's native pointer.  libminecraftpe.so exports all ten
+    // Java_com_mojang_minecraftpe_store_NativeStoreListener_* symbols, so the
+    // native shapes are registered here against the guest and the public
+    // shapes are implemented by the port (see jni_descriptors.cpp).
     registerNatives(NativeStoreListener::getDescriptor(), {
                                                               {"onStoreInitialized", "(JZ)V"},
+                                                              {"onPurchaseCanceled", "(JLjava/lang/String;)V"},
                                                               {"onPurchaseFailed", "(JLjava/lang/String;)V"},
+                                                              {"onPurchasePending", "(JLjava/lang/String;)V"},
+                                                              {"onPurchasePlatformStoreFailed", "(JLjava/lang/String;Ljava/lang/String;)V"},
+                                                              {"onPurchaseSuccessful", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"},
+                                                              {"onQueryProductsFail", "(J)V"},
                                                               {"onQueryProductsSuccess", "(J[Lcom/mojang/minecraftpe/store/Product;)V"},
+                                                              {"onQueryPurchasesFail", "(J)V"},
                                                               {"onQueryPurchasesSuccess", "(J[Lcom/mojang/minecraftpe/store/Purchase;)V"},
                                                           },
                     symResolver);
@@ -263,6 +318,7 @@ void JniSupport::startGame(ANativeActivity_createFunc* activityOnCreate, void* g
 
     activity = std::make_shared<MainActivity>();
     activityRef = vm.createGlobalReference(activity);
+    Application::contextDelegate = activity;
 
     activity->textInput = &textInput;
     activity->quitCallback = [this]() { requestExitGame(); };

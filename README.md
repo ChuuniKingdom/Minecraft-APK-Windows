@@ -26,10 +26,21 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
-| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。原因候補は 2 系統（**近因は 14:5x JST 時点で未確定**、下記参照）: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45–14:25 JST の再実測で storm は現存と確定** — 現行 build で **≈734 件/s で継続**（ARGUS 殿の `[crash-summary]`: 44,061 件 / 60 s。QUIET 無し run の「61 AV/run」は**印字上限**であって件数ではない）。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」）。さらに **guest の GL timer-query poll spin**（NIMBUS 殿 15:00 JST: `glGetQueryObjectivEXT` が host desktop GL に無く no-op 化 → 永久 poll → 100% CPU spin）は **commit `2c56b97` で EXT→core alias 修正が landing 済み**（ただし A/B では停止不変・下記参照） |
+| guest の進行 | ✅ **main menu 到達**（2026-12-02 / ARGENT 殿）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数が該当。commit `7bdba5a` で修正）、**(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（origin/main は STATIC 19 件 / `storeListener->onStoreInitialized(true)` が無チェック。shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-arg-rel-rc1` で A1-A6 全て PASS、画面は Minecraft main menu（Play / Settings / Marketplace） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
-| guest 入力 | ❌ **A3 PASS / A4 FAIL** — 入力は window に届いているが、guest が 39% で停止しているため反応しない（`post-input diff=0%`） |
+| guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=90%`。`acc-arg-rel-rc1`） |
+
+### リリース（2026-12-02）
+
+- tag: **`v0.1.0-mcpe-menu`**（branch `release/mcpe-menu-2026-12-02`、base は origin/main `7bdba5a`）
+- asset: **`mcpelauncher-client-win64.zip`**（Windows x64 client バイナリ + 起動メモ `RUN.txt`）
+- 起動: `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
+  （例: `--game-dir emulator-dev/android-root/game --data-dir emulator-dev/android-root/data`）
+- **Mojang の著作物（APK・展開済みゲームデータ）は本リポジトリにも release asset にも含まれません。**
+  `apks/` と `emulator-dev/android-root/` を自前で配置してください（README 冒頭の注意書きどおり）。
+- 検証: `emulator-dev/tools/acceptance/acceptance-run.ps1 -Method print`（A1-A6 PASS、main menu 描画、
+  AV 0 件 / canary smash 0 件 / TLS fs base storm 0 件）
 
 ### cmd 11 の解決について
 

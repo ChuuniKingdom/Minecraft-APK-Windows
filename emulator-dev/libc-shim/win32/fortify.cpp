@@ -3,6 +3,7 @@
 // the safe path forwards to the plain operation.
 #include "abi.h"
 #include "path_rewrite.h"
+#include "guest_tcb.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -139,9 +140,97 @@ SHIM_SYSV intptr_t api_read_chk(int fd, void* buffer, size_t count, size_t buffe
     return _read(fd, buffer, static_cast<unsigned>(count));
 }
 
+// --- CINDER 2026-12-02: the guest stack dump at the canary smash ------------
+//
+// The guest's __stack_chk_fail is the only place where the port learns that
+// the guest's stack was smashed, and until now it printed nothing but the
+// message.  Everything needed to localise the smash is still on the stack the
+// guest just left, so the dump below prints it:
+//
+//   guest_caller  the address the guest returns to -- the instruction right
+//                 after the guest's `call __stack_chk_fail`.  It names the
+//                 guest function whose canary check failed.
+//   stack         the raw stack, so the guest's frames can be resolved
+//                 offline against the linker's load-base lines.  The words
+//                 that hold a canary value are marked.
+//   guard_port    the canary the port publishes (guest_tcb::stack_guard()).
+//   guard_fs      the canary the guest reads from bionic's TLS slot 5.
+//                 The two differ => the guest compared two different values
+//                 (a false positive).  They are equal => the value the guest
+//                 saved on its stack was overwritten (real corruption).
+
+// Reads one word if the address is mapped and readable.
+static bool readable_word(uintptr_t address, uintptr_t* out) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) == 0) return false;
+    if (info.State != MEM_COMMIT) return false;
+    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
+    *out = *reinterpret_cast<uintptr_t*>(address);
+    return true;
+}
+
+static void dump_canary_failure(const char* what, void* guest_caller) {
+    const unsigned long long tid = GetCurrentThreadId();
+    const uintptr_t fs = guest_tcb::fs_base();
+    const uintptr_t guard_port = guest_tcb::stack_guard();
+    uintptr_t guard_fs = 0;
+    bool guard_fs_ok = false;
+    // bionic's stack guard lives in TLS slot 5, i.e. at fs + 0x28.
+    if (fs != 0) guard_fs_ok = readable_word(fs + 0x28, &guard_fs);
+
+    volatile char anchor = 0;
+    const uintptr_t sp = reinterpret_cast<uintptr_t>(const_cast<char*>(&anchor));
+
+    fprintf(stderr, "[shim] FORTIFY: %s\n", what);
+    fprintf(stderr,
+            "[shim]   guest_caller=0x%llx tid=%llu sp=0x%llx fs_base=0x%llx tcb=0x%llx\n",
+            (unsigned long long) (uintptr_t) guest_caller, tid, (unsigned long long) sp,
+            (unsigned long long) fs, (unsigned long long) (uintptr_t) guest_tcb::current());
+    fprintf(stderr,
+            "[shim]   guard_port=0x%llx guard_fs=0x%llx (fs_guard_readable=%d) "
+            "repairs=%llu reverify=%llu\n",
+            (unsigned long long) guard_port, (unsigned long long) guard_fs,
+            guard_fs_ok ? 1 : 0, (unsigned long long) guest_tcb::repair_count(),
+            (unsigned long long) guest_tcb::reverify_count());
+
+    // The host stack: the guest runs natively, so its frames are on it.
+    void* frames[32];
+    const USHORT captured = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
+    fprintf(stderr, "[shim]   host backtrace (%u frames):\n", (unsigned) captured);
+    for (USHORT i = 0; i < captured; ++i) {
+        fprintf(stderr, "[shim]     #%u 0x%llx\n", (unsigned) i,
+                (unsigned long long) (uintptr_t) frames[i]);
+    }
+
+    // The raw stack: 128 words, with the canary words marked.
+    fprintf(stderr, "[shim]   stack dump (128 words from 0x%llx):\n",
+            (unsigned long long) sp);
+    for (unsigned i = 0; i < 128; ++i) {
+        const uintptr_t addr = sp + i * sizeof(uintptr_t);
+        uintptr_t value = 0;
+        if (!readable_word(addr, &value)) {
+            fprintf(stderr, "[shim]     sp+%03u 0x%llx: <unreadable>\n", i,
+                    (unsigned long long) addr);
+            continue;
+        }
+        const char* mark = "";
+        if (guard_port != 0 && value == guard_port) {
+            mark = "  <-- GUARD(port)";
+        } else if (guard_fs_ok && value == guard_fs) {
+            mark = "  <-- GUARD(fs)";
+        }
+        fprintf(stderr, "[shim]     sp+%03u 0x%llx: 0x%016llx%s\n", i,
+                (unsigned long long) addr, (unsigned long long) value, mark);
+    }
+    fflush(stderr);
+}
+
 // Stack-protector failure: the guest's canary word was smashed. Bionic aborts;
 // do the same rather than returning into corrupted control flow.
 SHIM_SYSV __attribute__((noreturn)) void api_stack_chk_fail() {
+    // The guest's return address names the function whose canary check
+    // failed: it is the instruction right after the guest's call.
+    dump_canary_failure("stack protector: canary smashed", __builtin_return_address(0));
     fortify_abort("stack protector: canary smashed");
     ExitProcess(134); // not reached; fortify_abort is noreturn by effect
 }

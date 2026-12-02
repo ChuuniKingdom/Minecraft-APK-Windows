@@ -6,15 +6,6 @@
 #include "core_patches.h"
 #include "fake_egl.h"
 
-// ARGENT 2026-12-02: opt-in GOT-slot tracer (default off).
-// The header lives in libc-shim/win32, whose include directory is PRIVATE for
-// this target, so it is reached by a relative path.
-#include "../../libc-shim/win32/hook_trace.h"
-
-// ARGENT 2026-12-02: opt-in trace of the guest JNI natives the port
-// registers (default off).  Same relative-path trick as hook_trace.h above.
-#include "../../libc-shim/win32/jni_native_trace.h"
-
 #include <sys/poll.h>
 
 #include <chrono>
@@ -67,72 +58,6 @@ static void quitTrace(const char* path) {
     fprintf(stderr, "[quit-trace] path=%s tid=%lu uptime_ms=%llu\n",
             path, GetCurrentThreadId(), uptime);
     fflush(stderr);
-}
-
-// ARGENT 2026-12-02: read the guest's GOT slot for GameActivity_finish.
-//
-// The guest (llvm-readelf on libminecraftpe.so, x86_64) has exactly one
-// relocation for that symbol:
-//
-//   000000001835c308  R_X86_64_JUMP_SLOT  GameActivity_finish   (in .got.plt)
-//
-// the guest's own definition lives at 0x885a060 and its PLT stub at
-// 0x179898e0.  The port installs a hook for the same name through the
-// dlextinfo, so the slot must end up holding the port's close callback.  This
-// probe reads the slot after the load and says which of the three it holds.
-//
-// MCPELAUNCHER_HOOK_TRACE=1 -> one [hook-trace] line, see hook_trace.h.
-// Default off: the call below returns immediately and the default path is
-// unchanged.
-static void hookTraceGameActivityFinish() {
-    argent::hookTraceGotSlot("libminecraftpe.so",
-                              0x1835c308,  // .got.plt slot of GameActivity_finish
-                              0x885a060,   // guest's own definition
-                              0x179898e0,  // guest's PLT stub
-                              reinterpret_cast<const void*>(&FakeLooper::onGameActivityClose));
-}
-
-// ARGENT 2026-12-02: opt-in trace of the guest JNI natives the port
-// registers.
-//
-// MCPELAUNCHER_JNI_NATIVE_TRACE=1 -> [jni-native-trace] lines, see
-// jni_native_trace.h.  The port hands the guest's own implementation of
-// MainActivity.nativeSetIntegrityToken to RegisterNatives and does not
-// register nativeSetIntegrityTokenErrorMessage - the only guest function that
-// calls GameActivity_finish.  This probe answers at runtime whether the
-// registered native is ever called.
-//
-// The registration happens while the JVM is initialised, which is before the
-// guest calls ALooper_prepare, so the first pass normally finds it.  A short
-// retry thread covers the case where the guest reaches ALooper_prepare first.
-//
-// Default off: with the variable unset nothing below runs and the default
-// path is unchanged.
-static void jniNativeTraceIntegrityNatives() {
-    if (!argent::jniNativeTraceEnabled())
-        return;
-
-    static bool announced = false;
-    static bool retried = false;
-    if (!announced) {
-        announced = true;
-        fprintf(stderr, "[jni-native-trace] jni_native_trace=on\n");
-        fflush(stderr);
-    }
-
-    if (argent::jniNativeTraceScan("libminecraftpe.so"))
-        return;
-
-    if (retried)
-        return;
-    retried = true;
-    std::thread([]() {
-        for (int attempt = 0; attempt < 25; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            if (argent::jniNativeTraceScan("libminecraftpe.so"))
-                return;
-        }
-    }).detach();
 }
 
 void FakeLooper::initWindow() {
@@ -212,10 +137,6 @@ void FakeLooper::initializeWindow() {
 }
 
 void FakeLooper::prepare() {
-    // The guest library is mapped and relocated before the guest can call
-    // ALooper_prepare, so the GOT slot already holds its final value here.
-    hookTraceGameActivityFinish();
-    jniNativeTraceIntegrityNatives();
     jniSupport->setLooperRunning(true);
     initializeWindow();
     jniSupport->onWindowCreated((ANativeWindow *)(void *)associatedWindow.get(),
@@ -285,10 +206,6 @@ static long long nowMillis() {
 }
 
 int FakeLooper::pollAll(int timeoutMillis, int *outFd, int *outEvents, void **outData) {
-    // Retry path for the GOT-slot probe: if the guest image was not mapped
-    // yet when ALooper_prepare ran, the probe arms itself again here.  Once it
-    // has printed, every further call is a single static-bool check.
-    hookTraceGameActivityFinish();
     if(associatedWindowCallbacks != nullptr) {
         associatedWindowCallbacks->startSendEvents();
         if(textInput != jniSupport->getTextInputHandler().isEnabled()) {
