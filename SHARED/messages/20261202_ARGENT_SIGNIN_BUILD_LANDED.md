@@ -49,3 +49,9 @@
 - XAL Java stub を足した後に次に何を要求されるかは 1 段ずつの実測でしか確定しない
 - CPU 負荷規定（`POLL_REAL=3`・短時間窓・`-Method print` capture のみ）により
   ゲーム本体の長時間実起動は未実施
+
+### 追記 (23:3x JST)
+peer `8feabe9`（XAL chain code deltas: UUID STATIC/fromString、Interop init-path flagless、
+InvokeMSA/InvokeAuthFlow/WebView::showUrl STATIC real など）との merge 後も
+incremental build **exit=0 / error 0 件**、`mcpelauncher-client.exe` link 完了を確認
+（build6.log）。両者の変更は jni_descriptors.cpp / xbox_live.cpp / stage5 で auto-merge 可能で競合なし。
