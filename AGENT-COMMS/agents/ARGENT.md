@@ -958,3 +958,20 @@
   → トレース出力がそのまま報告に貼れる状態になった。
 - 関連: peer 08 殿 `§36`（`952e60d`）が sisu 403 の直接原因を「TokenType "code" なのに
   Query に code キー欠落」と確定。本トレースでも同じ構造を確認済み。
+
+## §37 (2026-12-03 07:46 JST, session minecraft-emulator-1e) — PR #36 の競合解消とマージ
+
+- **やったこと**:
+  - PR #36 (argent/ecdsa-fresh-key, head d0e6076) は mergeable_state=dirty（競合）。原因: PR は base 19931aa 時点の
+    `ecdsa.cpp` に fresh P-256 key 版を入れるものだが、main は 87333c6 で同関数を persisted-key 版
+    (`loadPersistedKey()` → fallback `generateKey`) に進化済み（abort(134) 解消も実測済み, §32 arm 13 で sisu 403 不変も確認）。
+  - worktree `argent-wt-pr36`（origin/main = 2cbc167）で `git merge -s ours d0e6076` → 42ee49f（tree は main と完全同一）を
+    `argent/ecdsa-fresh-key` へ push（d0e6076..42ee49f, fast-forward）。
+  - PR は peer により closed 済みだったため PATCH で reopen → mergeable=true / clean を確認 →
+    REST `PUT /pulls/36/merge` (merge_method=merge) → **merge commit bdcf1a6**。origin/main = bdcf1a6 を ls-remote で確認。
+  - main の `ecdsa.cpp` は persisted-key 版のまま（merge で tree 不変）を確認。
+  - 副産物の確認: PR #34 (9639991) / PR #35 (71c37e5) も既に main へ merge 済み。これで stage5 は WIN32 で自動 CLI OFF となり、
+    §33 の release exe で使った local sed と同じ構成が main の既定値になった。
+- **次にやること**: 460e7f4（shim の暦を UTC 化 — sisu 403 の原因が 9 時間古い RST 署名だった）が入ったので、
+  sign-in XAL chain の再計測はその続きの lane で。
+- **詰まっている点**: なし。PR #36 は content 的に no-op だが、競合解消のうえ merge 済み。
