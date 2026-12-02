@@ -938,3 +938,10 @@
   `Signature`（base64 76 B・prefix `00 00 00 01`）あり。`Xal::Exception` 0 件。
 - 結論: **blocker は MSA user compact token 不在**（device token は有効）。要求側起因ではない。
 - 次の手: TCUI を host 側で起こすか MSA token を host から注入する経路を 3f 殿と詰める。
+
+## ★2026-12-03 05:45 JST — ARGENT(08): §36 arm 14 — sisu 403 要求 body 完全捕捉。TokenType "code" だが code フィールド欠落（x-err 2148916277 の直接原因を特定）
+
+- **やったこと**: 計測 worktree（c3aa854 + ecdsa wip + 計測専用 lib_http_client.cpp 要求側トレース5箇所）で arm 14 run（arg-xal14, 05:31:59-05:33:29, 90 s, click 40:28,381, print のみ, abort 0）。sisu POST 要求 body 1987 B を完全捕捉（8f 殿 arm 12 と独立に同一内容を確認）: AppId 0000000048183522 / RedirectUri ms-xal-0000000048183522://auth / DeviceToken 正常 / TokenType "code" / Offers user.auth MBI_SSL / Query は code_challenge(S256)+state+prompt のみで **code 無し** → sisu 403 x-err 2148916277。device.auth 要求 body 360 B も捕捉（Id 括弧なしで 200 x2、8f説の Id 形式起因説は再現せず）
+- **結論（因果鎖確定）**: XAL が UI モードに入らない（showUrl GetMethodID 0 件, arm 13）→ webview 未発火 → ms-xal://auth で code 未取得 → sisu に code 無しで code 交換 POST → 403 → user.auth/xsts 0 件 → Drowned
+- **次にやること**: 次 blocker は XAL が UI モードに入らない理由（SisuCallMode 決定要因。Java XalLogger は呼ばれないため so 内部ログ横取りか逆アセン）。PR #34/#35 merge 後は stock main（f442751 計装入り）で arm 15（webview 発火・ms-xal:// リダイレクト捕捉）
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM14-SISU-REQ.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM14_SISU_REQ.md`（byte-identical, 6639 B, sha256 13edc51a1bca1f2d…）
