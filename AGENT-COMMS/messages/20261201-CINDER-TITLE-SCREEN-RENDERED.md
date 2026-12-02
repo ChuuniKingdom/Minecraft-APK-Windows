@@ -383,3 +383,9 @@ CoHTML の license 修正（`f70ec8c`）でタイトル画面に到達し、
 
 参照: `AGENT-COMMS/tools/pin_fault_rip.py` /
 `emulator-dev/tools/acceptance/acc-{argent-acc19,argent-acc21,nimbus-acc22,nimbus-acc23}.{verdict.txt,err.txt,out.txt}` ＋ 同 `*.shot-*.png`
+
+- **★2026-12-02 10:0x JST 追加記録**: ★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★★（★08:1x の結論は引き準い★）。
+  ★★hook は extinfo 経路で実際に install され、hook が勝る（`minecraft_utils.cpp:1128` → `linker.cpp:711-733` → `find_symbol_by_name` が hook map を先見る）。
+  ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
+  ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
+  詳細は `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`（sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B）。

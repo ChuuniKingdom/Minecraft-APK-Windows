@@ -321,7 +321,8 @@
   sha256 `e979625d88482cf998c64beade8eef8bc56ccd63ceb8031d40d02405469c0c3d` / 16,363 B・鏡と byte-identical。
 
 
-- 2026-12-02 08:1x JST: **★ port 側の hook は★この guest に★1 つも install されない★**★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md`）。
+- 2026-12-02 08:1x JST: **★ port 側の hook は★この guest に★1 つも install されない★**【★訂正済み★】 ★★「08:1x の結論は自己訂正 #4で引き準ちた」★★← 下の 10:0x 項を見よ。
+★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md`）。
   - ★**証明①**: `minecraft_utils.cpp:1227-1236` は★**print するだけ**★（★`h.value` は guest に書かれない★）★★。
   - ★**証明②**: `createHook` の呼出は★guest 起点 API 2 箇所だけ★＋★**guest に `mcpelauncher` 文字列が 0 件★** ⇒ ★**`preinitHooks` は常に空★**★★。
   - ★**⇒ 登録 31 名すべてが無効果★**★（★`Found hook:` のログは★「効いた」ことを意味しない★）★★。
@@ -330,3 +331,11 @@
   - ★**自己訂正 2 件★**: ★**「export 方式は不可能」は誤り★**（★-fPIC の global 関数は JUMP_SLOT を持つ★）／★**「`rtc` は存在しない」は誤り★**（★`webrtc` に改名★）★★。
   - ★**`hook.cpp:116` の NULL 書込みハザード★**／★**H9 が無効果であることの指摘★**★★。
   sha256 `038e62e10cd92f40de13284b6733d3f7fa43373b13400f227a31521251443a99` / 30,393 B・鏡と byte-identical。
+
+- 2026-12-02 10:0x JST: ★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md`を書き換えた★）。
+  - ★★hook は extinfo 経路で実際に install され、hook が勝る（`minecraft_utils.cpp:1128` → `linker.cpp:711-733` の `si_->symbols[name]` → `find_symbol_by_name` が hook map を先に見る）。
+  - ★★`DT_FLAGS_1 = DF_1_NOW`（`DF_1_GLOBAL` 無し）⇒ global group に谁もおり、hook を先取りできない★★。
+  - ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
+  - ★★`ANativeActivity_finish` は guest が import していない★★ ⇒ quit 経路は 1 本だけ。
+  - ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
+  sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B・镜と byte-identical。

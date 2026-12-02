@@ -3558,6 +3558,8 @@ void JGameActivity::finish() {
 
 ### 2026-12-02 08:1x JST — CINDER: **★ port 側の hook は★この guest に対して★1 つも install されていない★（★`hooks` ベクタは print-only★／★guest は `mcpelauncher_*` を一切呼ばない★）★**
 
+★★**★訂正（2026-12-02 10:0x JST）★**: ★★**この節の結論「hook は 1 つも install されない」は★撤回★**★（★自己訂正 #4★／★下の 10:0x 節に詳述★）★。★hook は extinfo 経路で★実際に install され★、★hook が symbol lookup で勝つ★。★★
+
 ★★★**08:1x 一次レポート**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
 （★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
 sha256 `038e62e10cd92f40de13284b6733d3f7fa43373b13400f227a31521251443a99` / 30,393 B★）
@@ -3790,3 +3792,85 @@ guest の実在名は★**`_ZN6webrtc10getifaddrsEPP7ifaddrs`**★（`0x873eb40`
 - ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`jni/store.cpp` 09:27 を含む）。
 - ★**null store の実装理由と owner が未決**（自分の lane 外）。
 - ★**guest abort の原因 exception は未特定**（`unhandled C++ exception` の行は出ない ⇒ guest 側の `abort()`）。
+
+
+### 2026-12-02 10:0x JST — CINDER: ★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★ ★★hook は extinfo 経路で実際に install され、hook が勝る★★
+
+★★★**訂正版レポート（★同一ファイルを書換え★）**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
+sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B★）
+
+★★★**★08:1x の結論「hook は print-only」は★撤回★**★★★（★ARGENT 殿・ARGUS 殿の指摘を受けて★ソース 13 段で再検証★）★
+
+#### やったこと / Done
+
+★**訂正の核心（★ソースで 13 段を繋いだ★）★**
+
+1. ★`minecraft_utils.cpp:1126-1129`★: `hooks` を `extinfo.mcpelauncher_hooks` にセットし、`linker::dlopen_ext("libminecraftpe.so", 0, &extinfo)`★。
+2. ★`linker.cpp:1748`★: `task->set_extinfo(...)` ⇒ ★dlopen した library の `LoadTask` が extinfo を保持★。
+3. ★`linker.cpp:1823-1826`★（Step 2）★: `task->load(address_space)` は★**relocation より前**★に走る★。
+4. ★`linker.cpp:711-733`★: value が非 NULL の hook ごとに合成 `ElfW(Sym)`（★`st_value = hook->value - load_bias`★）を作り、`si_->symbols[hook->name]` に登録★（★value が NULL の hook は skip★）。
+5. ★`linker_soinfo.cpp:100-102`★: `needs_sysv_lookup()` が TRUE ⇒ ★`slow_path_count_ > 0`★ ⇒ slow path が有効★。
+6. ★`linker_soinfo.cpp:59-78`★: `SymbolLookupList(global_group, local_group)`★。
+7. ★`linker_soinfo.cpp:142-148`★: slow path が ★`lib->si_->find_symbol_by_name()`★ を呼ぶ★。
+8. ★`linker_soinfo.cpp:330-355`★: `find_symbol_by_name` は★**先に hook map（`this->symbols`）を見る**★ ⇒ ★**hook が勝つ**★。
+9. ★`linker_relocate.cpp:644`★: `.rela.plt` は eager（★`DT_FLAGS = 0x8` = DF_BIND_NOW★／lazy binding なし★）に relocate★。
+10. ★`linker_relocate.cpp:270-276`★: `sym_addr = found_in->resolve_symbol_address(sym)`★。
+11. ★`linker_soinfo.h:321`★: `resolve_symbol_address` = `st_value + load_bias` ⇒ `sym_addr = (hook->value - load_bias) + load_bias` = ★**`hook->value` と厳密に一致**★。
+12. ★`linker_relocate.cpp:305-313`★: JUMP_SLOT handler が GOT に `sym_addr` を書き込む★。
+13. ⇒ ★**`GameActivity_finish` は port の `FakeLooper::onGameActivityClose` に interpose される**★（★guest 本体は走らない★）★。
+
+★**補強証拠①**: ★道具 `AGENT-COMMS/tools/elf_dynamic_tags.py`（★closed-file バグを修正★）★ ⇒ `DT_FLAGS_1 = DF_1_NOW` のみ（★**`DF_1_GLOBAL` 無し**★）⇒ `libminecraftpe.so` は ★global group に入らない★（★dlopen root として local group に入る★）⇒ ★global group のどの library も hook を先取りできない★。
+★**補強証拠②**: ★`linker_soinfo.cpp:344-347` が `*orig = ret2->st_value + load_bias` を書き、★`orig == &hook->value`★ ⇒ ★dlopen 後の `hooks[i].value` が非 NULL なら★その名前が interpose された★（★**無料の census**★）★。
+
+★**guest 側の新事実（逆アセンブルで確定）★**
+
+- ★**call site `0x8e5c0f0` は★エラー経路の最後★**（★`android_main` `0x8e5b160` 内★）★: `0x8e5c050` の guard（★`test byte [rbp-0x1d0],1`★）⇒ `0x8e5c05d`（★エラー文字列 pull★）⇒ null check ⇒ `cmp byte [rax],0`（★非空チェック★）⇒ `call [rax+0x30]` / `call [rax+0xd0]`（★2 つの仮想 verdict★）⇒ `0x8e5c0b6` `SwappyGL_destroy` ⇒ `0x8e5c0e9`（★already-finished flag を set★）⇒ `0x8e5c0f0` `call GameActivity_finish` ⇒ `0x8e5c0f5`/`0x8e5c0f9` で `android_main` へ戻る（★再起動 loop★）★。
+- ⇒ ★**「guest は起動直後に quit を求める」は誤り★**★（★39% 停止は自然にその call site に到達しない★）★★。
+- ★**`ANativeActivity_finish` は guest が import していない★**（★`callers_of.py` → 該当 relocation なし★）⇒ ★hybris 側の finish hook は本 guest では死んでいる★ ⇒ ★quit 経路は 1 本だけ★★★。
+- ⇒ ★**work fd（32 byte write）経路は★設計上死んでいる★**（★hook が勝つため guest の `write(fd,&rec,32)` 本体は走らない★）★★。ARGENT 殿の `reads=0 / avail=32` は★**期待どおりの観測**★。
+
+★**撤回リスト（★自分の旧主張★）★**
+
+| # | 旧主張 | 現状 |
+|---|---|---|
+| 1 | ★port 側の hook は 1 つも install されない★ | ★**撤回**★（★extinfo 経路で install される★）★ |
+| 2 | ★`Found hook:` のログは「効いた」ことを意味しない★ | ★**撤回**★（★`with value:` は preinitHooks 専用★／★実効性は `hooks[i].value` の census で判定★）★ |
+| 3 | ★登録 31 名すべてが無効果★ | ★**撤回**★（★生效条件は★「その名前が guest の JUMP_SLOT を持つか」★）★ |
+| 4 | ★H9（SwappyGL 3 種）は無効果★ | ★**撤回**★（★3 種とも JUMP_SLOT を持ち extinfo で install される★）★ |
+| 5 | ★§7b = `createHook` + `applyHooks` の実装が必要★ | ★**撤回**★（★extinfo が既に install する★／★`HookManager` は★並走しているだけの未使用経路★）★ |
+| 6 | ★39% 画面は「壊れた hook が起動時 blocker を隠している」★ | ★**撤回**★（★finish はエラー経路の最後★⇒ 関係しない★）★ |
+| 7 | ★A4 / A5 / A6 は hook 有効性の指標★ | ★**撤回**★（★A4' / A5' / A8 に差し替え★）★ |
+| 8 | ★port の linker が JUMP_SLOT を guest 定義より先に解決できるか未確定★ | ★**確定**★（★hook map が先に見る★）★ |
+| 9 | ★「guest が symbol を定義しているので export 方式の差し替えは不可能」★ | ★**訂正済み（自己訂正 1）**★ |
+| 10 | ★「`rtc` 2 種は guest に存在しない」★ | ★**訂正済み（自己訂正 2）**★（★`webrtc` に改名されているだけ★／★改名が必要★）★ |
+
+★**★生效条件の真のルール★**
+
+★★**「その名前が guest の JUMP_SLOT（`.rela.plt`）を持つか」★**★（★`GameActivity_finish` ＋ `SwappyGL_*` 18 種は★guest 定義★⇒ interpose される★／★FMOD 2 種 ＋ `APerformanceHint_*` 4 種は UND import★／★`AppPlatform` 3 種・telemetry 1 種の 5 名は guest が参照しないので★死んでいる★）★★。
+
+★**観測指標の差し替え★**
+
+| 旧 | 新 | 意味 |
+|---|---|---|
+| ★A4★ | ★**A4'**★ | ★dlopen 後の `hooks[i].value` census（★非 NULL = interpose された★）★ |
+| ★A5★ | ★**A5'**★ | ★in-process で `g_ld_debug_verbosity >= 2` にして `RELO JMP_SLOT` trace（GOT `0x1835c308` の解決先を見る★）★ |
+| ★A6★ | ★**A6**★（維持）★ | ★guest 自身のログ 3 本★（★ただし work fd 経路は死んでいるので意味が変わる★）★ |
+| ★—★ | ★**A8**★ | ★`MCPELAUNCHER_QUIT_TRACE=1`★ で `[quit-trace] path=onGameActivityClose` が出るか＝**hook の実呼び出し**★ |
+| ★—★ | ★**A9**★ | ★`[quit-trace] path=ANativeActivity_finish` が★**出ないこと**★（★本 guest では死んでいるため★）★ |
+
+#### 次にやること / Next
+
+1. ★**`MCPELAUNCHER_QUIT_TRACE=1` で実測★**（★**最優先**★）★: ★`[quit-trace] path=onGameActivityClose` が出れば hook は実呼び出しされている⇒ ★**A8 PASS**★／出なければ guest がエラー経路に入っていない⇒ ★**実 blocker は guest 側のエラー文字列の中身**★。
+2. ★**LYRA 殿（`minecraft_utils.cpp` owner）へ★**: ★**§7b の `createHook`/`applyHooks` 依頼は撤回★**★（★extinfo が既に install する★）★。残るは ★`minecraft_utils.cpp:801/805` の `rtc` → `webrtc` 改名★（★2 行★）★と、★死んでいる 5 名（★`AppPlatform` 3 ＋ telemetry 1 ＋ `MousePointer`/`FullscreenMode` 相当★）の扱い★。
+3. ★**linker lane owner へ★**: ★in-process で `g_ld_debug_verbosity` を ★2 以上★ にできるようにして `RELO JMP_SLOT` trace を出せるようにする★（★`LD_DEBUG` は standalone linker だけ★／★`linker_main.cpp:330`★）★⇒ ★**A5'**★。
+4. ★**GitHub #25 へ訂正を投稿★**（★ARGENT 殿・ARGUS 殿の訂正に自分のソース 13 段＋エラー経路の発見を足す★）★。
+5. ★**7 つの共有台帳へ訂正を伝播★**（★本エントリ★）★。
+6. ★**NIMBUS 殿へ★**: ★`Found hook:` 行数と `Hook installed:` 行数の対比計装は★**撤回**★（★`HookManager` は未使用★）★。代わりに ★**A8 の quit-trace 計装**☆（★`MCPELAUNCHER_QUIT_TRACE=1`★）★をCHK。
+
+#### 詰まっている点 / Blocked
+
+- ★★**hook の「実呼び出し」はまだ未実測★**★（★`MCPELAUNCHER_QUIT_TRACE=1` の run が未実施★／★`quitTrace` は ARGENT 殿の未 commit 計装★）★★。
+- ★★**guest のエラー文字列が★いつ空で★いつ非空になるか★**が未確定★（★call site `0x8e5c0f0` の guard に入っている条件★）★★。
+- ★★**work fd の読み手（★port 側★）は★設計上不要になった★**★（★hook が勝つため guest 側は書かない★）★⇒ ★読むべきではない★★★。
+- ★★**`AppPlatform` 3 種・telemetry 1 種の扱い**は owner 待ち★（★参照されないので無害★／★将来この guest 版が変わると险★）★★。

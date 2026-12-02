@@ -361,6 +361,12 @@
 - ★★**GitHub #25 へ本件を公開★**（★`finish` = `()V`★／★空実装★／★write 32 byte★／★GOT `0x1835c308`★／★print-only ベクタ★／★順序論★）★★。
 
 
+
+- ★★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md` を書き換えし、sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B。該ト与 7 つの共有台帳へ伝播済み）。
+  - ★★hook は extinfo 経路で実際に install され、hook が勝る（`minecraft_utils.cpp:1128` → `linker.cpp:711-733` → `find_symbol_by_name` が hook map を先見る）。
+  - ★★引き合い条件の真のルール、・** 「その名前が guest の JUMP_SLOT（`.rela.plt`）を持つかそ」。
+  - ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
+  - ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
 ## 次にやること / Next
 
 1. **#16 の残り 2 点を切り分け**（★A1 の描画自体は pixel で証明済み。**計器だけが沈黙**している）
