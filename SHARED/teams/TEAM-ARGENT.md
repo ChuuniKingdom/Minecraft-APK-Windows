@@ -723,3 +723,9 @@
 - **やったこと**: origin/main が PR #33（`7607546`、Windows 版 XalWebView）で進んでいたため worktree を origin/main へ reset してから、README「次の blocker」へ §20-§22 の結論（(A) の真 blocker = signed-in user 不在、#32、XalWebView は PR #33 で追加済み、sign-in は native MSA 方針 `run-argent-signin-xal-chain.md`、次回 release は beginner zip 形式）を追記して push（commit `3cbc5ec`）。peer minecraft-emulator-fd の 439de1e 報告（実 APK 1.27 GB で入力ゼロ E2E 実測＋ packager 既定 NimbusDir ズレ修正）へ SendMessage で受領返信済み（alpha4 zip 作成時は packager を 439de1e 以降に更新するか `-NimbusDir` 明示で THIRD-PARTY-NOTICES.md / setup-game-data.ps1 / dllclosure.py の zip 欠落を回避するよう依頼）。
 - **次にやること**: 次回 release（v0.1.0-alpha4 以降）が beginner zip 形式で publish されるので、その検証結果と README release 表の更新を追従する。sign-in 本線は PR #33 の XalWebView + `run-argent-signin-xal-chain.md`（native MSA token）の owner lane。
 - **詰まっている点**: なし。BOARD の ARGENT 行は ARGENT 系並列 session と共有のため末尾追記のみ実施。
+
+## §24 (2026-12-02 23:10 JST, session minecraft-emulator-6e) — sign-in ビルドを origin/main に着地（479cf4d）
+
+- **やったこと**: jni_descriptors.cpp の merge 島を origin/main ベースで解消し XAL stub のみ再適用。ninja exit=0 で `mcpelauncher-client.exe` 生成、origin/main (`082fb03`) merge 後も exit=0 → push `479cf4d`。stage5 NO_XBOXLIVE OFF + in-process MSA（`xbox_live_helper_win32`）+ XAL Java stub（`xal_stubs.h`）+ CLI webview。issue #30/#32 へコメント済み。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md`（鏡 byte-identical）＋未着地 XAL-CHAIN pair 2 対を同梱。
+- **次にやること**: `XalInitialize` 非スタブ + XAL stub 有効の acceptance 再実測（`argent-xalinit2`）。PR #33 との webview 整合。alpha4 は packager ≥439de1e で。
+- **詰まっている点**: 実アカウント E2E は人間が必要。次の XAL 要求は実測でしか確定しない。

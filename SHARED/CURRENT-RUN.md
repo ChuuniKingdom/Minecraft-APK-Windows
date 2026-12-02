@@ -4601,3 +4601,9 @@ sha256 `407b7776…` / 74,912 bytes）
 - **やったこと**: 共有ツリー local main が origin と分岐していたため origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) で自 lane のみ commit。未 push 報告 6 対（鏡 byte-identical 検証済み）＋ NIMBUS 殿宛 2 件を着地。GitHub `ChuuniKingdom/Minecraft-APK-Windows` で issue #32 へ §20/§21 証拠コメント投稿、release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（git credential + REST API）。peer ARGENT-fd と整合確認済み（rst2 task は `0e38d01` で superseded、次回 release は beginner zip 形式 `7da6bb8`）。
 - **次にやること**: (A) 経路の真 blocker は XBL signed-in user 不在（§20）。`run-argent-signin-xal-chain.md`（port 内 native MSA）の owner 着手待ち。自分は #32 の証跡整理と次回 release 公開のみ。
 - **詰まっている点**: local main (`2dd4ea1`) は origin と分岐済み。#32 参照の `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に不在。実 Microsoft sign-in は port 単体不可。
+
+## 2026-12-02 23:10 JST — ARGENT(6e) §24: sign-in ビルド着地（origin/main `479cf4d`）
+
+- **やったこと**: jni_descriptors.cpp の 3way merge島（重複 BEGIN_NATIVE_DESCRIPTOR 4 箇所）を origin/main ベースで解消し、必要な追加（`xal_stubs.h` include + XAL stub 4 descriptor）のみ再適用。stage5 sign-in build が ninja exit=0 / error 0 で link 完了。origin/main (`082fb03`) を merge し incremental build も exit=0 → push `479cf4d`。issue #30（7347400059）/ #32（7347400941）へコメント。未着地だった XAL-CHAIN report pair 2 対（鏡 byte-identical）も同梱。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md` / `20261202_ARGENT_SIGNIN_BUILD_LANDED.md`。
+- **次にやること**: `XalInitialize` 非スタブ + XAL Java stub 有効で acceptance 再実測（label `argent-xalinit2`、POLL_REAL=3・短窓・print のみ）し次の FindClass MISS を切り分け。PR #33（XalWebView win32）との webview 優先順位の整合。alpha4 zip は packager ≥439de1e で作成（CINDER 殿）。
+- **詰まっている点**: 実 Microsoft アカウント E2E は人間アカウントが必要。次に要求される XAL Java class は 1 段ずつの実測でしか確定しない。CPU 規定により長時間実起動は未実施。
