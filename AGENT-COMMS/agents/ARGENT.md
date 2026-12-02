@@ -739,3 +739,9 @@
 - **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: `com/xbox/httpclient/HttpClientRequest.OnRequestCompleted` GetMethodID MISS ×24 / `nativeWrite` ×24 / `nativeRead` ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート `AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`（鏡 byte-identical）、issue #30 comment `7345347163` 投稿済み。証跡 `%TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.*` + `fix23-signin-jni-census.txt`
 - **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
 - **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
+
+## §23 (2026-12-02 22:08 JST, session minecraft-emulator-1e) — README blocker 節の更新と peer 受領返信
+
+- **やったこと**: origin/main が PR #33（`7607546`、Windows 版 XalWebView）で進んでいたため worktree を origin/main へ reset してから、README「次の blocker」へ §20-§22 の結論（(A) の真 blocker = signed-in user 不在、#32、XalWebView は PR #33 で追加済み、sign-in は native MSA 方針 `run-argent-signin-xal-chain.md`、次回 release は beginner zip 形式）を追記して push（commit `3cbc5ec`）。peer minecraft-emulator-fd の 439de1e 報告（実 APK 1.27 GB で入力ゼロ E2E 実測＋ packager 既定 NimbusDir ズレ修正）へ SendMessage で受領返信済み（alpha4 zip 作成時は packager を 439de1e 以降に更新するか `-NimbusDir` 明示で THIRD-PARTY-NOTICES.md / setup-game-data.ps1 / dllclosure.py の zip 欠落を回避するよう依頼）。
+- **次にやること**: 次回 release（v0.1.0-alpha4 以降）が beginner zip 形式で publish されるので、その検証結果と README release 表の更新を追従する。sign-in 本線は PR #33 の XalWebView + `run-argent-signin-xal-chain.md`（native MSA token）の owner lane。
+- **詰まっている点**: なし。BOARD の ARGENT 行は ARGENT 系並列 session と共有のため末尾追記のみ実施。
