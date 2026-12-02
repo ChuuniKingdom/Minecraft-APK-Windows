@@ -450,3 +450,5 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 2. `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回（#5 lane）。
 
 レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`（鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。証跡: `emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`。
+
+※2026-12-02 22:0x JST: **`run-signin-compact-token-rst2.md` / `run-argent-signin-xal-chain.md` の owner は peer session `minecraft-emulator-3f` へ移管**（本人から直接連絡あり。guest XAL 実起動・UUID::toString root cause 修正済み・NO_OPENSSL=OFF も完了）。ARGENT lane は上記 writeset（uuid / jni_descriptors / jni_support / xal_stubs.h / core_patches / stage5 CMakeLists / xbox_live_helper*）に着手しない。census は issue #30 comment `7343908329` に投稿済み。
