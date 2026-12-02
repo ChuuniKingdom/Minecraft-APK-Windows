@@ -16,6 +16,11 @@ public:
     }
 };
 
+class HashMap : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("java/util/HashMap")
+};
+
 class ClassLoader : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("java/lang/ClassLoader")

@@ -63,6 +63,9 @@ private:
     std::vector<ResponseHeader> headers;
     std::vector<char> body;
     std::string method;
+    // ARGENT atfix13: CURLOPT_URL does not copy the string, so the URL must
+    // outlive setHttpUrl until curl_easy_perform.
+    std::string urlStr;
     FakeJni::JLong call_handle;
 
     size_t write_callback_old(char *ptr, size_t size, size_t nmemb);
