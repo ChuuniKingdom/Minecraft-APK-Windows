@@ -770,3 +770,280 @@ ARGENT 殿の報告 §5 は「hook ベクタは印字されるだけで、
 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
 　　　sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`（NIMBUS 殿 build / 06:26）
 　　　guest base `0x1d3cb540000`、73 スレッド、合計 2.66 コア
+
+---
+
+## 13. ★ 実行時 falsification ＋ 制御 A/B（2026-12-02 10:20 JST 時点）
+
+### 13.0 サーバ側の指定に対する答え（先に結論）
+
+| 指定 | 結果 | 根拠 |
+|---|---|---|
+| (1) 停止中の CPU 実測 | **済**（§5〜§12。CPU spin は近因でない／bar 停止は別問題） | census 73 スレッド 2.66 コア |
+| (2) TLS fs base storm 再実測 | **済**。★**「1 件/run」はアーティファクトと判明**（§13.6） | `MCPELAUNCHER_FS_CANARY_PATCH=0` で 400〜660 faults/s |
+| (3) 制御 A/B | **済**。★**新規 blocker を発見**（§13.4/§13.5） | 7 アーム表 |
+| 助言 `getClassLoader` | **正しい（現行ツリーで既に実装・解決済み）**（§13.2） | JNI_TRACE で `getClassLoader` 解決を確認 |
+
+### 13.1 ★ Play Integrity 仮説の撤回（自分の §11.4 の因果主張を撤回する）
+
+**§11.4 の「Play Integrity チェーンが 39% 停止の原因である」は撤回する。**
+§11.4 の表自体は「guest に無い API を port が実装している／していない」という
+**無害な状況の記録**として有効だが、**因果ではない**。
+
+| 証拠 | 結果 |
+|---|---|
+| 静的: guest の DEX の `com/mojang/minecraftpe/PlayIntegrity` | `nativePlayIntegrityComplete` を**持たない**（`AGENT-COMMS/tools/lyra_dex.py --class` による実測） |
+| 静的: guest の `libminecraftpe.so` | `startPlayIntegrityCheck` 文字列**なし** |
+| ★実行時: JNI_TRACE（run10, 9038 行）の全走査 | **`requestIntegrityToken` の呼び出し 0 回** |
+
+⇒ guest は host に integrity token を要求していない。
+**Play Integrity は 39% 停止の経路上に無い**（§11.4 の #2/#3/#4 は
+「port が存在しない API を登録している」ことの帰結であり、
+`nativeInitializeXboxLive` と同じ無害な系統）。
+
+★残る §11 の観測（guest の android_main が cond_wait で永久停止、
+起動直後に guest abort 3 件、finish 遭到）は**§11 の測定結果として有効**。
+ただし §13.5 の canary smash とは**別物**である（両ビルドに共通 vs 新規）。
+
+### 13.2 ★ ユーザー助言 `getClassLoader()` の runtime 検証 → **正しい（実装済み・解決済み）**
+
+JNIVM_TRACE ビルド（run10）のログ:
+
+```
+116: Found symbol, Class=`java/lang/Class`, Method=`getClassLoader`, Signature=`()Ljava/lang/ClassLoader;`
+117: Call Member Function Class=`java/lang/Class` Method=`getClassLoader` ...
+616: Found symbol, Class=`android/content/Context`, Method=`getClassLoader`, ...
+617: Call Member Function Class=`com/mojang/minecraftpe/MainActivity` Method=`getClassLoader` ...
+     → `java/lang/ClassLoader.findClass` ×24 / `loadClass` ×9 すべて解決
+```
+
+- `GetMethodID(..., "getClassLoader", "()Ljava/lang/ClassLoader;")` は**解決する**。
+- `Failed to initialize JavaClassLoader` は**現行ビルドのログに出ない**
+  （既存実装で解消済み）。
+- 判定: **助言は正しい**＝「ClassLoader 初期化失敗」を原因候補から**排除**できる。
+- ★**ただし「bar が 39.7% を超える／title 画面到達」は未達**（§14 の全走査でも
+  ground truth は最大 0.4030）。⇒ この助言は**十分条件ではない**
+  （ClassLoader は「原因候補の消却」には効くが、停止の直接原因ではない）。
+
+### 13.3 guest→host JNI 呼び出し全列（run10 / 9038 行 / 全走査）
+
+| 呼び出し | 回数 | 呼び出し | 回数 |
+|---|---|---|---|
+| `MainActivity.tick` | 4013 | `Store.getRealmsSkuPrefix` | 7 |
+| `MainActivity.getFreeMemory` | 4015 | `Store.getStoreId` | 3 |
+| `MainActivity.isChromebook` | 28 | `Store.receivedLicenseResponse` | 1 |
+| `ClassLoader.findClass` | 24 | `Store.hasVerifiedLicense` | 1 |
+| `ClassLoader.loadClass` | 9 | `Store.getExtraLicenseData` | 1 |
+| `File.getTotalSpace` | 9 | `HttpClientRequest.<init>` | 4 |
+| `hasWriteExternalStoragePermission` | 6 | `setHttpUrl` | 4 |
+| `getUsableSpace` | 5 | `setHttpMethodAndBody` | 4 |
+| `getPlatformDpi` | 4 | `doRequestAsync` | 4 |
+| `getMemoryLimit` | 3 | `setHttpHeader` | 12 |
+| `getClassLoader` | 3 | `getResponseCode` | 1 |
+| `supportsSizeQuery` | 2 | `getNumHeaders` | 12 |
+| `runNativeCallbackOnUiThread` | 2 | `getHeaderNameAtIndex` | 11 |
+| `getInternalStoragePath` | 2 | `getHeaderValueAtIndex` | 11 |
+| `getApplicationContext` | 2 | `getResponseBodyBytes()V` | 1 |
+
+- **HTTP は 4 本**（`setHttpUrl` ×4）: discovery / OneCollector ×2 / openid-configuration。
+  port 側ログで URL も確認（`lib_http_client.cpp` の無条件 `Log::trace`）:
+  `https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/1.26.62`
+  `https://self.events.data.microsoft.com/OneCollector/1.0/` ×2
+  `https://authorization.franchise.minecraft-services.net/.well-known/openid-configuration`
+- **jnivm が placeholder 化した未解決 symbol**（＝guest がそのクラスを欲しがった証拠）:
+  `android/content/res/Configuration` ×17、**`com/mojang/minecraftpe/CrashManager` ×3**、
+  `com/google/android/gms/games/PlayGames` ×1、`com/mojang/minecraftpe/MainActivity` ×1。
+  ★`Configuration` ×17 は §8b の `getLocales` 論点と整合（型不一致の穴は未解決）。
+- ★**`Store.getRealmsSkuPrefix` ×7 / `getStoreId` ×3 は null object ではなく
+  正常な解決**（peer の non-null store 修正が効いている証拠。NIMBUS 殿が
+  観測した `FindClass Invalid` ×8 は本ツリーでは 0）。
+- ★**Trace 語彙に「Call Native Function」は無い**（実在するのは
+  `Call Member Function` / `Call Static Function` / `Found symbol,` /
+  `Constructed Unresolved symbol,` / `Unresolved symbol,` /
+  `Invoked Unknown Field Getter` / `FindClass` のみ）。
+  ⇒ **「native 呼び出しのログ行が無い」ことは「native が呼ばれなかった」証拠にならない**
+  （§13.5 の議論でこれが効く）。
+
+### 13.4 ★ 制御 A/B（7 アーム・hash アンカー付き）
+
+| # | run | binary (sha256) | 条件 | 結果 |
+|---|---|---|---|---|
+| A | run12 | `a01ee6a5…bd839`（06:26:49 build） | 既定 | **30 s 生存**。stdout 2068 行 / FakeEGL 1954 行 / **canary smash 0 件**。guest abort 3 件（tid=44028） |
+| B | run16 | `a01ee6a5…bd839` | `MCPELAUNCHER_FS_CANARY_PATCH=0` | **20 s 生存**（ランナーが停止）。canary smash 0 件。★`tls_faults=1000` milestone 到達（t=2.4 s, repairs=999） |
+| C | run11 | `613c4432…43a3`（10:13:15 build, trace 無し） | 既定 | **exit 134** + `[shim] FORTIFY: stack protector: canary smashed`（~2 s, tid=4424） |
+| D | run13 | `613c4432…43a3` | `https_proxy=http://127.0.0.1:1`（応答を遮断） | **exit 134** + canary smash（tid=20600）。★`Response: code:` 行が**出ない**＝応答未着 |
+| E | run10 | `329f1b60…c4380`（10:08:37 build, **JNIVM_TRACE 有効**） | 既定 | **exit 134** + canary smash（tid=43604）。stdout 9039 行（trace 全量） |
+| F | run14 | `613c4432…43a3` | `MCPELAUNCHER_CRASH_TRACE=1` | **exit 134** + canary smash（tid=32416）。★`faulting stack` ダンプ**なし** |
+| G | run15 | `613c4432…43a3` | `MCPELAUNCHER_FS_CANARY_PATCH=0` | **exit 134** + canary smash（tid=30052）。★`tls_faults=1000` milestone（t=1.6 s, repairs=999） |
+
+**一意に言えること**
+1. ★**canary smash は 06:26 ビルドには無く（A/B）、現行ツリーでは 4/4（C・D・F・G）。**
+2. ★**JNIVM trace は原因ではない**（C と E が同じ症状）。
+3. ★**HTTP 応答経路は除外**（D: 応答が届かない条件でも再現）。
+4. ★**fs-canary パッチ機構も除外**（G: パッチを無効にしても再現）。
+5. ★**canary path は crash_trace の例外ハンドラを素通りする**
+   （`fortify.cpp` → `fortify_abort()` → print 後に `ExitProcess(134)`）。
+   だから `MCPELAUNCHER_CRASH_TRACE=1`（F）でもスタックダンプが出ない
+   ＝ **guest スタックを撮るには別の計装が要る**（§13.7 参照）。
+6. ★**good arm も同じ guest abort 3 件を出す**（`code=0x20474343`・同一 rip）
+   ⇒ abort 自体は tree 非固有、**smash だけが tree 固有**。
+
+### 13.5 ★ 新規 blocker: 現行ツリーは guest stack canary smash で自滅する
+
+**症状**: `[shim] FORTIFY: stack protector: canary smashed` → exit 134。
+**発生位置**: **guest 側**（bionic の `__stack_chk_fail` が
+`emulator-dev/libc-shim/win32/fortify.cpp` の `api_stack_chk_fail` に
+着地して `fortify_abort("stack protector: canary smashed")`）。
+
+**除外できた原因（上記 2/3/4）**。残る原因を 2 系統に分ける:
+
+- **(A) guest の実際のスタック破壊**（buffer overrun 等）
+- **(B) canary の「読み値」が関数の入口と出口で違う**（偽陽性）
+  - guest の `__stack_chk_guard` は fs:0x28 にある。
+  - port は guest の fs を自前の TCB に向け、異常時に**修復（repair）**する
+    （`guest_tcb.cpp`）。修復が起きると **fs base が変わる**。
+  - 入口（prologue）と出口（epilogue）の読出の間に修復が起きれば、
+    guard の値が変わる ⇒ **偽の canary smash**。
+  - ★この系統は `MCPELAUNCHER_FS_CANARY_PATCH=0`（G）でも成立する
+    （パッチは canary の fault を**隠す**だけで guard を安定化しない）。
+  - ★good arm も `fs_base=0x0 tcb=… repairs=1 tls_faults=1` を出すので
+    修復機構は**両ビルドに存在する**。違うのは**smash に到達するかどうか**。
+
+**★good arm と現行ツリーの差分（= 疑いリスト、7 ファイル）**
+06:26 build と 10:13 build の間に編集された live ツリーのソース:
+
+```
+07:31  mcpelauncher-client/src/jni/android_log.h
+07:31  mcpelauncher-client/src/jni/lib_http_client.cpp     ← 偽 HTTP クライアント本体
+09:06  jnivm/src/jnivm/internal/jValuesfromValist.cpp      ← SysVWalk の 'L' 修正（引数 marshalling）
+09:26  mcpelauncher-client/src/jni/store.h
+09:27  mcpelauncher-client/src/jni/store.cpp                ← non-null store
+09:29  mcpelauncher-client/src/jni/jni_descriptors.cpp
+09:30  mcpelauncher-client/src/jni/jni_support.cpp
+```
+
+- ★**現行ツリーは HTTP 経路を実際に通る**（`URL:` 4 本・`Response: code: 200`）が、
+  **good arm は HTTP を 1 本も始めていない**（`HttpClient` 4 行のみ、`URL:` 0 行）。
+  ⇒ 「smash は HTTP 到達と共起」だが、**D アームで応答経路は除外済み**なので、
+  候補は「リクエスト開始まで」or「HTTP とは無関係な別の新到達点」。
+- ★**jnivm の `SysVWalk` 'L' 修正（09:06）は引数 marshalling を変える**ため
+  疑い度が**最も高い**。`jValuesfromValist.cpp:97-111` を読むと、
+  修正は「クラス名を 1 引数として消費してしまう」バグを直している
+  （= 修正前は `com/example/Class` の 1 文字ずつを引数として消費し、
+  **以降の引数が jvalue ベクトルの別 slot に入っていた**）。
+  ★**この修正自体は正しいが、修正前の挙動に依存していた箇所が
+  壊れた可能性は残る**（特に host→guest 呼び出し側の再構築）。
+- ★**guest 側の `nativeWrite` は除外**:
+  `libHttpClient.Android.so` の
+  `Java_com_xbox_httpclient_HttpClientResponse_00024NativeOutputStream_nativeWrite`
+  （vaddr **0x35f09**、size 0x1e4）を逆アセンブルした結果、
+  **固定長スタックバッファへのコピーは無い**（canary は `[rbp-0x30]`）。
+  実体は「登録済み write function への転送」だが、
+  **ポートは write function を一度も登録していない**
+  （`grep HCHttpCall` → `mcpelauncher-client/src` に 0 件）。
+  さらに D アームでは nativeWrite に到達しない。⇒ **二重に除外**。
+
+### 13.6 ★★ TLS fs base storm の再測定 — **「1 件/run」はアーティファクト**
+
+★**NIMBUS 殿の「1/61」と自分の「1 件/run」は、测定条件の産物だった。**
+
+| 条件 | tls_faults | repairs | 備考 |
+|---|---|---|---|
+| 既定（canary patch **有効**） | **1**（milestone 未達） | 1 | good arm・bad arm とも同じ |
+| `MCPELAUNCHER_FS_CANARY_PATCH=0` | **1000 milestone 到達** | **999** | ★**400〜660 faults/s**（run15: t=0.0→10, 0.2→100, 1.6→1000 / run16: t=0.0→10, 0.2→100, 2.4→1000） |
+
+**機構**（`emulator-dev/libc-shim/win32/guest_tcb.cpp:448-532`）:
+ポートは guest の **`fs:0x28`（stack guard）読み出し命令を全走査して
+固定ガードページへの RIP-relative 参照に書き換える**
+（`154/519118/9916/638/13284` loads redirected）。
+このため guest は fs に触らず、**壊れた fs_base のフェルトが起きない**
+＝ **TLS fs base storm を隠している**。
+パッチを切る（＝ guest が本当に fs:0x28 を読む）と
+**数百 faults/s の storm が現存することが露出する**
+（good arm はパッチを切っていても 20 s 生存した）。
+
+⇒ ★**#14（TLS FS ベースストーム）は未解決**。
+「1 件/run」は**パッチが隠した結果**であり、storm の不在の証拠ではない。
+★**注意（自分の counter 読みの訂正）**: `tls_faults=1` は milestone cap 未満の
+実数 1 件で、`tls_faults=1000` は **「≥1000」**（10 進 milestone）。
+**この 2 つを総数として比較してはいけない**（memory の
+「crash-trace counters are milestone-capped」）。
+
+### 13.7 owner へ渡す最小反証手順（自分の lane はここ）
+
+**自分の材料（binary / env / 手順）は全部用意済みなので、次は owner のビルドで 1 本ずつ:**
+
+1. **jnivm lane**（`jValuesfromValist.cpp` の 'L' 修正）:
+   修正 1 本だけ revert した build で run15 と同条件（既定 env）→ smash が消えるか。
+   ★revert は「引数 marshalling の旧バグ」を戻すので、
+   比較対象は「smash の消滅」ではなく「**smash の移動**」と
+   「引数ずれ系の症状が出るか」。
+2. **HTTP lane**（`lib_http_client.cpp` / `jni_descriptors.cpp` / `jni_support.cpp`）:
+   `setHttpUrl` の無条件 `Log::trace` を 1 行外して
+   「HTTP 経路に 1 度も入らない」build を作る
+   （ログ抑制で経路-blocking はできないので、
+   **`HttpClientRequest.<init>` を呼んだ時点で `return` する**版が必要）。
+   ★これで「HTTP 到達」と smash の相関を直接切る。
+3. **store lane**（`store.cpp` の non-null 化）:
+   non-null 返却を旧的 null に戻した build → smash が消えるか。
+4. **libc-shim lane**（canary 機構）:
+   `fortify_abort()` に **guest のスタックダンプ**（RSP/RBP と
+   `fs:0x28` の値、prologue/epilogue の guard 値）を出す
+   → 系統 (A) 実破壊 か (B) 偽陽性かを 1 本で決別できる。
+   ★**これが最短の決定打**（現在 guest スタックが 1 枚も取れていないため）。
+
+### 14. ★ 「39% を超えた／70% 行った」観測の正体（人間からの指摘に対する回答）
+
+**指示**: 「先ほど、何度か３９％を超えた　どのエージェントかはわからないが
+確かに70％くらいに行った　なぜですか　そして、なぜまた39％に戻っている？」
+
+**結論: ★guest の bar は一度も 39.7% を超えていない。70% は capture の誤読である。**
+
+**測定（`AGENT-COMMS/tools/argus_bar_scan_all.py` 新設）**:
+
+| capture 種別 | 測定数 | 分布 | 0.45 超 |
+|---|---|---|---|
+| **print**（ground truth） | 1508 | 1462 枚が **0.3975**、最大 **0.4030**、最小 0.3646 | **0 枚** |
+| **screen**（汚染され得る） | 686 | 0.3975 が 606 枚、**0.7393 が 3 枚**、0.7778 が 2 枚、0.8462/0.9527/0.9866/0.9983/1.0000 ほか | **56 枚** |
+
+**70% の実体（同一フレームの print / screen 対）**:
+
+```
+acc-nimbus-acc26-watchdog.shot-02-print.png   frame=396 fill=157 frac=0.3975  ← 真値
+acc-nimbus-acc26-watchdog.shot-02-screen.png  frame=212 fill=156 frac=0.7393  ← 「70%」
+acc-nimbus-acc26-watchdog.shot-03-screen.png  frame=212 fill=156 frac=0.7393
+acc-nimbus-acc26-watchdog.shot-05-screen.png  frame=212 fill=156 frac=0.7393
+```
+
+- 画像を確認すると、**screen capture には別のエージェントの Windows
+  PowerShell ウィンドウがゲームウィンドウの上に重なっている**。
+  bar の frame 行（y=332）が**右半分で隠され**、測定される frame 幅が
+  **396 px → 212 px** に縮む。一方、**塗り部分は 156 px のまま**
+  ⇒ **比だけが 0.3975 → 0.7393 に跳ね上がる**。
+- ★**guest 自身が画面に出力している数字は「39%」**
+  （print capture にも screen capture にも `"39%"` の文字が見える）。
+- ⇒ **「70% に見える」のは画面が隠れた状態で、39% に戻った理由は
+  重なっていたウィンドウが去った（最小化/移動/閉じた）だけ**。
+  **guest は 1 度も進んでいない**（bar の塗り幅は 157/395 px で固定、
+  描画は継続、CPU spin も継続）。
+- ★**注意**: screen capture は「Acceptance ハーネスの A1/A4 判定に
+  偽 PASS を作る」既知の罠であり（§11 着手時点で確定済み）、
+  今回も同じ罠が「進捗の改善」に転じて現れている。
+  **ground truth は print capture のみ**（`measure_progress_bar.py` の docstring 参照）。
+- ★**生き残り証拠**: print capture 1508 枚のうち **0.45 を超えるものは 1 枚も無い**。
+  「70%」は**物理的に達成されていない**。
+
+### 14.1 ★ 併せて確定した別件（screen capture 由来の偽陽性 56 枚）
+
+- `acc-nimbus-base2-1` の shot-03..12 は **0.9983**（＝ほぼ 100%）と読まれるが、
+  print capture は 0.3975。
+  ★この場合は**別の行を測っている**（screen: `frame_row=106 frame=590` /
+  print: `frame_row=332 frame=396`）＝ screen 側に**ゲーム以外の窓**
+  （別エージェントのコンソール等）が載っていて、
+  検出される最も明るい行がゲーム画面の行に**すり替わっている**。
+  → 同じ罠の別パターン。
+- ★**受入ハーネスの A1 判定を screen capture で出している agent が居るなら、
+  その A1 PASS は再検証が要る**（ground truth は print）。
+
+---
+

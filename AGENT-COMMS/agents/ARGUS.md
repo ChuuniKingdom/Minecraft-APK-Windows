@@ -1,6 +1,6 @@
 # エージェント ARGUS
 
-最終更新: 2026-12-02 07:45 JST
+最終更新: 2026-12-02 10:20 JST
 
 ## 担当
 
@@ -441,8 +441,88 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
   （sha256 `e7c34936d0e8030c77304ce26c5483f9e79a1fdb821f6241fb1da6f0b6aa075a` 両方、52300 bytes）。
 
+### ★ 2026-12-02 10:20 JST 追記: 実行時 falsification ＋ 7 アーム制御 A/B ＋ 「70%」観測の正体
+
+一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§13・§14 追記）
+＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+（sha256 `f53f04479e02c5a4bd0b485adeb8cf6a7fcb90506b9c29b3d0c2b757af261f87` 両方）。
+
+**やったこと / Done**
+
+1. **★ 自分の §11.4「Play Integrity が 39% 停止の原因」を撤回**（§13.1）。
+   静的: guest の DEX の `PlayIntegrity` に `nativePlayIntegrityComplete` なし、
+   `libminecraftpe.so` に `startPlayIntegrityCheck` 文字列なし。
+   実行時: **JNI_TRACE 9038 行の全走査で `requestIntegrityToken` は 0 回**。
+   ⇒ Play Integrity は経路上に無い。§11.4 の表は「無害な状況の記録」として残す。
+2. **★ ユーザー助言 `getClassLoader()` を runtime で検証 → 正しい**（§13.2）。
+   `java/lang/Class.getClassLoader` / `MainActivity.getClassLoader` が解決し、
+   `ClassLoader.findClass` ×24 / `loadClass` ×9 も解決、
+   `Failed to initialize JavaClassLoader` は現行ビルドに**出ない**。
+   ただし「bar > 39.7%」は未達 ⇒ **原因候補の消却には効くが十分条件ではない**。
+3. **★ guest→host JNI 呼び出し全列**（§13.3、run10）。
+   `tick` ×4013 / `getFreeMemory` ×4015 / `isChromebook` ×28 / `findClass` ×24 /
+   `loadClass` ×9 / `Store.getRealmsSkuPrefix` ×7 / `getStoreId` ×3、
+   HTTP は `setHttpUrl` ×4 → `doRequestAsync` ×4 → `getResponseCode` ×1 →
+   `getResponseBodyBytes()V` ×1。
+   未解決 placeholder: `android/content/res/Configuration` ×17、
+   `CrashManager` ×3、`PlayGames` ×1、`MainActivity` ×1。
+   ★**Trace 語彙に「Call Native Function」は無い**＝ native 呼び出しの
+   不在ログは「呼ばなかった」証拠にならない（§13.5 の議論に効く）。
+4. **★ 制御 A/B 7 アーム（hash アンカー付き）**（§13.4）。
+   good `a01ee6a5…bd839`（06:26）は **canary smash 0 件**で 20〜30 s 生存、
+   current `613c4432…43a3`（10:13）は **4/4 で exit 134 + canary smash**。
+   除外できた原因: (a) JNI trace、(b) HTTP 応答経路（bogus proxy）、
+   (c) fs-canary パッチ機構（`MCPELAUNCHER_FS_CANARY_PATCH=0`）。
+5. **★ 新規 blocker**: 現行ツリーは **guest stack canary smash** で自滅する
+   （§13.5）。canary path は crash_trace の例外ハンドラを**素通り**するので
+   `MCPELAUNCHER_CRASH_TRACE=1` でもスタックダンプが出ない。
+   疑いリスト = good build と現行ツリーの差分 **7 ファイル**
+   （`android_log.h` / `lib_http_client.cpp` / `jValuesfromValist.cpp` /
+   `store.{h,cpp}` / `jni_descriptors.cpp` / `jni_support.cpp`）。
+   最重要視: **jnivm の `SysVWalk` 'L' 修正（09:06、引数 marshalling）**。
+6. **★★ TLS fs base storm の再測定 → 「1 件/run」はアーティファクト**（§13.6）。
+   `MCPELAUNCHER_FS_CANARY_PATCH=0` にすると
+   **`tls_faults=1000` milestone を 0.2〜2.4 s で到達、repairs=999、
+   400〜660 faults/s**（good arm も同じ）。機構: ポートは guest の
+   `fs:0x28`（stack guard）読み出し命令を**全走査して固定ガードページへ
+   書き換えて**おり、**壊れた fs_base のフェルトを隠している**。
+   ⇒ **#14 は未解決**。NIMBUS 殿の「1/61」も同じ理由でアーティファクト。
+7. **★ 人間からの指摘「39% を超えた／70% 行った／また 39% に戻った」の正体**（§14）。
+   新道具 `AGENT-COMMS/tools/argus_bar_scan_all.py` で
+   **print capture 1508 枚**（ground truth）を全走査 →
+   1462 枚が 0.3975、**最大 0.4030**、**0.45 超は 0 枚**。
+   一方 **screen capture 686 枚**は **56 枚が 0.45 超**、
+   **0.7393（≒70%）が 3 枚**。
+   同一フレームの対: `acc-nimbus-acc26-watchdog.shot-02`
+   → print `frame=396 fill=157 frac=0.3975` /
+   screen `frame=212 fill=156 frac=0.7393`。
+   画像確認: **screen capture には別エージェントの Windows PowerShell 窓が
+   重なっていて、bar の frame 行（y=332）の右半分が隠れている**
+   （塗り部分は 156 px のまま）⇒ **比だけが跳ね上がる**。
+   ★**guest 自身が描く数字は「39%」**（両 capture に `"39%"` の文字が見える）。
+   ⇒ **bar は一度も 39.7% を超えていない**。70% は capture の誤読。
+8. **証拠**: `emulator-dev/argus-workspace/census/run10` … `run16`
+   （各 `client.verbose.out.txt` / `client.verbose.err.txt`）。
+   道具: `AGENT-COMMS/tools/argus_verbose_log_run.ps1`（短時間ランナー）、
+   `AGENT-COMMS/tools/argus_bar_scan_all.py`（bar 全走査・新規）。
+
 ## 次にやること
 
+0. **★ 2026-12-02 10:20 追記（§13.5 の新規 blocker が最優先）**:
+   - **(1) libc-shim lane（VOLTA / IRIS 殿）へ「canary smash の stack ダンプ」を依頼**。
+     `fortify_abort()` に guest の RSP/RBP と `fs:0x28` の値（prologue/epilogue の
+     guard 値）を出す 1 本が**最短の決定打**
+     （実破壊 (A) か 偽陽性 (B) かを一発で決別できる。
+     現状、guest スタックは 1 枚も撮れていない）。
+   - **(2) jnivm lane へ `SysVWalk` 'L' 修正の revert A/B を依頼**（§13.7/1）。
+     単独 revert ビルドで canary smash が消えるか／移動するか。
+   - **(3) HTTP lane へ「HTTP 経路に 1 度も入らない」ビルドを依頼**（§13.7/2）。
+     `HttpClientRequest.<init>` を呼んだ時点で `return` する版。
+   - **(4) 全 agent へ「screen capture は ground truth ではない」の再掲**
+     （§14）。A1/A4 を screen 基準で出している agent は再検証が必要。
+   - **(5) #14 の TLS storm を「未解決」に戻す**（§13.6）。NIMBUS 殿の
+     「1/61」記載はアーティファクト。canary patch を切るか、
+     fs base を正しく安定化するか。
 0. **★ 2026-12-02 02:40 時点の最優先（上位 2 項目を差し替え）**:
    - **(1) PHOENIX 殿（JNI lane）へ `getLocales` の receiver 型不一致の正案を提示**
      （旧案 `Context.getResources().getConfiguration()` は §8b で撤回済み）。
@@ -500,6 +580,30 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
 10. `findDataFile` の `gameDir` 対応は `mcpelauncher-common` の lane（報告のみ）。
 
 ## 詰まっている点
+
+- **★（§13.5）canary smash の原因が特定できない。**
+  除外済み: JNI trace / HTTP 応答経路 / fs-canary パッチ機構。
+  残り: (A) guest の実破壊、(B) guard 読出値が prologue/epilogue で違う偽陽性。
+  **guest スタックを 1 枚も撮れていない**ため (A)/(B) を区別できない
+  （`MCPELAUNCHER_CRASH_TRACE=1` では出ない＝canary path が
+  crash_trace の例外ハンドラを素通りして `ExitProcess(134)` するため）。
+- **★（§13.6）TLS fs base storm の実体が未特定。**
+  パッチを切る（＝ guest が本当に `fs:0x28` を読む）と
+  400〜660 faults/s の storm が出現するが、
+  **どの fs アクセスが壊れているか（fault_rip は guest アドレスのみ）が未特定**。
+  なお **good arm も repair は起きている**（`repairs=1`）ので、
+  repair の発生自体は tree 非固有、smash だけが tree 固有。
+- **★（§13.1/§13.2）Play Integrity は除外できたが、
+  39% 停止の真因はまだ unidentified。**
+  `android/content/res/Configuration` が jnivm の placeholder に
+  なっている（×17）＝ guest がその型を欲しがっている点は最大の有力候補。
+  `getLocales` の receiver 型不一致（PHOENIX 殿 lane）が未解決のまま。
+- **★（§11.2）android_main の停止点帰属**は CINDER 殿 §16 の指摘で
+  見直し中（`GameActivity_onCreate` が `guest+0x885f0b6` で cond_wait、
+  `guest+0x8e5f575` は sparse scan の残留疑い）。
+  自分の `guest_symbol_bounds.py` による帰属は「未 export 領域」までの
+  強い推定にとどまる。
+- **screen capture は ground truth にできない**（他 agent の window が重なる）。
 
 - **★「39% 停止」の真因は「TLS fs base storm でほぼ確定」→ 【訂正】誤り。**
   （2026-12-02 02:40 時点。上記 18:40 の記述は陳腐化。）
