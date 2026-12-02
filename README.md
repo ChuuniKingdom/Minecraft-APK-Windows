@@ -153,6 +153,8 @@ A1（1 frame 描画）も PASS（上記の状態表参照）。
     既定 (B) ＋ (A) からの rescue がプレイ可能経路を守る第一優先（#32 §4-1）。
     次回 release は beginner 3 ステップ zip 形式（`7da6bb8`/`439de1e`、`package-beginner-release.ps1` +
     `dllclosure.py` 付き。実 APK 1.27 GB で「入力ゼロ」E2E 実測済み）。
+    なお遊ぶだけなら sign-in 不要 — 起動後 `Get started` からそのままワールド作成・プレイ可
+    （Xbox サインインは現状 `Failed to sign in` / `Error Code: Drowned` で失敗、issue #30 で追跡中）。
   **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
