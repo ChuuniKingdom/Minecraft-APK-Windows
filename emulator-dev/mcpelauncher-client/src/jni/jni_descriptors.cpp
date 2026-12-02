@@ -378,6 +378,15 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){NativeStoreListenerCtor{}}, // ARGE
     {Function<&Ecdsa::generateKey>{}, "generateKey"},
     {Function<&Ecdsa::restoreKeyAndId>{}, "restoreKeyAndId", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&Ecdsa::getUniqueId>{}, "getUniqueId"},
+    // ARGENT 2026-12-03 (arm 13 JNIVM trace): the guest calls this right
+    // after generateKey() during XAL init:
+    //   "Unresolved symbol, Class=`com/microsoft/xal/crypto/Ecdsa`,
+    //    Method=`storeKeyPairAndId`, Signature=`(Landroid/content/Context;Ljava/lang/String;)Z`"
+    // It is an *instance* method, so a flagless entry is enough (jnivm's
+    // GetMethodID does not require the STATIC bit - only GetStaticMethodID
+    // does).  Without it the device key never reached the disk and the XAL
+    // had no persisted key id for the RST it signs the sisu request with.
+    {Function<&Ecdsa::storeKeyPairAndId>{}, "storeKeyPairAndId"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(EcdsaPublicKey){Function<&EcdsaPublicKey::getBase64UrlX>{}, "getBase64UrlX"},
@@ -553,10 +562,55 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
     BEGIN_NATIVE_DESCRIPTOR(XalDeviceInfo){Function<&XalDeviceInfo::GetOsVersion>{}, "GetOsVersion", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(XalPresenceManager)
+    // ARGENT 2026-12-03 (arm 13 JNIVM trace): the guest calls
+    //   "Unresolved symbol, Class=`com/microsoft/xal/androidjava/PresenceManager`,
+    //    StaticMethod=`attach`, Signature=`()V`"
+    // while its XAL stack comes up.  The guest exports only
+    // pausePresence/resumePresence, so `attach` has to be answered by the
+    // host.  GetStaticMethodID requires the STATIC bit on the descriptor
+    // entry, otherwise jnivm builds an "Unresolved symbol" dummy.
+    BEGIN_NATIVE_DESCRIPTOR(XalPresenceManager){Function<&XalPresenceManager::attach>{}, "attach", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(XalLogger)
+    // 2026-12-03 (ARGENT, sign-in chain arm 11): XalLogger/LogEntry/LogLevel are
+    // implemented host-side (xal_stubs.h) so the guest XAL native's log calls
+    // print as [XAL] in the port log. Port descriptors are probed before the
+    // guest's RegisterNatives (AllowNative=false, commit 204813a), so
+    // nativeLogBatch binds to this implementation, not the guest export.
+    BEGIN_NATIVE_DESCRIPTOR(XalLoggerLogLevel){Constructor<XalLoggerLogLevel, std::shared_ptr<FakeJni::JString>, FakeJni::JInt, FakeJni::JInt, FakeJni::JChar>{}},
+    {Function<&XalLoggerLogLevel::valueOf>{}, "valueOf", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XalLoggerLogLevel::values>{}, "values", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XalLoggerLogLevel::ToChar>{}, "ToChar"},
+    {Function<&XalLoggerLogLevel::ToInt>{}, "ToInt"},
+    {Field<&XalLoggerLogLevel::Verbose>{}, "Verbose", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&XalLoggerLogLevel::Information>{}, "Information", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&XalLoggerLogLevel::Important>{}, "Important", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&XalLoggerLogLevel::Warning>{}, "Warning", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&XalLoggerLogLevel::Error>{}, "Error", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&XalLoggerLogLevel::VALUES_>{}, "$VALUES", JFieldID::PRIVATE | JFieldID::STATIC},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(XalLogEntry){Constructor<XalLogEntry, std::shared_ptr<XalLoggerLogLevel>, std::shared_ptr<FakeJni::JString>>{}},
+    {Function<&XalLogEntry::Level>{}, "Level"},
+    {Function<&XalLogEntry::Message>{}, "Message"},
+    {Field<&XalLogEntry::m_level>{}, "m_level", JFieldID::PRIVATE},
+    {Field<&XalLogEntry::m_message>{}, "m_message", JFieldID::PRIVATE},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(XalLogger){Constructor<XalLogger, std::shared_ptr<FakeJni::JString>>{}},
+    {Function<&XalLogger::Timestamp>{}, "Timestamp"},
+    {Function<&XalLogger::nativeLogBatch>{}, "nativeLogBatch", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&XalLogger::Log>{}, "Log"},
+    {Function<&XalLogger::Error>{}, "Error"},
+    {Function<&XalLogger::Flush>{}, "Flush"},
+    {Function<&XalLogger::Important>{}, "Important"},
+    {Function<&XalLogger::Information>{}, "Information"},
+    {Function<&XalLogger::Verbose>{}, "Verbose"},
+    {Function<&XalLogger::Warning>{}, "Warning"},
+    {Function<&XalLogger::close>{}, "close"},
+    {Field<&XalLogger::TAG>{}, "TAG", JFieldID::PRIVATE | JFieldID::STATIC},
+    {Field<&XalLogger::m_subArea>{}, "m_subArea", JFieldID::PRIVATE},
+    {Field<&XalLogger::m_leastVerboseLevel>{}, "m_leastVerboseLevel", JFieldID::PRIVATE},
     END_NATIVE_DESCRIPTOR
 
     // The guest calls these statically (android.util.Base64.decode,

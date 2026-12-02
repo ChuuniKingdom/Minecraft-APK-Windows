@@ -42,5 +42,17 @@ public:
 
     std::shared_ptr<FakeJni::JString> getUniqueId();
 
+    // DEX contract (classes3.dex):
+    //   storeKeyPairAndId (Landroid/content/Context;Ljava/lang/String;)Z  public
+    // The guest calls this right after generateKey() during XAL init.  While it
+    // was missing, jnivm built an "Unresolved symbol" dummy for it and the
+    // device key never left memory - the XAL therefore had no persisted key id
+    // for the RST it signs the sisu request with.
+    FakeJni::JBoolean storeKeyPairAndId(std::shared_ptr<Context> ctx, std::shared_ptr<FakeJni::JString> id);
+
+    // Loads the persisted device key (see storeKeyPairAndId).  False when no
+    // key has been stored yet.
+    bool loadPersistedKey();
+
     static std::shared_ptr<Ecdsa> restoreKeyAndId(std::shared_ptr<Context> ctx);
 };

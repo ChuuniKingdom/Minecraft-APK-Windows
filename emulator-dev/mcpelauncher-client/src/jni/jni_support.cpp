@@ -176,6 +176,8 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<XalDeviceInfo>();
     vm.registerClass<XalPresenceManager>();
     vm.registerClass<XalLogger>();
+    vm.registerClass<XalLogEntry>();
+    vm.registerClass<XalLoggerLogLevel>();
 
     vm.registerClass<JBase64>();
     vm.registerClass<Arrays>();
