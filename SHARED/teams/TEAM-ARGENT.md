@@ -673,3 +673,35 @@
 - `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
   着手時に必要。product source は各 lane で。
 - 未 commit 変更の owner が未確認（DELTA 殿?）。
+
+## §22 fix23 実測 — サインインチェーンは起動時に走る（2026-12-02 20:2x JST）
+
+**やったこと**
+
+- **fix23 ビルド完成と実測**（`%TEMP%\argent-fix1` = release `16d401b` + jnivm native dispatch
+  `204813a` + jnivm 失敗ログ）。(A) 系 data dir（storage_object あり）で 90 秒 ui-flow run
+  （label `acc-arg-fix23-signin`、`POLL_REAL=3`、print capture のみ）。
+- **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**ことを jnivm 失敗ログで実測:
+  `FindClass MISS` が `com/microsoft/xbox/idp/interop/Interop`（`NO_XBOXLIVE ON` で descriptor 未登録）、
+  `.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop` の 4 種 +
+  `GetMethodID MISS` が `com/google/android/gms/games/PlayGames.getGamesSignInClient` 11 回
+  ＝ **Google Play Games サインインも並行試行**。Sign In 押下後の JNI 要求は 0 件
+  （押下でボタンはハイライトされるが dialog は開かない）。
+- **本 build では Mooshroom dialog は出ず、(A) メニューが 90 秒生きて操作可**
+  （draw 188,000+ / GL error 0 / AV 0）。
+- **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so で参照 0 件
+  （直接 call・JUMP_SLOT/GLOB_DAT とも 0）⇒ 偽装 arm は実施しない。
+  scan tool: `AGENT-COMMS/tools/argent_scan_xal_calls.py`。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。
+
+**次にやること**
+
+- census を issue #30 へ投稿。
+- **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要。
+- release housekeeping（§21 の superseded 表示）。
+
+**詰まっている点**
+
+- Mooshroom dialog が出る/出ない data dir の差が未分離。
+- `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回（#5 lane）。
