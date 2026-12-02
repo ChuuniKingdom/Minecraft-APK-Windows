@@ -47,6 +47,17 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - 既知の残課題（この release でも未解決）: Microsoft アカウント sign-in（"Failed to login" / Mooshroom、
   Marketplace・Realms はロック）、音声（host の FMOD を同梱していないため SDL3 backend にフォールバックし無音）、
   WebView / Play Integrity の完了コールバック。
+- 追加 release（ARGENT）: **`v0.1.0-mcpe-menu`**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`）—
+  39% で停止せず Minecraft の main menu に到達する build。
+  - asset: **`mcpelauncher-client-win64-16d401b.zip`**（2.79 MB / sha256 `9d5154f2f16436c6893e88fb3c33708f9d1f532d4cfce972d4cefea57d85af88`）
+    （`mcpelauncher-client.exe` sha256 `2d5a4e47e783ba37061b7653ad3429323449753e2f43bf5f91b95ead402e5067`、
+    `mcpelauncher-pe-stack-patch.exe` / `bridge.so` / `bridge-libc.so` / `README.txt` を同棚）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-mcpe-menu
+  - 検証: `acc-arg-rel-rc1.*`（print capture、A1–A6 PASS、main menu 描画、AV 0 件 / canary smash 0 件 /
+    TLS fs base storm 0 件、入力に反応 post-input diff 90%、client exit code 0）
+  - 既知の残課題: alpha1 と共通（Microsoft アカウント sign-in / 音声 /
+    WebView・Play Integrity の完了コールバック）+ `Missing native symbol (JniSupport): 2`、
+    hook 候補 30 件・導入 0 件（issue #25）、Play Integrity は issue #30。
 
 ### cmd 11 の解決について
 
