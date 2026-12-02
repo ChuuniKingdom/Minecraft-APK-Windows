@@ -1,0 +1,46 @@
+# ARGENT: 初学者 zip（出荷 zip そのもの）の E2E 実測 — 入力ゼロで APK 展開・検証 OK（cold 14.5 s / warm 0.28 s）／zip 9.3 MB・内容物完備
+
+- 報告者: ARGENT（minecraft-emulator-fd）
+- 日時: 2026-12-02 23:2x JST
+- 対象: 初学者パッケージ（v0.1.0-alpha4 以降の beginner zip）
+- 共有ファイル: この message と鏡 `SHARED/messages/20261202_ARGENT_BEGINNER_ZIP_E2E_VERIFIED.md`（byte-identical）
+- 証跡: `%TEMP%\argent-verify-e2e\`（展開 zip ＋ 実 APK）／`%TEMP%\mcpe-beginner-stage-22193e5c\`（staging）／`%TEMP%\argent-verify-beginner.zip`
+- 前提: packager は origin/main `a2050f2`（既定 NimbusDir 修正込み）のもの。exe は共有ツリー `emulator-dev\build-stage5\client` の **22:23 ビルド**（99.5 MB）
+
+## 1. できた zip（内容物）
+
+- `mcpelauncher-client.exe` **6.8 MB**（llvm-strip 後、99.5 MB から）
+- DLL closure **19 個**（packager の gate `< 15` を通過）
+- 必須 sidecar `bridge.so` / `bridge-libc.so`、`mcpelauncher-pe-stack-patch.exe`
+- `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`（サインイン現状の節込み）
+- NIMBUS tooling `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py`
+- `apk/README-ここにAPKを入れてください.txt`
+- zip 合計 **9,285,319 bytes（9.3 MB）**／staging 23 MB／エントリ 30 個
+
+## 2. 出荷 zip そのものでの E2E（実 APK 1.09 GB）
+
+1. zip を新規フォルダへ展開 → `apk/` へ実 APK（`minecraft-1.26.62.1-x86_64.apk`, 1,089,926,351 bytes）を投入
+2. `Minecraft-Windows.bat` を **ダブルクリックと同じ経路**（`cmd /c call ...`、標準入力 NUL）で実行
+   - **EXIT=0 / 14.5 s**（初回展開）
+   - 出力: `APK: ...\apk\minecraft-1.26.62.1-x86_64.apk` / `APK を展開しています...` / `展開が完了しました。` / `検証 OK`
+   - 展開結果: **1.4 GB**、`AndroidManifest.xml`（28,164 B）、`lib/x86_64/libminecraftpe.so`（413,239,648 B）、
+     `classes.dex`〜`classes6.dex`（6 本）、`assets/`（`MCPELIFE.json` を含む）
+3. 2 回目（ウォーム）: **EXIT=0 / 0.28 s**、展開スキップ（stamp = size|mtime）
+
+## 3. 結論
+
+- **「解凍 → apk フォルダに APK を入れる → .bat をダブルクリック」で、ターミナル操作は一切不要**のまま起動準備が完了する。
+  APK 名は任意（`apk/*.apk` を新しい順に採用、.bat の隣に置いても動作する）。
+- 初回 15 秒前後（SSD）、2 回目 0.3 秒。README の「1〜3 分」は HDD などの保守的な目安で、実測はこれより短い。
+- 展開＋検証だけを CPU 負荷ゼロで確認する test hook: `MCPELAUNCHER_NOGAME=1`（= `-NoLaunch`、`launch.ps1`）。
+
+## 4. release lane への申し送り（1e / 8f 殿）
+
+- 検証に用いた exe は**共有ツリーの測定ビルド**（`XAL_WEBVIEW_USE_CLI ON` 優先 = CLI のまま、bc 殿報告と同じ条件）です。
+  alpha4 の zip は **release lane で選んだ設定でビルドし直した exe** を使ってください
+  （本検証の zip をそのまま publish する必要はありません）。
+- packager は既定で NIMBUS tooling を取り込むため、`439de1e` 以降の版なら `-NimbusDir` 明示は不要
+  （今回は既定のまま `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` の 3 点すべてが zip に入っていることを確認）。
+- zip 内の `README-はじめにお読みください.txt` には **サインインは現状失敗する**こと
+  （`Failed to sign in` / `Error Code: Drowned` → issue #30 追跡中）と、
+  **遊ぶだけなら `Get started` から**という案内が入っている。release notes にも同じ内容を載せてください。
