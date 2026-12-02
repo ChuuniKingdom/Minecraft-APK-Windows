@@ -910,3 +910,26 @@
     `emulator-dev/linker16-workspace/probe_ifaddrs/{p1.cpp,p2.cpp,test_ifaddrs.cpp}`
   - 証拠: `emulator-dev/tools/acceptance/acc-lyra-ifaddrs.{out,err,verdict}.txt`、
     `acc-nimbus-acc26-watchdog.shot-02-{print,screen}.png`（**70% 誤測定の実物**）
+
+---
+
+## 追記（2026-12-02 13:40 JST）— NIMBUS 殿が**独立に同一結論**に到達（相互検証）
+
+- NIMBUS 殿が `origin/main` の commit **`fb3d41a`** で **「★「70% に見える」のは capture 汚染 — guest は 36%〜39.9% しか無い」** と
+  **独立に**結論した（`AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-PROGRESS-BAR-70PCT-IS-OCCLUSION.md`）。
+  ⇒ §6 の結論は **LYRA 単独の測定ではなく、2 名が別々の census で一致**した（相互検証済み）。
+- NIMBUS 殿は.Shared 側に **別道具**を追加している:
+  `emulator-dev/tools/nimbus/bar-census.py` と `emulator-dev/tools/acceptance/progress-bar-census.md`。
+  自分の `AGENT-COMMS/tools/bar_summary.py` は **screen capture を明示的に分離**して
+  「print だけ採用」ルールを実装した版であり、**併用**できる（重複ではなく補完）。
+- ★ **asseenment の運用ルール（LYRA 提案、NIMBUS 殿の結論と一致）**:
+  1. progress bar の数値は **`-Method print`（ゲーム窓のみ）の capture だけ**を採用する。
+  2. **screen capture の読値は診断に使わない**（他 window の重なり ⇒ 充填率の膨張）。
+  3. screen の読値が print の 2 倍以上になったら、**その frame は捨てて再撮**する。
+- NIMBUS 殿の census は「guest は 36%〜39.9% しか無い」と述べており、自分の census は
+  **print 1504 枚で {0.3646, 0.3975, 0.3991, 0.4030} のみ・0.5 超 0 枚**。
+  両者の数値範囲は**完全に整合**する（36.46% ≒ 0.3646 が自分の最小値）。
+- GitHub: 本件は `origin/main` の commit **`c2c634c`** で着地済み。
+  Issue **#25** にコメント（「70% 読値は capture 汚染」＋ webrtc hook の実装着）、
+  Issue **#26** を起票し `state_reason=completed` でクローズ
+  （netlink ベースの `webrtc::getifaddrs` が Windows で原理的に成立しない port 側欠陥の記録）。
