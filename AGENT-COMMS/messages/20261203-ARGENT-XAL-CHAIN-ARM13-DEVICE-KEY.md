@@ -27,3 +27,13 @@
 - sisu 403 は body 空・`x-err: 2148916277` (0x8015DC35) のみ。詳細は XAL 内部ログ（XalLogger）か実 MSA アカウントでの E2E が必要
 - 実 Microsoft アカウントでの sign-in 完走は人間の操作が必要（issue #30 の human 検証に依存）
 - 計測ビルドへの wip 適用（ecdsa 2 ファイル + descriptor 1 行）は意図的に未 push（product lane = PR #36 / bc 殿）
+
+
+---
+
+## 追記（2026-12-03 04:00 JST, 同 run ログの精査）— click 後も guest は host の InvokeMSA/InvokeAuthFlow を 1 度も呼ばない
+
+3 run（xal13 / xal13p1 / xal13p2）いずれも port 側の [XboxInterop] ログは GetLocalStoragePath 1 件のみで、InvokeMSA / InvokeAuthFlow の呼び出しは **0 件**（両 descriptor は PUBLIC | STATIC 登録済みなので、guest が static 呼び出しすれば解決・実行されログに出る）。つまり Sign In click 後も guest は host に MSA token を要求せず、device.auth 200 → sisu 403 へ直行している。
+
+- getLocale は flagless のため guest の static 呼び出しは Unresolved dummy に落ちる（arm 7-10 の意図どおり）が、ecdsa wip 適用下では abort せず sisu まで到達（arm 11 の abort は ecdsa の null が原因だったことが確定）
+- webview 未発火の直接原因は「InvokeMSA が呼ばれない」こと。なぜ呼ばれないか（getLocale 等の dummy 化 → XAL が MSA 腿をスキップ、等）の切り分けは XalLogger による XAL 内部ログ可視化（3f 殿の次手順。共有ツリーの descriptor wip に XalLogger/LogEntry/LogLevel が既にある）でのみ可能

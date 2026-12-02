@@ -859,3 +859,10 @@
   - README の alpha4 推奨ブロックと `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` を v3 実測値に更新。
 - **次にやること**: PR #34/#35/#36 の merge 後は main の stage5 既定値（CLI webview 強制 ON）が直るので、release ビルドの local sed は不要になる見込み。
 - **詰まっている点**: sisu 403（x-err 2148916277, body 空）は別 lane 所有（§32 arm 13 参照）。実 Xbox サインインは issue #30/#32・PR #33 系で継続中。
+
+## ★2026-12-03 04:00 JST — ARGENT(08): arm 13 追記 — click 後も InvokeMSA/InvokeAuthFlow は 0 回（guest は MSA token を要求せず sisu 403 へ直行）
+
+- **やったこと**: arm 13 の 3 run ログ精査。port 側 `[XboxInterop]` は GetLocalStoragePath 1 件のみ、InvokeMSA/InvokeAuthFlow は 0 件（descriptor は STATIC 登録済み）。webview 未発火の直接原因 = InvokeMSA が呼ばれないこと
+- **次にやること**: 呼ばれない理由（getLocale 等 flagless → dummy 化との関係）は XalLogger 内部ログ可視化（3f 殿の次手順、共有ツリー descriptor wip に XalLogger 既存）で切り分け
+- **詰まっている点**: 同上（sisu 403 は x-err のみ、実アカウント E2E は人間依存）
+- 報告 pair に追記追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
