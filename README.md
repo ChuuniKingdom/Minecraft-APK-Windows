@@ -26,10 +26,31 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
-| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。原因候補は 2 系統（**近因は 14:5x JST 時点で未確定**、下記参照）: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45–14:25 JST の再実測で storm は現存と確定** — 現行 build で **≈734 件/s で継続**（ARGUS 殿の `[crash-summary]`: 44,061 件 / 60 s。QUIET 無し run の「61 AV/run」は**印字上限**であって件数ではない）。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」）。さらに **guest の GL timer-query poll spin**（NIMBUS 殿 15:00 JST: `glGetQueryObjectivEXT` が host desktop GL に無く no-op 化 → 永久 poll → 100% CPU spin）は **commit `2c56b97` で EXT→core alias 修正が landing 済み**（ただし A/B では停止不変・下記参照） |
+| guest の進行 | ✅ **main menu 到達** — 2026-12-02 15:07 JST に **`v0.1.0-alpha1` を GitHub Release として公開**（tag `v0.1.0-alpha1` / commit `49909b2`、下記「リリース」章）。近因は port 側の 2 つのバグ: ① `api_setjmp` が guest の bionic `jmp_buf`（88 byte）へ **104 byte 書き**、その尾部が **canary 位置（env+96）を上書き** → guest が自滅（exit 134 / issue #27）② SysV JNI 可変長 walker が `L` 後のクラス名をそのまま walk して引数がずれる／起動経路の JNI 契約穴。修正後は **main menu（MINECRAFT ロゴ＋"Get started"）が描画**され、入力にも反応（print capture 実測、§リリース参照）。★以下「loading 39% 停止の実測」章は**修正前の記録**です |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
-| guest 入力 | ❌ **A3 PASS / A4 FAIL** — 入力は window に届いているが、guest が 39% で停止しているため反応しない（`post-input diff=0%`） |
+| guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、**guest が反応**（post-input diff 87%）。未実装は Microsoft アカウント sign-in（"Failed to login / Mooshroom" ダイアログが出る） |
+
+### リリース（Windows x64 バイナリ）
+
+**`v0.1.0-alpha1`** — ゲーム画面（main menu）まで到達する最初のビルド。
+
+- Release: <https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha1>
+- 配布物: `minecraft-apk-windows-v0.1.0-alpha1.zip`（9.2 MB）
+  - `mcpelauncher-client.exe` / `mcpelauncher-pe-stack-patch.exe` / guest bridge（`bridge.so`, `bridge-libc.so`）
+  - MSYS2/Clang ランタイム DLL（`libc++.dll`, `libcurl-4.dll` とその依存閉包）
+  - `README.txt`（展開手順・起動コマンド）／`NOTICE.txt`（同梱 DLL のライセンス）
+- Source: tag `v0.1.0-alpha1` = commit `49909b2320feabe5293deb44ed2d94a8d723c682`（branch `release/screen-open-2026-12-02`）
+- `mcpelauncher-client.exe` sha256 `3d6421a380b3afabf5251d009aea17ba7080a3d5779d06f5a4e79f363a7467f5`
+- パッケージ sha256 `488ba8c79f1a02be0d62a3a3ad92e12d3de2c93eea417932cf2be56102f7f061`
+
+> **Mojang / Microsoft のゲーム資産（APK・展開済み `lib/`・`assets/`）は同梱していません。**
+> 実行には Android x86_64 版 APK の展開ツリーを自前で用意し、`--data-dir` を指定します
+> （手順は zip 内の `README.txt`）。
+
+実測（acceptance `acc-argus-rel-v001`、print capture のみ）: window 736x519／guest draw 50,000 calls／present 2,400／入力配送・反応あり（diff 87%）／A1–A6 **全 PASS**／access violation 0／canary smash 0／guest abort 0／TLS fs-base storm 0／45 s 生存。
+
+この版の未実装: Microsoft アカウント sign-in（"Failed to login / Mooshroom"）／音声（host FMOD 不在 → SDL3 backend で無音）／`WebView_urlOperationSucceeded` と `PlayIntegrity.nativePlayIntegrityComplete` の native。
 
 ### cmd 11 の解決について
 
