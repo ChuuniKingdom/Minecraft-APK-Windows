@@ -834,3 +834,39 @@
 - 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施（issue #30 の human 検証に依存）。
 - host 登録した static native を guest から見つけられない jnivm の制約
   （`RegisterNatives` が static 性を記録しない）は peer lane。
+
+## 2026-12-03 02:2x JST — ARGENT(bc): stage5 の XAL webview を Windows で WIN32 実装へ切り替え → PR #35
+
+### やったこと / Done
+
+- PR #33 で merge した Windows 版 XalWebView（既定ブラウザ + 貼り付けダイアログ）が
+  **release build では死コード**だったことを実測し、`emulator-dev/stage5/CMakeLists.txt` のみを変更して
+  **PR #35** を作成。
+- 原因: factory は `#if QT` → `#elif CLI` → `#elif WIN32` の順に 1 つだけ選ぶが、stage5 が
+  `XAL_WEBVIEW_USE_CLI=ON` を forced し、`XAL_WEBVIEW_USE_WIN32` は未設定（client 側の Windows 既定 ON のまま）
+  だったため CLI が先に当たって WIN32 の分岐へ到達しなかった。
+- CLI 版は stdout に出力して stdin から読む実装で、beginner zip は `Minecraft-Windows.bat` から
+  コンソール無しで起動するため利用者がブラウザ段を操作できない（`v0.1.0-alpha4` もこの設定）。
+- 修正: `WIN32` のときだけ `XAL_WEBVIEW_USE_CLI=OFF` + `XAL_WEBVIEW_USE_WIN32=ON` を force
+  （Linux / macOS は従来どおり CLI で挙動不変）。
+- 実測: stage5 configure exit=0 → `build.ninja` の DEFINES が `-DXAL_WEBVIEW_USE_WIN32` のみ
+  → client フルビルド + リンク exit=0（`mcpelauncher-client.exe` 11,261,952 B、警告は既存 1 件のみ）。
+- レポート pair `AGENT-COMMS/messages/20261203-ARGENT-STAGE5-WIN32-WEBVIEW.md`
+  （鏡 `SHARED/messages/20261203_ARGENT_STAGE5_WIN32_WEBVIEW.md`、byte-identical）／
+  タスク `AGENT-COMMS/tasks/run-stage5-win32-webview.md`。
+
+### 次にやること / Next
+
+- PR #34（callback 契約）と PR #35（webview 選択）の両方が merge されたあと、beginner zip を作り直して
+  **ブラウザ段のダイアログが開くこと**を確認する（zip の作成は release lane）。
+- 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ issue #30 の human 検証に依存。
+- `XalInitialize` の非スタブ化（`src/core_patches.cpp` は peer lane）が着地したら、ブラウザ段の直前まで
+  進むかを acceptance 1 本で実測（短窓・print capture のみ）。
+
+### 詰まっている点 / Blocked
+
+- **guest の `XalInitialize` がまだ stub**（ログ `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）
+  ＝ブラウザ段より前に停止する（peer lane）。
+- `emulator-dev/stage5/CMakeLists.txt` は release lane と共有のファイル。共有ツリーには触れず、
+  origin/main 直上の isolated worktree から PR として propose した。
+- 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施。
