@@ -33,13 +33,30 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 ### リリース（2026-12-02）
 
+#### 初めての方へ（3 ステップ起動）
+
+1. zip をすべて解凍（右クリック →「すべて展開」）
+2. 正規に入手した Android 版 Minecraft の **.apk を `apk/` フォルダに入れる**
+3. **`Minecraft-Windows.bat` をダブルクリック**
+
+- 初回だけ APK の展開で 1〜3 分かかります（`game/` に自動展開。2 回目以降は自動スキップ、
+  APK を入れ替えたら自動で展開し直します）。
+- データ（ワールド・設定）は `data/` フォルダに保存されます。
+- DLL はすべて同梱（llvm-objdump で依存閉包 19+ 個を自動収集・`dllclosure.py` で検証済み）なので、
+  追加インストールは不要です。
+- この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
+  （exe の strip と同梱物の検算込み）。
+
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
   - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so` / MSYS2 runtime DLL 一式 /
     `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha1
-- 起動: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
-  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細）
+- 起動（初学者向け）: 上記「初めての方へ」のとおり `Minecraft-Windows.bat`（APK を `apk/` フォルダに
+  入れてダブルクリック。`launch.ps1` が `game/` への展開と起動を自動化）
+- 起動（上級者向け）: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
+  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細。
+  `setup-game-data.ps1` が APK → game ツリーの生成を代行）
 - **Mojang / Xbox Game Studios の著作物（APK・展開済みゲームデータ）は本リポジトリにも asset にも含まれません。**
   `apks/` と `emulator-dev/android-root/` を自前で配置してください（README 冒頭の注意書きどおり）。
 - 検証: `emulator-dev/tools/acceptance/acceptance-run.ps1 -Method print`（A1-A6 PASS、main menu 描画、
