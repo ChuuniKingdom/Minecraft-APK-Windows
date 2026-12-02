@@ -111,3 +111,5 @@
   成果物: `emulator-dev/tools/acceptance/acc-flow-arg-xal10.{log,out,err}.txt` + step PNG 17 枚。
   報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-XAL-CHAIN-ARM10-RERUN.md`
   （鏡 `SHARED/messages/20261202_ARGENT_XAL_CHAIN_ARM10_RERUN.md`、byte-identical）
+
+- [x] arm 11（2026-12-03 01:4x-01:5x JST, 08 が実施）: fc01d11 ビルド + XBL_GUEST_XAL=ON は t≈2s で exit 134（Xal::Exception）。原因は origin/main `ecdsa.cpp:88-90` の restoreKeyAndId=nullptr（共有ツリーの未 commit wip が fresh P-256 で解消）。arm 11b（XAL off）は 90s 完走、arm 11c（bc1fc26+HttpTrace）も同 abort → 8feabe9 regression ではない。arm 11d（bc1fc26+trace+ecdsa wip 計測適用, HTTP_TRACE=xboxlive）: 90s 完走・click で Drowned ダイアログ。device.auth 200×2 / sisu 403×2（x-err 2148916277=0x8015DC35, body 空）/ user.auth・xsts 要求 0 / webview 未発火。報告 pair `20261203-ARGENT-XAL-CHAIN-ARM11.md`（鏡 byte-identical）
