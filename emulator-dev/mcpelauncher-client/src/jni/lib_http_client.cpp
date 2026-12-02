@@ -3,6 +3,7 @@
 #include <log.h>
 #include <curl/curl.h>
 #include <thread>
+#include <cstdlib>
 
 // ---------------------------------------------------------------------------
 // ARGENT 2026-12-03 (issue #30): opt-in HTTP response tracing.
@@ -15,9 +16,30 @@
 static const size_t HTTP_TRACE_CAPTURE_LIMIT = 4096;
 static const size_t HTTP_TRACE_PRINT_LIMIT = 2048;
 
-static bool HttpTraceEnabled() {
-    static const bool enabled = ReadEnvFlag("MCPELAUNCHER_HTTP_TRACE");
-    return enabled;
+// The filter value is:
+//   ""  -> tracing disabled
+//   "*" -> trace every URL (MCPELAUNCHER_HTTP_TRACE=1 / true / on / all / *)
+//   other -> trace only URLs containing that substring
+//   (e.g. MCPELAUNCHER_HTTP_TRACE=sisu). A full run makes ~660 requests in a
+//   minute, so a targeted filter keeps the log readable when hunting one
+//   endpoint's 403 body.
+static const std::string &HttpTraceFilter() {
+    static const std::string filter = []() -> std::string {
+        const char *v = getenv("MCPELAUNCHER_HTTP_TRACE");
+        if (!v) return std::string();
+        std::string s(v);
+        if (s.empty()) return std::string();
+        if (s == "1" || s == "true" || s == "on" || s == "all" || s == "*") return "*";
+        return s;
+    }();
+    return filter;
+}
+
+static bool HttpTraceMatches(const std::string &url) {
+    const std::string &f = HttpTraceFilter();
+    if (f.empty()) return false;
+    if (f == "*") return true;
+    return url.find(f) != std::string::npos;
 }
 
 // One-line, printable rendering of a binary body (JSON error payloads are
@@ -216,7 +238,7 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             auto ret = curl_easy_perform(curl);
             long response_code;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-            if (HttpTraceEnabled()) {
+            if (HttpTraceMatches(urlStr)) {
                 Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
                           response_code, method.c_str(), urlStr.c_str(), traceBody.size());
                 Log::info("HttpTrace", "body: %s", EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT).c_str());
@@ -303,7 +325,7 @@ HttpClientResponse::HttpClientResponse(FakeJni::JLong call_handle, int response_
 
 size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
     try {
-        if (HttpTraceEnabled() && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
+        if (HttpTraceMatches(urlStr) && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
             size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
             size_t n = std::min(room, size * nmemb);
             traceBody.insert(traceBody.end(), ptr, ptr + n);
@@ -324,7 +346,7 @@ size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
 // Unused in 1.18.30+, kept for compatibility with older versions
 size_t HttpClientRequest::write_callback_old(char *ptr, size_t size, size_t nmemb) {
     response.insert(response.end(), ptr, ptr + nmemb);
-    if (HttpTraceEnabled() && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
+    if (HttpTraceMatches(urlStr) && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
         size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
         size_t n = std::min(room, size * nmemb);
         traceBody.insert(traceBody.end(), ptr, ptr + n);
