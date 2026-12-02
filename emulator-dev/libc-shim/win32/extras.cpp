@@ -45,9 +45,20 @@ SHIM_SYSV int api_setjmp(void* env) {
     if (env) {
         uint32_t* saved = reinterpret_cast<uint32_t*>(env);
         saved[16] = 0; // __mask_was_saved at +64
-        memset(env, 0, 0); // saved_mask already caller-owned; zero +72..+104
-        uint64_t* mask = reinterpret_cast<uint64_t*>(static_cast<char*>(env) + 72);
-        mask[0] = mask[1] = mask[2] = mask[3] = 0;
+        // The __saved_mask area (+68..+87) must NOT be written here.
+        //
+        // Bionic's x86_64 jmp_buf is `long jmp_buf[11]` = 88 bytes, and
+        // bionic's setjmp (savemask=0) only ever writes the 8 registers and
+        // __mask_was_saved - the saved mask area stays whatever the caller
+        // left there (the guest's compiler zeroes it itself).
+        //
+        // Zeroing 32 bytes at env+72 used to run 16 bytes past the end of the
+        // guest's buffer.  The guest's stack canary sits 8 bytes past the
+        // jmp_buf in the guest's frame (env+96 == rbp-0.30), so the zeroing
+        // landed exactly on the canary.  Every guest function that uses
+        // setjmp (for example the libpng based screenshot encoder in
+        // libminecraftpe.so) then failed its own stack check and the guest
+        // died with exit 134 right after the 39% loading splash.
     }
     return 0;
 }
