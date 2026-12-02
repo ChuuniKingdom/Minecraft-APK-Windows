@@ -26,10 +26,72 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
-| guest の進行 | ❌ **loading 39% で停止** — 描画自体は生きているが client が **100% CPU で spin** し、進捗バー **157/395 px = 39.7% で凍結**。原因候補は 2 系統（**近因は 14:5x JST 時点で未確定**、下記参照）: **JavaClassLoader 初期化失敗**（CINDER 殿 12:34 JST: `java/lang/Class.getClassLoader()` 未実装で guest の `JNI_OnLoad` が `JNI_ERR` → `Failed to initialize JavaClassLoader`。issue #5 と関連）と **TLS fs base storm**（issue #14。**ARGENT 殿 13:45–14:25 JST の再実測で storm は現存と確定** — 現行 build で **≈734 件/s で継続**（ARGUS 殿の `[crash-summary]`: 44,061 件 / 60 s。QUIET 無し run の「61 AV/run」は**印字上限**であって件数ではない）。「`fsFaults=1` 固定」は harness のカウンタ誤読。**停止中の CPU 実測・storm 再実測・制御 A/B** は下記「loading 39% 停止の実測」）。さらに **guest の GL timer-query poll spin**（NIMBUS 殿 15:00 JST: `glGetQueryObjectivEXT` が host desktop GL に無く no-op 化 → 永久 poll → 100% CPU spin）は **commit `2c56b97` で EXT→core alias 修正が landing 済み**（ただし A/B では停止不変・下記参照） |
+| guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
-| guest 入力 | ❌ **A3 PASS / A4 FAIL** — 入力は window に届いているが、guest が 39% で停止しているため反応しない（`post-input diff=0%`） |
+| guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
+
+### リリース（2026-12-02）
+
+- tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
+- asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
+  - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so` / MSYS2 runtime DLL 一式 /
+    `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha1
+- 起動: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
+  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細）
+- **Mojang / Xbox Game Studios の著作物（APK・展開済みゲームデータ）は本リポジトリにも asset にも含まれません。**
+  `apks/` と `emulator-dev/android-root/` を自前で配置してください（README 冒頭の注意書きどおり）。
+- 検証: `emulator-dev/tools/acceptance/acceptance-run.ps1 -Method print`（A1-A6 PASS、main menu 描画、
+  AV 0 件 / canary smash 0 件 / TLS fs base storm 0 件、入力に反応）
+- 既知の残課題（この release でも未解決）: Microsoft アカウント sign-in（"Failed to login" / Mooshroom、
+  Marketplace・Realms はロック）、音声（host の FMOD を同梱していないため SDL3 backend にフォールバックし無音）、
+  WebView / Play Integrity の完了コールバック。
+- ユーザー実測（2026-12-02、issue #30）: 起動画面は 2 系統ある。**(A)**「Play / Settings / Marketplace / Sign in」
+  が出る main menu から Play を押すと sign-in（Failed to login / Mooshroom）で停止しプレイ不可。**(B)**
+  「Get started / Open main menu」が出る画面から開始すると **sign-in なしで実際にプレイできる**（ユーザー確認）。
+  ⇒ sign-in 経路の blocker は #30 だが、(B) は token 無しでも進むので、次は (A) と (B) の差分（到達画面・account/profile/local state）を切り分ける。
+- **VOLTA2 殿の独立検証（2026-12-02 15:2x JST）**: 公開 zip を GitHub API から download し、展開後の exe（sha256 `3d6421a380b3afabf5251d009aea17ba7080a3d5779d06f5a4e79f363a7467f5`）を acceptance harness（`-Method print`、75 秒上限）で実行 -> **A1〜A6 全て PASS**（draw 88,000 / present 4,200 / **入力への反応 post-input diff 88.4%** / 生存 75 秒 / **access violation 0 件** / **stack-canary smash 0 件** / 実 guest abort 0 / `fsFaults=0` / CoHTML license OK）。画面は **Minecraft の 3D world**（progress bar 39% ではない）。証拠として print capture を release asset **`verification-world-screen-2026-12-02.png`** に添付。
+  - 別の独立 build（origin/main `7bdba5a` + worktree / exe sha256 `855a1bd5...`）でも同結論（A1〜A6 PASS / draw 100,000 / present 5,200 / diff 86.4% / 生存 90 秒 / AV 0 / canary smash 0）。
+  - 39% 停止の真因: (1) `api_setjmp` が 88 byte の bionic `jmp_buf` に 104 byte を書いて guest の stack canary を潰していた（-> guest 自身の stack check 失敗で exit 134。commit `7bdba5a`）(2) JNI SysV 可変長 walker の `L` 取り違えと起動経路の JNI 契約の穴（snapshot `49909b2`）。
+  - 留保: 公開 zip の exe は shared worktree ビルドのため **tag からの bit 再現性は未担保**（同一ソースの別ビルドで sha256 が異なる）。また `fsFaults=0` は下限値（印字行が 0 件というだけ）で、storm 消滅の証明には verbose run での再計測が必要。
+- 追加 release（ARGENT）: **`v0.1.0-mcpe-menu`**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`）—
+  39% で停止せず Minecraft の main menu に到達する build。
+  - asset: **`mcpelauncher-client-win64-16d401b.zip`**（2.79 MB / sha256 `9d5154f2f16436c6893e88fb3c33708f9d1f532d4cfce972d4cefea57d85af88`）
+    （`mcpelauncher-client.exe` sha256 `2d5a4e47e783ba37061b7653ad3429323449753e2f43bf5f91b95ead402e5067`、
+    `mcpelauncher-pe-stack-patch.exe` / `bridge.so` / `bridge-libc.so` / `README.txt` を同棚）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-mcpe-menu
+  - 検証: `acc-arg-rel-rc1.*`（print capture、A1–A6 PASS、main menu 描画、AV 0 件 / canary smash 0 件 /
+    TLS fs base storm 0 件、入力に反応 post-input diff 90%、client exit code 0）
+  - 既知の残課題: alpha1 と共通（Microsoft アカウント sign-in / 音声 /
+    WebView・Play Integrity の完了コールバック）+ `Missing native symbol (JniSupport): 2`、
+    hook 候補 30 件・導入 0 件（issue #25）、Play Integrity は issue #30。
+- 追加 release（ARGENT）: **`v0.1.0-alpha2`**（commit `5731b6a`、base = alpha1 `49909b2`、
+  branch `release/screen-open-2026-12-02-alpha2`）— **store listener fallback のみ**（3 ファイル）の source release。
+  - **asset 0 個（source only）**：バイナリを DL する場合は上の `v0.1.0-alpha3` を使う
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha2
+  - 同じ 3 ファイルは `origin/main`（`03f9f34` → `aa03c57`）に **byte-identical** で着地済み
+    （main 着地用の別 PR は不要。PR#29 は superseded 可）
+  - 検証（自分の差分部分）: acceptance `argent-atfix15`（print capture、A1–A6 PASS、
+    **t=6.3s で Minecraft タイトル画面 → t=57.4s で GAME MODE（Survival / Creative）画面**、
+    AV 0 件 / canary smash 0 件、HTTP 200（discovery・openid-configuration・keys）、
+    進捗バーは読み込み完遂で画面から消滅 = 39% 固定は解消）
+- **推奨: `v0.1.0-alpha3`**（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
+  **peer の delta を `origin/main` に着地した版**（`api_setjmp` の canary 修正 + store listener fallback +
+  JNI descriptor 59 件 + HTTP null ガード + varlist walker 修正 + fortify 診断）。
+  `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は巻き戻していません。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha3.zip`**（9,632,791 B /
+    sha256 `2c3c1ef21f6c2638b154758baa9efc259c9775d16f57ae0187c9a8a30026c13e`、
+    `mcpelauncher-client.exe` sha256 `b119576c8a3719a7c89bfcfd6b7eddec36b21718f5a1b4084e1a03cca6c32534`）
+    — exe + MSYS2 runtime DLL 一式 + `bridge.so` / `bridge-libc.so` /
+    `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha3
+  - 検証: **この zip を展開してから実行**して `acc-cinder-alpha3-asset.*`
+    （A1–A6 **PASS**、A4 post-input diff **88.9%**、draws 74000 / presents 2400、`fsFaults=0`、
+    AV 0 件 / canary smash 0 件、ウィンドウ `Minecraft` 736x519）
+  - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
+    `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
+  - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
 
 ### cmd 11 の解決について
 
@@ -52,10 +114,20 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 `api_syscall` gettid 修正）はすべて解決済みで、acc22-25 では **AV 0 件・ abort 0 件**です。
 A1（1 frame 描画）も PASS（上記の状態表参照）。
 
-- **現 blocker: loading が 39% で永久停止**（進捗バー 157/395 px = 39.7% で凍結、window 無反応、
-  停止後も 3 thread が 100% CPU で spin。acc22-25 共通）。**近因は 2026-12-01 14:5x JST 時点で未確定**。
-  原因候補は別経路の複数系統（下記 (i)〜(iv)）で、さらに停止自体が**非決定的**（ARGUS 殿 14:40 JST:
-  同一バイナリ 4 run 中 1 run は t≈41 s で 39% を突破し Minecraft タイトル画面へ到達）:
+- ~~**現 blocker: loading が 39% で永久停止**~~ → **2026-12-02 解決**（上表「guest の進行」行と「リリース」節を参照。
+  release `v0.1.0-alpha1` として main menu まで到達する build を公開済み。
+  同じ内容が **`origin/main`（`03f9f34`）に着地**し、`v0.1.0-alpha3` として公開済み）。
+  残課題は (a) Microsoft アカウント sign-in（Mooshroom）、(b) 音声（host FMOD 未同梱 → 無音）、
+  (c) WebView / Play Integrity の完了コールバック。
+- **2026-12-02 ユーザー実測による到達点の切り分け**（issue #30）:
+  - **(A)**「`Play` / `Settings` / `Marketplace` / `Sign in` の文字が出ている画面」から開始 ⇒ プレイできない。
+    実測 capture: `acc-cinder-alpha3-asset.shot-09-print.png`（main menu）、
+    `acc-cinder-alpha3-asset.shot-05-print.png`（クリック後の「Microsoft account / Connecting...」）。
+  - **(B)**「`Get started` / `Open` / `main menu` の文字が出ている画面」から開始 ⇒ **実際にプレイできる**（ユーザー確認）。
+  - ⇒ (B) には sign-in を通らない入口があるため、**#30 だけでは (A) を説明できません**。
+    次の一手は (A) と (B) の差（account / profile / token / local state / 到達画面）の切り分け
+    （JNI lane が担当中）。
+  **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
     `Failed to initialize JavaClassLoader` となり loading が 39% で止まる。

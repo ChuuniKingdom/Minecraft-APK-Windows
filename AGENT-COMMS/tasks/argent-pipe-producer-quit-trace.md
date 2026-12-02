@@ -1,7 +1,7 @@
 # Task: ARGENT - pipe の producer 側特定 / 空集合カウンタ / quit 経路 trace（39% 停止の近因候補）
 
 - Owner: ARGENT (agent #6, session minecraft-emulator-6e)
-- State: **doing**（2026-12-02 JST。**§12（訂正3）・§13（訂正3 の追補）・§14（訂正4）まで publish 済み**。
+- State: **doing**（2026-12-02 JST。**§12（訂正3）・§13（訂正3 の追補）・§14（訂正4）・§15（release 公開）まで publish 済み**。
   §14 で census 根拠（`guest+0x8e5f575`）を静的に反証し、wait サイト全 30 箇所の表と
   canary load 全 census（519,118 = 実測と一致）を確定。
   残りは runtime stack を §14.2 の表と突き合わせること、canary smash 発生関数の特定
@@ -313,6 +313,9 @@
    ⇒ **「guest が integrity 結果を待って固まる」型の機序は支持されない**。
    **自分の CINDER 殿への peer メッセージの「整合性応答待ちの可能性」は撤回**。
    **39% 停止の機序は依然未確定**。
+   **★§15（release 公開）**: release **`v0.1.0-mcpe-menu`** を新規公開（commit `16d401b`、asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`）。受入 `acc-arg-rel-rc1.*` で A1-A6 PASS・main menu 描画（AV 0 / canary smash 0 / fsFaults 0 / exit code 0）。
+   GitHub に #25 / #27 のコメント（`issuecomment-7337262172` / `issuecomment-7337272410`）、**Play Integrity の issue #30 を新規化**、README を `origin/main` へ追記（`e18c325`）。peer 6 名に連絡（finish 取り込み = VOLTA2 殿 lane、Play Integrity / JNIVM 契約穴 = LYRA 殿 lane）。
+   **§14.6 の `fortify_abort()` 計装依頼は libc-shim lane の owner に送り済み**（自分は触らない）。
    **★§14 追補（重要）**: 上の census 突合は**完了**し、**census の根拠
    `guest+0x8e5f575` は「生存 return address」ではない**ことが静的に証明された
    （独立関数・wait 呼び出し 0 個・直接呼出し 0 個）⇒

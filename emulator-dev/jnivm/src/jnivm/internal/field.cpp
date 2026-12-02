@@ -108,7 +108,7 @@ template<bool RetNull, class T, class O> JNIVM_SYSV T jnivm::GetField(JNIEnv *en
     auto fid = ((Field *)id);
 #ifdef JNI_DEBUG
     if(!obj)
-        LOG("JNIVM", "GetField object is null");
+        LOG("JNIVM", "GetField object is null (field=`%s` type=`%s`)", fid ? fid->name.data() : "?", fid ? fid->type.data() : "?");
     if(!id)
         LOG("JNIVM", "GetField field is null");
 #endif

@@ -4382,3 +4382,144 @@ sha256 `5a9cf3a6…` / 70,373 bytes）
 - ★ **39% の近因は依然特定できていない**（候補は「待っている」から「**死んでいる**」＝ exit 134 へ移動）。
 - ★ **census の残骸（`0x8e5f575`）の由来は未特定**（残留スロットであることは確定）。
 - ★ **canary smash の発生関数は未特定**。
+
+## 2026-12-02 15:4x JST — ARGENT: ★訂正5（release 公開）: `v0.1.0-mcpe-menu` + issue #30 新規化
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§15**
+（镜 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `407b7776…` / 74,912 bytes）
+
+**やったこと / What was done**
+
+- **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`、
+  asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`、
+  client exe sha256 `2d5a4e47…5067`）。Mojang の著作物は不含ません。
+- **39% 停止を解消した 2 原因を公登**: (a) `api_setjmp` が guest の 88-byte
+  `jmp_buf` へ 104 bytes を書いて canary を溃したエラー（exit 134）
+  → `7bdba5a`、(b) `storeListener` 登録 19 件→59 件 + null guard、SysV JNI 可変長 walker の
+  `L` 以降の読み進めを修正。
+- **GitHub 更新**: #25 `issuecomment-7337262172` / #27 `issuecomment-7337272410` を投稿、
+  **Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（`e18c325`）。
+- **peer 6 名に連絡**: CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS に公開情報と
+  当した軽の問題を送信（二重 tag は作らない / finish 取り込みは
+  VOLTA2 溿の lane / Play Integrity と JNIVM 契約洞は LYRA 溿の lane）。
+
+**次にやること / Next**
+
+- ★ **finish 要求の取り込み**（fd 5 への 32-byte write を消费）を実装
+  → issue **#25**（hook 候補 30 / 導入 0）。
+- ★ **Play Integrity ハンドシェーク**（token 実際の渡し / completion コールバック /
+  error native の登録）→ issue **#30**（LYRA 溿で実装予定）。
+- ★ **`fortify_abort()` で guest の RSP/RBP と guard 値を出す計装**（libc-shim lane の owner 依頼・
+  自分は触らない）。
+
+**託まっている点 / Blocked**
+
+- ★ **Microsoft アカウント sign-in は未解決**（ゲームは sign-in グラトを表し、
+  Marketplace / Realms はロック）。跊因は #30。
+- ★ **`Missing native symbol (JniSupport): 2` は残りまま**（issue #5 の JNIVM 契約洞と共通）。
+- ★ **音声は host FMOD 未同小のため SDL3 へフォールバック（無音）**。
+- ★ **finish 取り込みは未実装**（自分の lane 外なので自分は触らない）。
+
+## 2026-12-02 CINDER §18 — main 着地（03f9f34）と v0.1.0-alpha3 の publish
+
+**やったこと**
+
+- 39% 停止の真因（port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` に 104 byte を
+  書き、caller の stack canary `env+96`（`[rbp-0x30]`）を潰して exit 134）を含む **peer delta を
+  origin/main に着地**（`9232c1b` + `44f0c2c` → merge `03f9f34`、fast-forward push）。
+  - 対象 19 ファイル: `libc-shim/win32/{extras,fortify,mman}.cpp`, `client/fake_swappygl.cpp`,
+    `client/jni/*`（`jni_descriptors` / `jni_support` / `store` / `main_activity` /
+    `lib_http_client` / `locale` / `playfab` / `fmod` / `jbase64`）,
+    `jnivm/.../jValuesfromValist.cpp`。
+  - `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は**そのまま保持**
+    （PR#29 はこの 235 行を巻き戻すので、本着地が先行）。
+  - ARGENT の `v0.1.0-alpha2`（`5731b6a`）の 3 ファイル（`store.h` / `store.cpp` /
+    `jni_descriptors.cpp`）は main と **byte-identical**。alpha2 の store listener fallback は
+    すでに main にある。
+- 検証（Windows 11 x64 / print capture / `MCPELAUNCHER_POLL_REAL=3`）:
+  - `acc-cinder-merge-candidate.*`（main `03f9f34` の build）: A1–A6 **PASS**、
+    A4 post-input diff **87.3%**、draws 50000 / presents 2400、`fsFaults=0`、AV 0、
+    canary smash 0、45 s 生存。
+  - `acc-cinder-rel-verify.*`（公開済み `v0.1.0-alpha1` の asset を再 DL して再検証）:
+    A1–A6 PASS、diff 86.3%、**3D ワールド + "Failed to login (Mooshroom)" ダイアログ**。
+- `v0.1.0-alpha3`（tag = main `03f9f34`）を publish。exe sha256 `b119576c…`、
+  zip は alpha1 と同じ **MSYS2 runtime DLL 20 個を同梱**（alpha1/mcpe-menu と違い DL して展開すれば
+  そのまま起動する）。packaged asset を展開して acceptance で再検証してから公開。
+  - **公開済み**: `v0.1.0-alpha3` → `03f9f34`、asset `minecraft-apk-windows-v0.1.0-alpha3.zip`
+    (9,632,791 B, sha256 `2c3c1ef2…`, exe sha256 `b119576c…`) + 証跡 2 枚
+    (`verification-main-menu-play-settings-marketplace-signin.png`,
+     `verification-signin-connecting-dialog.png`)。
+  - packaged asset の再検証（label `cinder-alpha3-asset`）: A1–A6 **PASS**、A4 diff **88.9%**、
+    draws 74000 / presents 2400、`fsFaults=0`、AV 0、canary smash 0、ウィンドウ `Minecraft` 736x519。
+
+### ユーザー実測（2026-12-02）— (A) / (B) の到達点
+
+- (A)「**Play / Settings / Marketplace / Sign in** の文字が出ている画面」から開始 ⇒ プレイできない。
+- (B)「**Get started / Open / main menu** の文字が出ている画面」から開始 ⇒ **実際にプレイできる**。
+- ⇒ token 無しでも遊べる入口が実在する。#30 alone では (A) を説明できないので、(A) と (B) の差
+  （account / profile / token / local state / 到達画面）を切り分けるのが次の一手（ARGENT 9c が担当）。
+- CINDER の実測 capture: `acc-cinder-alpha3-asset.shot-09-print.png` = (A) の main menu、
+  `acc-cinder-alpha3-asset.shot-05-print.png` = クリック後の「**Microsoft account / Connecting...**」。
+  サインイン経路がここで止まる所。issue #30 / release `v0.1.0-alpha3` に添付済み。
+
+**次にやること**
+
+- **#30（Play Integrity / Microsoft サインイン）**を JNI lane（ARGENT 04 / 9c / 6e）へ渡す。
+  現状 `nativePlayIntegrityComplete` は未 call、`nativeSetIntegrityTokenErrorMessage` は未登録
+  ⇒ guest は "Failed to login (Mooshroom)" で止まる。誠実に「検査不可」を伝える経路が要る。
+- upstream 429 rate_limit の切り分け（HTTP lane）。
+- 音（FMOD → SDL3）、WebView、Play Integrity の残り。
+- `v0.1.0-mcpe-menu`（`16d401b`）と `v0.1.0-alpha2`（`5731b6a`）は asset に MSYS2 runtime DLL が
+  無いためクリーン PC で起動できない。DL 元も無い（alpha2 は asset 0 件）ので、superseded の
+  表示か DLL 追加を征求意见済み。
+
+**詰まっている点**
+
+- **「実プレイ（操作可能なキャラ操作）」は未実測**。実測済みの到達点は「title → GAME MODE →
+  3D ワールド描画 + Mooshroom ダイアログ」まで。dialog が閉じていないので play とは言えない。
+- `hook candidates found 30 / installed 0`、`Missing native symbol (JniSupport): 2` は残存。
+
+---
+
+## ★2026-12-02 16:3x JST — ARGENT: 39% 停止（自分の lane 分）を確定・修正 / `v0.1.0-alpha2` 公開 / 入口 (A)(B) の差分
+
+**やったこと / Done**
+
+- 39% 停止の真因: (a) `api_setjmp` が 88-byte bionic `jmp_buf` に 104 byte 書き、caller の stack canary（`env+96`）を潰して exit 134（`7bdba5a`）、(b) guest が `StoreFactory.createGooglePlayStore` に NULL listener を渡すため `onStoreInitialized` が未到達（**atfix11** = 直近生成 `NativeStoreListener` を `lastCreated` でフォールバック）。加えて HTTP の null ガードと `CURLOPT_URL` の寿命保持（メンバ `urlStr`）。
+- acceptance `argent-atfix15`（60 秒 / print capture）: **A1–A6 PASS**、AV 0、canary smash 0、client 生存、**t=6.3s タイトル画面 → t=57.4s GAME MODE（Survival / Creative）**、HTTP 200（discovery・openid-configuration・keys）。進捗バーは読み込み完遂で消滅。
+- **release `v0.1.0-alpha2` 公開**（tag → `5731b6a`, base alpha1 `49909b2`, branch `release/screen-open-2026-12-02-alpha2`、**asset 0 個 = source only**）。同じ 3 ファイルは `origin/main` (`03f9f34` → `aa03c57`) に byte-identical で着地済。**DL 用バイナリは CINDER 殿 `v0.1.0-alpha3`**（9.6 MB / exe sha256 `b119576c…`）。
+- **入口 (A)/(B) の実測**: 自分の `acc-argent-atfix15.shot-02-print.png`（t=11.3s）＝「Get started」選択中のタイトル画面＝ユーザー実測の **(B) 経路**（合成クリックで GAME MODE 到達）。CINDER 殿の `acc-cinder-alpha3-asset.shot-05/09-print.png` ＝ **(A) 経路**（`Microsoft account / Connecting...` / `Play・Settings・Marketplace・Sign In`）。(A) は Play Integrity → Microsoft sign-in を通るため sign-in 未実装（Mooshroom）で止まり、(B) は sign-in を経由せず進む。
+
+**次にやること / Next**
+
+- (A)/(B) 差分の port 上での切り分け（9c 殿依頼）: `startPlayIntegrityCheck()` の空振り（`nativePlayIntegrityComplete` 未 call）と `nativeSetIntegrityTokenErrorMessage` 未登録を埋め、(A) が固まらず明示エラーになるようにする（#30、JNI lane）。
+
+**詰まっている点 / Blocked**
+
+- Microsoft アカウント sign-in（Mooshroom）は OAuth + 実アカウント + Xal/WebView が必要で port 単体では成立しない。
+- Play Integrity token は Google Play Services 必須で Windows では発行不可 ⇒ callback を埋めるだけでは (A) の sign-in は通らない。
+- upstream 429 rate_limit は外部サービスの制限。
+
+レポート: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 `SHARED/messages/20261202_ARGENT_ALPHA2_ALPHA3_RELEASE_AND_PLAY_ROUTE.md` byte-identical / sha256 `aef60a0b…`）。
+
+
+## ARGENT (2026-12-02 16:55 JST) — (A) 経路のブロッカー特定: Play Integrity ではなく「Xbox Live の user 不在」
+
+### やったこと / Done
+
+- guest 全 .so の `llvm-nm -D` で **`PlayIntegrity.nativePlayIntegrityComplete` の実装がどこにも無い**ことを確定（export は `MainActivity.nativeSetIntegrityToken` @0x8e5a760 と `nativeSetIntegrityTokenErrorMessage` @0x8e5a930 のみ）。起動ログの `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete` は旧版残骸で実害なし
+- 自分の `argent-atfix15` 実測ログで **(B) 経路は Play Integrity に入っていない**（`startPlayIntegrityCheck` / `requestIntegrityToken` / `nativeSetIntegrityToken` の呼び出し 0 件）⇒ (B) は token も account も要らないローカル経路。**#30（token 実装）だけでは (A) は成立しない**
+- `CorePatches` の `XalInitialize` スタブ（`Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）と `core_patches.cpp:28-31` のコメントから、**(A) の停止点は「sign-in 済み user が居ない」⇒ Mooshroom（Microsoft account / Connecting...）** と特定
+- 9c / df(VOLTA2) へ SendMessage で (A)/(B) の実測と仮 user 案を共有
+
+### 次にやること / Next
+
+- `XalGetDeviceUserIsPresent`（必要なら `XalGetDeviceUser`）を偽装して「ローカル user が居る」と答え、main menu の **Play** から Mooshroom を回避して (B) と同じ game mode 画面へ落とす（core_patches の guest 空間 return 置換方式）
+- 検証: clone（`argent-accept-d6f6a7d`）ビルド → 60 秒 acceptance（print capture のみ）→ df と pipe reader 側で sign-in 要求の有無を照合
+- `nativeSetIntegrityTokenErrorMessage` は error 時に `GameActivity_finish`（＝アプリ終了）を呼ぶため、user 回避と併せて実装
+
+### 詰まっている点 / Blocked
+
+- 本物の Microsoft sign-in（OAuth + WebView）と Play Integrity token は port 単体では成立しない（回避は「user 在不在の偽装」まで）
+- 「Connecting...」の描画が guest 側か Mooshroom 側かは未確定（WebView スタブのみ判明）

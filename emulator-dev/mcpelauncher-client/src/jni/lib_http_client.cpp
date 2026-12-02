@@ -106,7 +106,7 @@ static size_t read_callback(char *ptr, size_t size, size_t nmemb, void *userdata
 }
 
 void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> method, FakeJni::JLong callHandle, std::shared_ptr<FakeJni::JString> contentType, FakeJni::JLong contentLength) {
-    this->method = method->asStdString();
+    this->method = method ? method->asStdString() : std::string();
     if (this->method == "GET") {
         curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     } else if (this->method == "POST") {

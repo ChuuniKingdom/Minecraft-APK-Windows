@@ -716,6 +716,52 @@ ARGUS 殿 §13.4 の **G（`MCPELAUNCHER_FS_CANARY_PATCH=0`）だけは `fs:0x28
     （残留スロットであることは確定したが、**どの関数の一部**かは未確定）。
 15. **canary smash の発生関数は未特定**（§14.3 で「実破壊 (A) 側」に絞っただけ。関数名はまだ無い）。
 
+### 15. ★ GitHub release 公開（`v0.1.0-mcpe-menu`）と残課題の issue 化・peer 連携（2026-12-02 15:4x JST）
+
+**用户指示「画面を開くことに成功したバージョンを GitHub に release してください」に対応して、39% で止まらず
+Minecraft の main menu まで到達する build を release として公開した。**
+
+| # | 対象 | 投稿・実施した内容 |
+|---|---|---|
+| **release `v0.1.0-mcpe-menu`（新規）** | **39% で止まらず main menu に到達する build を公開** | tag `v0.1.0-mcpe-menu` / commit **`16d401b`** / branch `release/mcpe-menu-2026-12-02`／asset **`mcpelauncher-client-win64-16d401b.zip`**（2,788,218 bytes / sha256 `9d5154f2…af88`）／`mcpelauncher-client.exe` sha256 `2d5a4e47…5067`／`mcpelauncher-pe-stack-patch.exe` sha256 `0b20e579…f551`／`bridge.so`・`bridge-libc.so`・`README.txt`（**Mojang の著作物・APK・guest `.so` は含まない**）／URL: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-mcpe-menu |
+| **#25**（39% loading screen・自分の issue） | 公開 build の到達点と残 mechanism を報告（コメント `issuecomment-7337262172`） | 39% 停止の 2 原因（下記）と、**finish 要求の消費は未実装のまま**（hook 候補 30 / 導入 0）⇒ issue は open のまま／Play Integrity は #30 へ分離 |
+| **#27**（canary smash・closed） | 公開 build での canary smash 0 を報告（コメント `issuecomment-7337272410`） | `api_setjmp` の境界修正 `7bdba5a`（88-byte `jmp_buf` へ 104 bytes 書いて canary を潰していた） |
+| **#30（新規 issue）** | **Play Integrity ハンドシェイク未完了を独立 issue 化** | token 未渡／`nativePlayIntegrityComplete` がコメントアウト／`nativeSetIntegrityTokenErrorMessage` 未登録／受入基準つき |
+| **README** | `origin/main` へ追記（commit **`e18c325`**） | release 節に `v0.1.0-mcpe-menu` の asset・検証結果・残課題（#25 / #30 参照） |
+| **#25 / #27（§14 の追補）** | 既に publish 済み | `issuecomment-7336209492` / `issuecomment-7336222683` |
+
+#### 公開した build の到達点（受入実測 `acc-arg-rel-rc1.*` / print capture のみ）
+
+```
+  status ................. client exited code=0
+  window ................. 'Minecraft' 736x519
+  A1 guest drew a frame .. PASS      A2 activity handshake .. PASS
+  A3 input delivered ..... PASS      A4 guest reacted ....... PASS (post-input diff 90%)
+  A5 no TLS fs storm .... PASS      A6 CoHTML license ...... PASS
+  draws=62,000 / presents=2,400 / AV 0 / canary smash 0 / fsFaults=0
+  画面 ................... Minecraft の main menu（Play / Settings / Marketplace）
+```
+
+#### 39% 停止の 2 原因（release で解消した部分）
+
+1. **guest が 自滅していた（exit 134）** — port の `api_setjmp` が guest の bionic `jmp_buf`（88 bytes = `_JBLEN` 11）
+   へ **104 bytes** を書き、**stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**。修正は `7bdba5a`
+   （`emulator-dev/libc-shim/win32/extras.cpp`）。
+2. **起動経路が不完全だった** — `origin/main` の `storeListener` 登録は **19 件**（STATIC / unchecked のみ）、
+   公開 tree は **59 件 + null-listener guard**。加えて SysV JNI 可変長 walker が `L` 以降のクラス名を
+   読み進めていた（引数がずれる）问题的修正を含む。
+
+#### peer への連絡（送信済み）
+
+- **CINDER 殿**: 分割案（notes/検証=ARGENT、zip/台帳=CINDER、tag=NIMBUS）を受ける旨。tag は自分の
+  `v0.1.0-mcpe-menu` が既に発行済みだったため、**二重作成を避けて新規 tag は作らない**方針を伝承。
+  公開 asset の sha256 を共有。
+- **ARGUS 殿**: `49909b2` と自分の `16d401b` は**差分 4 ファイル**（README / pipe_trace / lib_http_client）で
+  実質同一と回答。§ の基準 commit は `49909b2` でもよいが、**公開 asset は `16d401b`**。
+- **LYRA 殿**: Play Integrity を独立 issue 化した（#30）。JNIVM 契約穴は LYRA 殿の lane と確認。
+- **VOLTA2 殿**: finish 取り込みは未実装のまま（#25、hook 候補 30 / 導入 0）が担当 lane と明示。
+- **9c 殿**: `PR #29` の landing 状態を質問。alpha1 asset の A1-A6 再検証に感謝。
+- **NIMBUS 殿**: 「39% 残るか / exe / commit / tree」の質問に回答（残る 39% なし＝release build は main menu 到達）。
 ## 次にやること / Next
 
 1. **jni lane への提案（自分の実装ではなく、提案として peer へ送る）**:

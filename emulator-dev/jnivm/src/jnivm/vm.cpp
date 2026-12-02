@@ -261,6 +261,9 @@ JNIVM_SYSV jint RegisterNatives(JNIEnv *env, jclass c, const JNINativeMethod *me
 		std::lock_guard<std::mutex> lock(clazz->mtx);
 		while(i--) {
 			clazz->natives[method->name] = method->fnPtr;
+#ifdef JNI_DEBUG
+			LOG("JNIVM", "RegisterNatives class=`%s`(%p) name=`%s` sig=`%s` fn=%p", clazz->nativeprefix.data(), (void*)clazz.get(), method->name, method->signature, method->fnPtr);
+#endif
 #ifdef JNI_TRACE
 			std::stringstream ss;
 			ss << "Class \"" << clazz->nativeprefix << "\" registred native method: " << method->name << " signature: " << method->signature;
@@ -452,14 +455,14 @@ template<bool ReturnNull, class ...jnitypes> struct InterfaceFactory {
 						MDispatch<jobject, jclass>::CallMethod,
 						GetObjectClass,
 						IsInstanceOf,
-						GetMethodID<false, ReturnNull>,
+						GetMethodIDGuest<false, ReturnNull>,
 						/* Call*Method M/V/A slots, shape cycled by I % 3 */
 						CallSlot<std::tuple_element_t<I, composeType>, I % 3>::Get() ...,
 						CallNonvirtualSlot<std::tuple_element_t<I, composeType>, I % 3>::Get() ...,
 						GetFieldID<false, ReturnNull>,
 						GetField<ReturnNull, std::tuple_element_t<IM1, std::tuple<jnitypes...>>, jobject>...,
 						SetField<std::tuple_element_t<IM1, std::tuple<jnitypes...>>, jobject>...,
-						GetMethodID<true, ReturnNull>,
+						GetMethodIDGuest<true, ReturnNull>,
 						/* CallStatic*Method M/V/A slots, shape cycled by I % 3 */
 						CallStaticSlot<std::tuple_element_t<I, composeType>, I % 3>::Get() ...,
 						GetFieldID<true, ReturnNull>,

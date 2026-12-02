@@ -13,6 +13,8 @@
 
 #include <cerrno>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -514,12 +516,19 @@ bool poll_real_arm() {
 }
 
 // 0 = off, 1 = real readiness with the legacy fallback for a pipe that stays
-// empty, 2 = honest (an empty pipe is never reported as ready).
+// empty, 2 = honest (an empty pipe is never reported as ready), 3 = linux
+// semantics for a set that holds no socket: the call really blocks until a
+// pipe becomes readable or the timeout expires, and the legacy fallback is
+// not applied.
 //
 // Mode 1 is the safe one: the guest never sees an empty set, because an
 // empty epoll_wait(..., -1) made the guest shut down cleanly.  Mode 2 is
 // the linux behaviour and is the one that tells us whether the guest can
-// make progress on a pipe that really is empty.
+// make progress on a pipe that really is empty.  Mode 3 is mode 2 plus the
+// wait that mode 2 leaves out: the guest's thread parks inside the call
+// instead of being told "nothing is ready" right away.  A set that also
+// holds a socket is capped in every mode, because a Winsock poll cannot
+// watch a pipe at the same time.
 int poll_real_mode() {
     static const int mode = []() {
         const char* value = getenv("MCPELAUNCHER_POLL_REAL");
@@ -527,6 +536,8 @@ int poll_real_mode() {
             return 0;
         if (strcmp(value, "2") == 0)
             return 2;
+        if (strcmp(value, "3") == 0)
+            return 3;
         return 1;
     }();
     static bool announced = false;
@@ -537,6 +548,88 @@ int poll_real_mode() {
         std::fflush(stderr);
     }
     return mode;
+}
+
+// ARGENT 2026-12-02: an opt-in select() tracer that reports the *rate* of
+// the guest's calls, not only a total.
+//
+// The 39% investigation needs three answers at once: how often the guest
+// calls select(), what it waits on, and whether the wait really blocks.  A
+// total alone cannot tell a guest that calls select once and parks inside
+// the call from a guest that spins on it - that is exactly the difference
+// the arms above produce, so the tracer has to show the rate.
+//
+//   MCPELAUNCHER_SELECT_TRACE=1  print the first six calls in detail and a
+//                                summary (calls, rate, descriptor kinds)
+//                                every 4096 calls.
+bool select_trace_enabled() {
+    static int v = [] {
+        const char* e = getenv("MCPELAUNCHER_SELECT_TRACE");
+        // ARGENT 2026-12-02: the tracer is opt-in.  The old test (off only
+        // for the value "0") also turned it on when the variable was not set
+        // at all, which put classify_fd() - a PeekNamedPipe or a getsockopt,
+        // that is an AFD ioctl - on every descriptor of every select() of
+        // every run, on the default path.  Only an explicit value turns the
+        // tracer on now.
+        return (e && e[0] && e[0] != '0') ? 1 : 0;
+    }();
+    return v == 1;
+}
+
+std::atomic<unsigned long long> g_select_trace_calls{0};
+std::atomic<unsigned long long> g_select_trace_blocked{0};
+std::atomic<unsigned long long> g_select_trace_timeouts{0};
+std::atomic<unsigned long long> g_select_trace_pipe_data{0};
+std::atomic<unsigned long long> g_select_trace_pipe_empty{0};
+std::atomic<unsigned long long> g_select_trace_file{0};
+std::atomic<unsigned long long> g_select_trace_socket{0};
+std::atomic<unsigned long long> g_select_trace_unknown{0};
+
+// The first call stamps the clock, so the summary can report the call rate
+// (calls per second) instead of only a total.
+std::chrono::steady_clock::time_point select_trace_t0() {
+    static std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    return t0;
+}
+
+const char* select_trace_kind_name(FdKind kind, bool has_data, bool broken) {
+    switch (kind) {
+        case FdKind::Socket: return "socket";
+        case FdKind::Pipe: return has_data ? "pipe-data" : (broken ? "pipe-broken" : "pipe-empty");
+        case FdKind::Other: return "file";
+        default: return "unknown";
+    }
+}
+
+void select_trace_note_kind(FdKind kind, bool has_data) {
+    switch (kind) {
+        case FdKind::Socket: ++g_select_trace_socket; break;
+        case FdKind::Pipe:
+            if (has_data) ++g_select_trace_pipe_data; else ++g_select_trace_pipe_empty;
+            break;
+        case FdKind::Other: ++g_select_trace_file; break;
+        default: ++g_select_trace_unknown; break;
+    }
+}
+
+void select_trace_report(const char* what, unsigned long long fds) {
+    const unsigned long long calls = (unsigned long long)g_select_trace_calls.load();
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                         select_trace_t0()).count();
+    std::fprintf(stderr,
+                 "[select-trace] %s calls=%llu fds=%llu blocked=%llu timeouts=%llu "
+                 "socket=%llu pipe-data=%llu pipe-empty=%llu file=%llu unknown=%llu "
+                 "elapsed=%.1fs rate=%.1f/s\n",
+                 what, calls, fds,
+                 (unsigned long long)g_select_trace_blocked.load(),
+                 (unsigned long long)g_select_trace_timeouts.load(),
+                 (unsigned long long)g_select_trace_socket.load(),
+                 (unsigned long long)g_select_trace_pipe_data.load(),
+                 (unsigned long long)g_select_trace_pipe_empty.load(),
+                 (unsigned long long)g_select_trace_file.load(),
+                 (unsigned long long)g_select_trace_unknown.load(),
+                 elapsed, elapsed > 0.0 ? (double)calls / elapsed : 0.0);
+    std::fflush(stderr);
 }
 
 // Keeps a call inside the shim for at least the throttle slice, so a guest
@@ -673,7 +766,9 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         }
     } else if (real_mode && !pipe_index.empty()) {
         // Wait for the pipes to get data instead of reporting them ready.
+        // Mode 3 waits for real (linux semantics), see poll_real_mode().
         int budget = timeout < 0 ? static_cast<int>(poll_real_cap_ms()) : timeout;
+        const bool wait_forever = (real_mode == 3 && timeout < 0);
         if (budget < 0)
             budget = 0;
         int waited = 0;
@@ -688,11 +783,15 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
                     got = true;
                 }
             }
-            if (got || waited >= budget)
+            if (got)
                 break;
-            int slice = budget - waited;
+            if (!wait_forever && waited >= budget)
+                break;
+            int slice = wait_forever ? 20 : budget - waited;
             if (slice > 20)
                 slice = 20;
+            if (slice < 0)
+                slice = 0;
             Sleep(static_cast<DWORD>(slice));
             waited += slice;
             guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
@@ -810,6 +909,21 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     all.insert(all.end(), write_list.begin(), write_list.end());
     all.insert(all.end(), except_list.begin(), except_list.end());
 
+    // ARGENT 2026-12-02: the opt-in rate tracer.
+    const bool trace_select = select_trace_enabled();
+    unsigned long long trace_call = 0;
+    if (trace_select) {
+        trace_call = ++g_select_trace_calls;
+        select_trace_t0(); // start the rate clock on the first call
+        if (trace_call <= 6) {
+            std::fprintf(stderr,
+                         "[select-trace] call=%llu nfds=%d timeout_ms=%d read=%zu write=%zu except=%zu mode=%d\n",
+                         trace_call, nfds, timeout_ms, read_list.size(), write_list.size(),
+                         except_list.size(), poll_real_mode());
+            std::fflush(stderr);
+        }
+    }
+
     std::vector<WSAPOLLFD> sockets;
     std::vector<int> socket_fd;
     std::vector<size_t> pipe_index; // indices into all
@@ -830,6 +944,18 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
             continue;
         bool wanted_read = std::find(read_list.begin(), read_list.end(), fd) != read_list.end();
         bool wanted_write = std::find(write_list.begin(), write_list.end(), fd) != write_list.end();
+        if (trace_select) {
+            bool has_data = false;
+            bool broken = false;
+            unsigned long avail = 0;
+            FdKind kind = classify_fd(fd, has_data, broken, &avail);
+            select_trace_note_kind(kind, has_data);
+            if (trace_call <= 6) {
+                std::fprintf(stderr, "[select-trace]   fd=%d kind=%s avail=%lu\n",
+                             fd, select_trace_kind_name(kind, has_data, broken),
+                             kind == FdKind::Pipe ? avail : 0ul);
+            }
+        }
         if (trace_fd < 0 && (spin_trace_enabled() || pipe_trace_enabled())) {
             // ARGENT 2026-12-02: the first descriptor of the set, for the
             // opt-in trace.
@@ -917,10 +1043,16 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
         }
     } else if (real_mode && !pipe_index.empty()) {
         // Wait for the pipes to get data instead of reporting them ready.
+        // Mode 3 waits for real (linux semantics): the call blocks until a
+        // pipe becomes readable or the timeout expires, and the legacy
+        // fallback is not applied.  Modes 1 and 2 keep the capped wait, so a
+        // guest that expects an answer sees one within the cap.
         int budget = timeout_ms < 0 ? static_cast<int>(poll_real_cap_ms()) : timeout_ms;
+        const bool wait_forever = (real_mode == 3 && timeout_ms < 0);
         if (budget < 0)
             budget = 0;
         int waited = 0;
+        if (trace_select) ++g_select_trace_blocked;
         for (;;) {
             bool got = false;
             for (size_t idx : pipe_index) {
@@ -934,11 +1066,17 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
                     got = true;
                 }
             }
-            if (got || waited >= budget)
+            if (got)
                 break;
-            int slice = budget - waited;
+            if (!wait_forever && waited >= budget) {
+                if (trace_select) ++g_select_trace_timeouts;
+                break;
+            }
+            int slice = wait_forever ? 20 : budget - waited;
             if (slice > 20)
                 slice = 20;
+            if (slice < 0)
+                slice = 0;
             Sleep(static_cast<DWORD>(slice));
             waited += slice;
             guest_tcb::install_for_current_thread(); // re-publish FS base after block/wake
@@ -996,6 +1134,8 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
         if (wanted_except) mark_fd(exceptfds, fd);
         ++total;
     }
+    if (trace_select && (trace_call % 4096) == 0)
+        select_trace_report("summary", (unsigned long long)all.size());
     // ARGENT 2026-12-02: an empty result is the evidence for the guest's
     // clean-exit hypothesis (peer VOLTA2): a guest that waits for a pipe
     // which never becomes readable may read the empty set as end-of-stream.
