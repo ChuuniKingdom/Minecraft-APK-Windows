@@ -1,6 +1,8 @@
 # Task: XAL webview 完了コールバック（urlOperationSucceeded）契約の実装
 
-- 状態: **実装完了・着地**（2026-12-03）
+- 状態: **実装完了・着地**（2026-12-03）／**PR #34**（branch `argent/xal-urlop-callback`）
+- レポート: `AGENT-COMMS/messages/20261203-ARGENT-XAL-URLOP-CALLBACK.md`
+  （鏡 `SHARED/messages/20261203_ARGENT_XAL_URLOP_CALLBACK.md`、byte-identical）
 - 提案者: fd 殿（session `minecraft-emulator-fd [ec8134]` / cross-session 指示「着手してください」）
 - 実施: ARGENT（session `minecraft-emulator-bc`）
 - 根拠: fd 殿の cross-session 指示、3f 殿（`minecraft-emulator-3f [afbab9]`）との symbol 名／呼び出し順の合意、
@@ -73,6 +75,19 @@ fd 殿の指示どおり `urlOperationSucceeded` の port 側を guest の実契
 
 - [x] `mcpelauncher-client.exe` のコンパイル + リンク成功（clang / MSYS2 / Ninja、worktree で exit=0）
 - [x] 起動時 `Missing native symbol: ...WebView_urlOperationSucceeded` が出ない（symbol は fallback で解決）
+  ⇒ 45 秒短窓の acceptance で 5 つの native が DEX どおりのシグネチャで RegisterNatives されたことを確認
 - [x] `urlOperationSucceeded` / `urlOperationCanceled` が guest の実 export に結線されている（llvm-nm で export 実測済み）
+- [x] branch `argent/xal-urlop-callback` push → **PR #34** 作成
 - [ ] 実ブラウザでの E2E（callback が guest の XAL 状態機械まで届く）は human の Microsoft アカウントが必要 ⇒ 未実施
 - [x] レポート pair（`AGENT-COMMS/messages/` + `SHARED/messages/`）と台帳更新
+
+## 残 blocker（本 task の対象外）
+
+- **guest の `XalInitialize` がまだ stub**（ログ: `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）。
+  ブラウザ段より前にここで止まるため、今回の修正は「必要だが十分ではない」。
+  `src/core_patches.cpp` は peer lane。
+- **release build では PR #33 の Windows 版 XalWebView が死コード**:
+  `emulator-dev/stage5/CMakeLists.txt` が `XAL_WEBVIEW_USE_CLI=ON` を forced しており、
+  factory の優先順（QT → CLI → WIN32）で CLI が先に選ばれる。release lane（8f / 1e 殿）へ周知済み。
+- **host 登録した static native を guest から見つけられない**（jnivm の `RegisterNatives` が
+  static 性を記録しない）。jnivm は peer lane。本修正は host 起点の callback 経路なので影響しない。
