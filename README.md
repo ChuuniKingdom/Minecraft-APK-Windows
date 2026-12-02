@@ -144,6 +144,15 @@ A1（1 frame 描画）も PASS（上記の状態表参照）。
   - ⇒ (B) には sign-in を通らない入口があるため、**#30 だけでは (A) を説明できません**。
     次の一手は (A) と (B) の差（account / profile / token / local state / 到達画面）の切り分け
     （JNI lane が担当中）。
+  - **更新（2026-12-02 22:08 JST / ARGENT §20-§22, issue #32）**: (A) の真 blocker は **Xbox Live の
+    signed-in user 不在**（`XalInitialize` スタブ由来。Play Integrity とは無関係）と確定（commit `ed40ed6`）。
+    (A)/(B) の切替は `options.txt` の `has_dismissed_new_player_flow` のみ（#32 §1）。
+    sign-in は Windows 版 `XalWebView` を追加済み（`89c0728`、PR #33）＋ port 内 **native MSA** で
+    compact token を返す方針（task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`。
+    device-code は AADSTS700016、msa-daemon は Unix 専用のため不採用。`run-signin-compact-token-rst2.md` は superseded）。
+    既定 (B) ＋ (A) からの rescue がプレイ可能経路を守る第一優先（#32 §4-1）。
+    次回 release は beginner 3 ステップ zip 形式（`7da6bb8`/`439de1e`、`package-beginner-release.ps1` +
+    `dllclosure.py` 付き。実 APK 1.27 GB で「入力ゼロ」E2E 実測済み）。
   **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
