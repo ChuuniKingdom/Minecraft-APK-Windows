@@ -994,3 +994,18 @@
 - 計装は未 build。
 - `user.auth` / `xsts` は要求 0 件のまま。XAL が UI モードに入らない（§32 診正節）ため、
   Microsoft サインインは guest 側だけでは解けない。TCUI 起動または MSA token 注入が必要。
+
+### arm 14 追記（2026-12-03 06:0x JST）— origin/main `f442751` から sisu 要求 body を再現
+
+- isolated worktree（`%TEMP%\argent-arm13`）を `origin/main` = `f442751` に checkout し、
+  ninja `mcpelauncher-client.exe` をビルド → exit=0（既存 warning 1 件のみ）/ exe 11,673,600 B。
+- 90 s run（`POLL_REAL=3` / print のみ / `MCPELAUNCHER_XBL_GUEST_XAL=ON` /
+  `MCPELAUNCHER_HTTP_TRACE=xboxlive` / click `40:28,381`）で
+  `device.auth` POST **360 B** → 200 / `sisu` POST **1987 B** → **403 `x-err: 2148916277` / 本文 0 B**。
+  → **8f 殿の 1987 B 計測を origin/main から独立に再現**（計装が入って再現可能になった）。
+- sisu 要求 body: `AppId`/`TitleId`/`RedirectUri`/`DeviceToken`(1527 JWT)/`Sandbox`/
+  `TokenType:"code"`/`Offers`1 件/`Query`(PKCE S256, display, prompt, state) すべて入り、形式は完全。
+- sisu 要求ヘッダに **`Authorization` / `X-XBL-Auth` / token 名ヘッダは 0 本**。
+  `Signature`（base64 76 B・prefix `00 00 00 01`）あり。`Xal::Exception` 0 件。
+- 結論: **blocker は MSA user compact token 不在**（device token は有効）。要求側起因ではない。
+- 次の手: TCUI を host 側で起こすか MSA token を host から注入する経路を 3f 殿と詰める。

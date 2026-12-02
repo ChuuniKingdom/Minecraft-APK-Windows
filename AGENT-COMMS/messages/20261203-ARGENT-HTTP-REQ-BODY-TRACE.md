@@ -67,3 +67,54 @@
   **Microsoft サインインは guest 側だけでは解けない**。
   → 人がブラウザでサインインする経路（TCUI）を host 側で起こするか、
   または MSA token を注入する host 実装が必要。
+
+## arm 14 追記（2026-12-03 06:0x JST, session minecraft-emulator-fd）— origin/main からの再現確認
+
+計装を **origin/main `f442751` からビルドして実測**し、peer 8f 殿の 1987 B 計測を
+独立に再現できた。
+
+### やったこと / Done
+
+1. **ビルド**: isolated worktree（`%TEMP%\argent-arm13`）を `origin/main` = `f442751` に
+   `git checkout -f --detach` し、ninja ターゲット `mcpelauncher-client.exe` をビルド
+   → **exit=0**（警告は既存の `-Wpotentially-evaluated-expression` 1 件のみ）。
+   exe 11,673,600 B / 2026-12-03 05:59:18。
+2. **実測**（90 s / `POLL_REAL=3` / print キャプチャのみ / `MCPELAUNCHER_XBL_GUEST_XAL=ON` /
+   `MCPELAUNCHER_HTTP_TRACE=xboxlive` / click `40:28,381`）:
+
+   | # | リクエスト | 要求 body | 応答 |
+   |---|-----------|-----------|------|
+   | 1 | `GET title.mgt.xboxlive.com/titles/default/endpoints?type=1` | 0 B | 200（本文は 4 KB キャプチャ上限で 4096 B まで） |
+   | 2 | `POST device.auth.xboxlive.com/device/authenticate` | **360 B** | 200 / 1692 B |
+   | 3 | `POST sisu.xboxlive.com/authenticate` | **1987 B** | **403 / `x-err: 2148916277` / 本文 0 B** |
+   | 4 | `POST device.auth.xboxlive.com/device/authenticate` | 360 B | 200 / 1692 B |
+   | 5 | `POST sisu.xboxlive.com/authenticate` | 1987 B | 403 / `x-err: 2148916277` / 0 B |
+
+   → **1987 B は 8f 殿の計測値と完全一致**。device.auth は 200 なので device token は
+   取得できている（sisu 要求の `DeviceToken` は 1527 文字の JWT）。
+3. **sisu 要求 body の構造**（値そのものは公開しない）:
+   `AppId`(16) / `TitleId`(10) / `RedirectUri`(30, `ms-xal-0000000048183522://auth`) /
+   `DeviceToken`(1527, JWT) / `Sandbox`(6) / `TokenType`(4, `code`) /
+   `Offers`(1 件, `service::user.auth.xboxlive.com::MBI_SSL`) /
+   `Query`{`display`(13), `code_challenge`(43), `code_challenge_method`(4), `state`(86), `prompt`(14)}
+4. **sisu 要求ヘッダ**: `Connection` / `Content-Type: application/json; charset=utf-8` /
+   `Content-Length: 1987` / `MS-CV` / `User-Agent: XAL Android 2025.11.20251111.000` /
+   `x-xbl-contract-version: 1` / `Signature`（base64 76 B・prefix `AAAAAQ` = `00 00 00 01`）。
+   **5 本すべての要求に `Authorization` / `X-XBL-Auth` / token 名のヘッダは 1 本も無い**
+   （= 伏せ字処理も一度も発火していない）。
+5. **guest 側の例外**: `Xal::Exception` / `EXCEPTION_` は本 run でも 0 件。
+
+### 次にやること / Next
+
+- `user.auth` / `xsts` が 0 件である理由（§32 訂正節: XAL が UI モードに入らない）を
+  host 側で解く方策 Specifically、TCUI を host 起動するか、MSA user token を
+  host から注入する経路のどちらかを 3f 殿と詰める。
+- 本計装は通常 run に影響しない（フラグ未設定時は body もヘッダも複製しない）ので、
+  他の lane でもそのまま使える。
+
+### 詰まっている点 / Blocked
+
+- sisu 403 の原因仍未解決。**要求は完全で正しい形式**（PKCE S256 / code flow /
+  Signature あり / device token あり）だが、**MSA user の compact token が無い**ため
+  ユーザ認証に進めない。guest 側だけではブラウザでの対話サインイン（TCUI）が
+  起きないため（webview 未発火）、human 側の操作が必要な段は host 実装で代替が要る。
