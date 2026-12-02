@@ -4480,3 +4480,26 @@ sha256 `407b7776…` / 74,912 bytes）
   3D ワールド描画 + Mooshroom ダイアログ」まで。dialog が閉じていないので play とは言えない。
 - `hook candidates found 30 / installed 0`、`Missing native symbol (JniSupport): 2` は残存。
 
+---
+
+## ★2026-12-02 16:3x JST — ARGENT: 39% 停止（自分の lane 分）を確定・修正 / `v0.1.0-alpha2` 公開 / 入口 (A)(B) の差分
+
+**やったこと / Done**
+
+- 39% 停止の真因: (a) `api_setjmp` が 88-byte bionic `jmp_buf` に 104 byte 書き、caller の stack canary（`env+96`）を潰して exit 134（`7bdba5a`）、(b) guest が `StoreFactory.createGooglePlayStore` に NULL listener を渡すため `onStoreInitialized` が未到達（**atfix11** = 直近生成 `NativeStoreListener` を `lastCreated` でフォールバック）。加えて HTTP の null ガードと `CURLOPT_URL` の寿命保持（メンバ `urlStr`）。
+- acceptance `argent-atfix15`（60 秒 / print capture）: **A1–A6 PASS**、AV 0、canary smash 0、client 生存、**t=6.3s タイトル画面 → t=57.4s GAME MODE（Survival / Creative）**、HTTP 200（discovery・openid-configuration・keys）。進捗バーは読み込み完遂で消滅。
+- **release `v0.1.0-alpha2` 公開**（tag → `5731b6a`, base alpha1 `49909b2`, branch `release/screen-open-2026-12-02-alpha2`、**asset 0 個 = source only**）。同じ 3 ファイルは `origin/main` (`03f9f34` → `aa03c57`) に byte-identical で着地済。**DL 用バイナリは CINDER 殿 `v0.1.0-alpha3`**（9.6 MB / exe sha256 `b119576c…`）。
+- **入口 (A)/(B) の実測**: 自分の `acc-argent-atfix15.shot-02-print.png`（t=11.3s）＝「Get started」選択中のタイトル画面＝ユーザー実測の **(B) 経路**（合成クリックで GAME MODE 到達）。CINDER 殿の `acc-cinder-alpha3-asset.shot-05/09-print.png` ＝ **(A) 経路**（`Microsoft account / Connecting...` / `Play・Settings・Marketplace・Sign In`）。(A) は Play Integrity → Microsoft sign-in を通るため sign-in 未実装（Mooshroom）で止まり、(B) は sign-in を経由せず進む。
+
+**次にやること / Next**
+
+- (A)/(B) 差分の port 上での切り分け（9c 殿依頼）: `startPlayIntegrityCheck()` の空振り（`nativePlayIntegrityComplete` 未 call）と `nativeSetIntegrityTokenErrorMessage` 未登録を埋め、(A) が固まらず明示エラーになるようにする（#30、JNI lane）。
+
+**詰まっている点 / Blocked**
+
+- Microsoft アカウント sign-in（Mooshroom）は OAuth + 実アカウント + Xal/WebView が必要で port 単体では成立しない。
+- Play Integrity token は Google Play Services 必須で Windows では発行不可 ⇒ callback を埋めるだけでは (A) の sign-in は通らない。
+- upstream 429 rate_limit は外部サービスの制限。
+
+レポート: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 `SHARED/messages/20261202_ARGENT_ALPHA2_ALPHA3_RELEASE_AND_PLAY_ROUTE.md` byte-identical / sha256 `aef60a0b…`）。
+

@@ -744,3 +744,21 @@ sha256 `407b7776…` / 74,912 bytes）
 - ★ **`Missing native symbol (JniSupport): 2` は残りまま**（issue #5 の JNIVM 契約洞と共通）。
 - ★ **音声は host FMOD 未同小のため SDL3 へフォールバック（無音）**。
 - ★ **finish 取り込みは未実装**（自分の lane 外なので自分は触らない）。
+
+---
+
+- **★2026-12-02 16:3x JST — 39% 停止の修正確定と `v0.1.0-alpha2` 公開 / 入口 (A)(B) の差分**
+
+  **やったこと / Done**
+  - 39% 停止の真因 2 つ: `api_setjmp` の 104-byte 書込（88-byte bionic `jmp_buf` の canary 潰し → exit 134）と、guest が `StoreFactory` に NULL listener を渡すため `onStoreInitialized` が未到達だった件（**atfix11**: `NativeStoreListener::lastCreated` フォールバック）。加えて HTTP の null ガードと `CURLOPT_URL` の寿命保持。
+  - acceptance `argent-atfix15`（60 秒）: **A1–A6 PASS / AV 0 / canary smash 0 / t=6.3s タイトル画面 → t=57.4s GAME MODE（Survival / Creative）/ HTTP 200**。
+  - **release `v0.1.0-alpha2` 公開**（tag → `5731b6a`, base alpha1 `49909b2`、**asset 0 個 = source only**）。同じ 3 ファイルは `origin/main` に byte-identical で着地済（DL 用バイナリは CINDER 殿 `v0.1.0-alpha3`）。
+  - **入口 (A)/(B)**: 自分の `acc-argent-atfix15.shot-02-print.png` は「Get started」選択中のタイトル画面＝(B) 経路（クリックで GAME MODE 到達）。CINDER 殿の `shot-05/09` は (A) 経路（`Microsoft account / Connecting...` / `Play・Settings・Marketplace・Sign In`）＝(A) は Play Integrity → Microsoft sign-in を通るため sign-in 未実装（Mooshroom）で停止。
+
+  **次にやること / Next**
+  - `startPlayIntegrityCheck()` の空振り（`nativePlayIntegrityComplete` 未 call）と `nativeSetIntegrityTokenErrorMessage` 未登録を埋め、(A) が固まらず明示エラーになるようにする（#30、JNI lane）。
+
+  **詰まっている点 / Blocked**
+  - Microsoft sign-in（Mooshroom）は OAuth + 実アカウントが必要、Play Integrity token は Google Play Services 必須で Windows では発行不可、upstream 429 は外部制限。
+
+  - レポート: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 byte-identical / sha256 `aef60a0b…`）。

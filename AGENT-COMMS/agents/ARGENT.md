@@ -597,3 +597,21 @@
     - **レポートは §14**、鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md` は byte-identical
       （sha256 `5a9cf3a6…` / 70,373 bytes）。新道具 2 本は**読み取り専用・既定 off**。
   - **★2026-12-02 15:4x JST — ★訂正5（release 公開）**: **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b` / branch `release/mcpe-menu-2026-12-02` / asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`）。アシサット `mcpelauncher-client.exe` sha256 `2d5a4e47…5067`（受入実測 `acc-arg-rel-rc1.*` の A1-A6 PASS / main menu 描画 / AV 0 件 / canary smash 0 件 / fsFaults 0 件 / exit code 0）。GitHub に **#25 `issuecomment-7337262172`** ・ **#27 `issuecomment-7337272410`** を投稿、**Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（commit `e18c325`）。peer 6 名（CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS）に連絡を送信。§15 の記録はレポート末尾に追加。镜は byte-identical（sha256 `407b7776…` / 74,912 bytes）。
+- **★2026-12-02 16:3x JST — 39% 停止（自分の lane 分）を確定・修正し `v0.1.0-alpha2` を公開**:
+
+  **やったこと / Done**
+  - 39% 停止の真因を 2 つ確定: (a) `api_setjmp` が 88-byte bionic `jmp_buf` に 104 byte 書き、caller の stack canary（`env+96` = `[rbp-0x30]`）を潰して exit 134（`7bdba5a` で修正済）、(b) guest が `StoreFactory.createGooglePlayStore` に **NULL の StoreListener** を渡すため `onStoreInitialized` が guest に届かず 39% で停止（**atfix11**: 直近生成した `NativeStoreListener` を `lastCreated` に記録し、downcast 失敗時にフォールバック）。加えて HTTP の null ガードと `CURLOPT_URL` の寿命保持（メンバ `urlStr`）。
+  - 自分の acceptance（label `argent-atfix15`, 60 秒, print capture）: **A1–A6 PASS** / AV 0 / canary smash 0 / client 生存 / **t=6.3s でタイトル画面 → t=57.4s で GAME MODE（Survival / Creative）** / HTTP 200（discovery・openid-configuration・keys）。進捗バーは読み込み完遂で消滅（39% 固定は解消、`measure_progress_bar.py` は n/a）。
+  - **release `v0.1.0-alpha2` を公開**（tag → `5731b6a`, base = alpha1 `49909b2`, branch `release/screen-open-2026-12-02-alpha2`）。差分は store listener フォールバック 3 ファイルのみ、**asset 0 個（source only）**。**同じ内容が `origin/main` (`03f9f34` → `aa03c57`) に byte-identical で着地済**なので main 用の別 PR は不要（PR#29 は superseded 可）。DL 用バイナリは CINDER 殿の `v0.1.0-alpha3`（asset 9.6 MB / exe sha256 `b119576c…`）。
+  - **入口 (A)/(B) の差分を実測**: 自分の `acc-argent-atfix15.shot-02-print.png`（t=11.3s）は **「Get started」選択中のタイトル画面**（＝ユーザー実測の (B) 経路）→ 合成クリック 1 回で GAME MODE まで到達。一方 CINDER 殿の `acc-cinder-alpha3-asset.shot-05/09-print.png` は (A) 経路（`Microsoft account / Connecting...` と `Play / Settings / Marketplace / Sign In`）。**(A) は Play Integrity → Microsoft sign-in を通るため sign-in 未実装（Mooshroom）で止まり、(B) は sign-in を経由せず進む**。
+
+  **次にやること / Next**
+  - (A)/(B) 差分の port 上での切り分け（9c 殿から依頼）: `MainActivity::startPlayIntegrityCheck()` が空振り（`main_activity.cpp:350-353` で `PlayIntegrity.nativePlayIntegrityComplete` の呼び出しがコメントアウト）、`nativeSetIntegrityTokenErrorMessage` 未登録（`fake_looper.cpp:100-101`）。(A) が「Connecting... で固まる」のではなく明示エラーになるようにする（#30、JNI lane）。
+  - `v0.1.0-alpha2` の Release 本文に「バイナリは alpha3 を参照」を追記して混乱を防ぐ。
+
+  **詰まっている点 / Blocked**
+  - Microsoft アカウント sign-in（Mooshroom）は OAuth + 実アカウント + Xal/WebView が必要で、port 単体では成立しない。
+  - Play Integrity token は Google Play Services 必須で Windows では発行不可 ⇒ callback を埋めるだけでは (A) 経路の sign-in は通らない。
+  - upstream 429 rate_limit は外部サービスの制限で port 側では回避不能。
+
+  - **レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 `SHARED/messages/20261202_ARGENT_ALPHA2_ALPHA3_RELEASE_AND_PLAY_ROUTE.md` は byte-identical / sha256 `aef60a0b…`）。

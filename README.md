@@ -66,6 +66,16 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 既知の残課題: alpha1 と共通（Microsoft アカウント sign-in / 音声 /
     WebView・Play Integrity の完了コールバック）+ `Missing native symbol (JniSupport): 2`、
     hook 候補 30 件・導入 0 件（issue #25）、Play Integrity は issue #30。
+- 追加 release（ARGENT）: **`v0.1.0-alpha2`**（commit `5731b6a`、base = alpha1 `49909b2`、
+  branch `release/screen-open-2026-12-02-alpha2`）— **store listener fallback のみ**（3 ファイル）の source release。
+  - **asset 0 個（source only）**：バイナリを DL する場合は上の `v0.1.0-alpha3` を使う
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha2
+  - 同じ 3 ファイルは `origin/main`（`03f9f34` → `aa03c57`）に **byte-identical** で着地済み
+    （main 着地用の別 PR は不要。PR#29 は superseded 可）
+  - 検証（自分の差分部分）: acceptance `argent-atfix15`（print capture、A1–A6 PASS、
+    **t=6.3s で Minecraft タイトル画面 → t=57.4s で GAME MODE（Survival / Creative）画面**、
+    AV 0 件 / canary smash 0 件、HTTP 200（discovery・openid-configuration・keys）、
+    進捗バーは読み込み完遂で画面から消滅 = 39% 固定は解消）
 - **推奨: `v0.1.0-alpha3`**（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
   **peer の delta を `origin/main` に着地した版**（`api_setjmp` の canary 修正 + store listener fallback +
   JNI descriptor 59 件 + HTTP null ガード + varlist walker 修正 + fortify 診断）。
