@@ -45,8 +45,12 @@ class XalDeviceInfo : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("com/microsoft/xal/androidjava/DeviceInfo")
     static std::shared_ptr<FakeJni::JString> GetOsVersion() {
-        // Android-side this returns e.g. "13"; XAL only logs it.
-        return std::make_shared<FakeJni::JString>("Windows");
+        // Android-side this returns the Android release, e.g. "13". The guest
+        // XAL feeds this into the device.auth request as Properties.Version
+        // (arm 14, 2026-12-03: reqbody carried "Version":"13" when this returns
+        // "13", so it is NOT log-only). Return "13" to match DeviceType "Android"
+        // in the same request; sisu 403 is unchanged either way (arm 14).
+        return std::make_shared<FakeJni::JString>("13");
     }
 };
 
