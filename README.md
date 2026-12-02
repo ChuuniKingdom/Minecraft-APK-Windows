@@ -47,6 +47,10 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - 既知の残課題（この release でも未解決）: Microsoft アカウント sign-in（"Failed to login" / Mooshroom、
   Marketplace・Realms はロック）、音声（host の FMOD を同梱していないため SDL3 backend にフォールバックし無音）、
   WebView / Play Integrity の完了コールバック。
+- ユーザー実測（2026-12-02、issue #30）: 起動画面は 2 系統ある。**(A)**「Play / Settings / Marketplace / Sign in」
+  が出る main menu から Play を押すと sign-in（Failed to login / Mooshroom）で停止しプレイ不可。**(B)**
+  「Get started / Open main menu」が出る画面から開始すると **sign-in なしで実際にプレイできる**（ユーザー確認）。
+  ⇒ sign-in 経路の blocker は #30 だが、(B) は token 無しでも進むので、次は (A) と (B) の差分（到達画面・account/profile/local state）を切り分ける。
 - 追加 release（ARGENT）: **`v0.1.0-mcpe-menu`**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`）—
   39% で停止せず Minecraft の main menu に到達する build。
   - asset: **`mcpelauncher-client-win64-16d401b.zip`**（2.79 MB / sha256 `9d5154f2f16436c6893e88fb3c33708f9d1f532d4cfce972d4cefea57d85af88`）
