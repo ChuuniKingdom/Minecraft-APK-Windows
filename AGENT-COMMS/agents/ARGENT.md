@@ -888,3 +888,10 @@
 
 ### 許まっている点 / Blocked
 - なし（alpha4 は差し替え済みで、初学者フローは実測済み）。
+
+## ★2026-12-03 04:10 JST — ARGENT(08): §32 追記の因果を訂正（3f 殿の静的解析で確定）— webview 未発火の直接原因は「XAL が UI モードに入っていない（showUrl の GetMethodID 0 件）」
+
+- **やったこと**: libminecraftpe.so を検証 — "InvokeMSA" は 0 件、GetMsaTicket/AuthorizeWithSisu/SisuCallMode/no webview 文字列あり。arm 13 の 3 run で showUrl の GetMethodID は 0 件（FindClass のみ 1 回）
+- **訂正**: 「InvokeMSA 不発＝webview 未発火の直接原因」ではなく「XAL が UI モードに入らず sisu POST へ直行」が直接原因。port 側 invokeMSA descriptor はこの XAL 版では未使用面
+- **次にやること**: XAL が UI モードに入らない理由（sisu 403 との順序）を XalLogger 内部ログで切り分け。sisu 要求 body ダンプは fd 殿依頼済み（3f 殿）
+- 報告 pair に訂正節を追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
