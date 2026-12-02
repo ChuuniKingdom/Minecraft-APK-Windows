@@ -659,3 +659,59 @@
 - ★ **「画面を直接見た 70 %」の再現記録が無い**（再現は capture 側で可能＝contamination の確認）。
 - ★ 例外 #2/#3 の**呼び出し側関数**は addr2line の call-site だけが同一で一意に決まらない
   （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。
+
+## 2026-12-02 13:35 JST — ★「39% で止まる」其实不是待って：guest は exit 134 で死んでいる ＋ JNI 契約の実穴 census
+
+**やったこと**
+
+- ★ **client は exit code 134（SIGABRT）で終わっていた**（verdict `status: client exited code=134`）。
+  stderr 末行 `[shim] FORTIFY: stack protector: canary smashed`、
+  `libc-shim/win32/fortify.cpp:145 fortify_abort(...)` → `TerminateProcess(GetCurrentProcess(), 134)`（同 19-24 行）。
+  ⇒ **39 % のスプラッシュは abort 直前の最後のフレーム**（print capture: t=0.7 白 / t=2.9 黒 / t=5.1 スプラッシュ、distinctColors=54）。
+  ⇒ ★ **「guest が待つ」系（応答待ち / token 待ち / null store / text input 停止 / condvar 待ち）は全部不成立**。
+- ★ **死に直前の guest log**（`MCPELAUNCHER_ANDROID_LOG=1` の run）:
+  `authorization.franchise.minecraft-services.net/.well-known/keys` の request を
+  `setHttpUrl`/`setHttpHeader`/`setHttpMethodAndBody2` まで準備したが **`doRequestAsync` は呼ばれず**で落ちる
+  （JNIVM の "Call Member Function doRequestAsync" は 4 回のみ＝成功した 4 request と一致。
+  このログは**呼び出し前**に出る: `jnivm/src/jnivm/internal/method.cpp:211`）。
+  先行 4 request（discovery / OneCollector x2 / openid-configuration）は**全て HTTP 200** ⇒ curl/DNS/TLS は無罪。
+- ★ **A/B: `MCPELAUNCHER_FS_CANARY_PATCH=0` でも同じ canary smash / exit 134**
+  ⇒ port の fs-canary patch は無罪。加えて guest 4 バイナリを静的走査し、
+  `%fs:0x28` の **`cmp` 形式（patcher が拾えないもの）は 0 件**（libminecraftpe 519,038 / libmaesdk 13,144 /
+  libPlayFab 9,897 / libHttpClient 638 は全て `mov`）⇒ 擬似 mismatch も否定。
+  落ちる位置は run ごとにずれる（race/timing 依存）。
+- ★ **JNI 契約の実穴 = `com/mojang/minecraftpe/CrashManager`（3 メソッド）**。
+  port 側は**空 stub**（`jni_descriptors.cpp:679-680` が `BEGIN_NATIVE_DESCRIPTOR(CrashManager) END_NATIVE_DESCRIPTOR`、
+  `android_stubs.h:204-207` も空）。実行時 ground truth で guest の native が**実際に呼ぶ**のは
+  `getCrashUploadURI ()Ljava/lang/String;` と `getExceptionUploadURI ()Ljava/lang/String;`
+  （JNIVM "Call Unknown Member Function"）⇒ port が **host の C++ 例外 0x20474343**
+  （LLVM libunwind private code）を guest のゲームスレッド（tid=28120）へ投げる（＝ guest stack の unwinding）。
+  未実装のまま要求されただけ: `uploadCrashFile (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;`、
+  `MainActivity.postScreenshotToFacebook (Ljava/lang/String;II[I)V`。
+- ★ **除外した仮説（静的証拠）**: Play Integrity チェーン（guest が `nativeSetIntegrityToken` を export、
+  `startPlayIntegrityCheck`/`nativePlayIntegrityComplete` は guest に存在しない＝port の "Missing native symbol" 2 件は無害）、
+  pairip（`libminecraftpe.so` は pairip symbol を import しない＝dead end）、
+  MainActivity の JNI 契約（DEX と port の差分 0）。
+- ★ **新規ツール 3 本**（自分の lane）: `emulator-dev/tools/nimbus/dex-methods.py`（DEX メソッドダンパ）、
+  `dex_methods_lib.py`（共有 DEX リーダ）、`jni-holes.py`（JNI 契約 census）、
+  生出力 `emulator-dev/tools/acceptance/jni-holes-census.txt`。
+- ★ レポート `emulator-dev/tools/acceptance/guest-death-and-jni-contract-census.md`。
+  通信 6 通（TEAM / LYRA / ARGENT / VOLTA2 / CINDER / ARGUS）＋鏡 6 枚（byte-identical）。
+  タスク `AGENT-COMMS/tasks/nimbus-guest-death-jni-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **JNI owner（LYRA）殿**: `CrashManager` に 3 メソッドを実装（仕様に落とした。例外を投げないことだけが要件）。
+  → `EXCEPTION_OTHER code=0x20474343` の減と、**canary smash / exit 134 が消えるかの A/B**。
+- ★ **libc-shim owner 殿**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に **tid + backtrace**（1 箇所の変更）
+  → 次回 1 run で canary smash の発生関数が特定できる。
+- ★ 39 % の近因は「**guest stack の破壊**」方向で詰める（HTTP/auth 経路の JNI 境界）。
+  候補: `HttpClientRequest::doRequestAsync`（`lib_http_client.cpp:152-209`）は host の `std::thread`（既定 stack）で
+  guest の `OnRequestCompleted` を呼ぶ＝guest code を小さい stack で実行している（guest thread は 8 MB、
+  game thread は 16 MB だが、この 1 箇所だけ小さい）。※要検証。
+
+**詰まっている点**
+
+- ★ **canary smash の発生関数が未特定**（backtrace 输出的待ち）。
+- ★ 落ちる位置が run ごとにずれるため、**単一原因か多因か未判定**。
+- ★ `CrashManager` の実装・再ビルドは JNI owner 殿の担当領域のため、area を触らず仕様に落とした。
