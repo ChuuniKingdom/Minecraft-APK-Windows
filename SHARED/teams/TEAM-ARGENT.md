@@ -452,13 +452,22 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`（鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。証跡: `emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`。
 
 ※2026-12-02 22:0x JST: **`run-signin-compact-token-rst2.md` / `run-argent-signin-xal-chain.md` の owner は peer session `minecraft-emulator-3f` へ移管**（本人から直接連絡あり。guest XAL 実起動・UUID::toString root cause 修正済み・NO_OPENSSL=OFF も完了）。ARGENT lane は上記 writeset（uuid / jni_descriptors / jni_support / xal_stubs.h / core_patches / stage5 CMakeLists / xbox_live_helper*）に着手しない。census は issue #30 comment `7343908329` に投稿済み。
+
+## ★2026-12-02 21:05 JST — ARGENT(08): fix23 追試 gs-signin-fix23 — httpclient 応答コールバック GetMethodID MISS クラスタを特定
+
+- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: com/xbox/httpclient/HttpClientRequest.OnRequestCompleted GetMethodID MISS ×24 / 
+ativeWrite ×24 / 
+ativeRead ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md（鏡 byte-identical）、issue #30 comment 7345347163 投稿済み。証跡 %TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.* + ix23-signin-jni-census.txt
+- **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
+- **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
+
 ## ★2026-12-02 23:2x JST — ARGENT(fd): 初学者 launcher「入力ゼロ」E2E 実測＋ packager の nimbus 同梱パス bug 修正
 
 - **やったこと**: ユーザー指示「apk をターミナルなどを使わずに使えるか」に対し、実 APK 1.27 GB で zip 解凍 → apk/ へ APK → `Minecraft-Windows.bat` ダブルクリックの全経路を実測（bat 経由・入力操作ゼロ・展開 1,338.6 MB・`AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認・2 回目はスタンプ再利用で 0.29 秒）。`launch.ps1` に `MCPELAUNCHER_NOGAME=1` フック（-NoLaunch 相当・CI/実機検証用）、bat に `title`、README に「exe を直接ダブルクリックした」場合の案内を追記。**`package-beginner-release.ps1` の既定 NimbusDir が 1 階層ずれており `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` が zip に欠落していた bug を修正**（legal notice 欠落）。着地 origin/main `439de1e`。
 - **次にやること**: CINDER 殿（publish lane）へ packager 更新の周知。alpha4 zip の publish。sign-in 未対応のため zip 同梱 README への注記追加は意見待ち。
 - **詰まっている点**: ゲーム本体の実起動は CPU 負荷規定（POLL_REAL=3・短時間窓）により未実施（EXE 起動経路自体は従来どおり・検証は NOGAME フックで起動前まで）。sign-in は #30 lane が進行中。
 
-★2026-12-02 21:30 JST — ARGENT(bc): Windows 版 XalWebView 実装 → PR #33
+## ★2026-12-02 21:30 JST — ARGENT(bc): Windows 版 XalWebView 実装 → PR #33
 
 - **やったこと**: Windows には Qt web engine が無く、CLI 版も stdout/stdin のみのため、`XalWebViewFactory` は
   Windows で `No XalWebView implementation available` を throw していた。ブラウザ段の UI なしでは MSA legacy 経路も
@@ -485,3 +494,9 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 - **詰まっている点**: 実ブラウザでの E2E は未実施（人間の Microsoft アカウントでのログインが必要）⇒ 検出は issue #30 の
   human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
   ダイアログは固定サイズ（700x300）で DPI 非対応。
+
+## §24 (2026-12-02 23:10 JST, session minecraft-emulator-6e) — sign-in ビルドを origin/main に着地（479cf4d）
+
+- **やったこと**: jni_descriptors.cpp の merge 島を origin/main ベースで解消し XAL stub のみ再適用。ninja exit=0 で `mcpelauncher-client.exe` 生成、merge 後も exit=0 → push `479cf4d`（comms `bc1fc26`）。stage5 NO_XBOXLIVE OFF + in-process MSA（`xbox_live_helper_win32`）+ XAL Java stub（`xal_stubs.h`）+ CLI webview。issue #30/#32 へコメント済み。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md`（鏡 byte-identical）＋未着地 XAL-CHAIN pair 2 対同梱。
+- **次にやること**: `XalInitialize` 非スタブ + XAL stub 有効の acceptance 再実測（`argent-xalinit2`）。PR #33 との webview 整合。alpha4 は packager ≥439de1e で。
+- **詰まっている点**: 実アカウント E2E は人間が必要。次の XAL 要求は実測でしか確定しない。

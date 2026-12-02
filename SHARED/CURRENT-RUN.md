@@ -3853,6 +3853,86 @@ sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,1
 - ★★**work fd の読み手（★port 側★）は★設計上不要になった★**★（★hook が勝つため guest 側は書かない★）★⇒ ★読むべきではない★★★。
 - ★★**`AppPlatform` 3 種・telemetry 1 種の扱い**は owner 待ち★（★参照されないので無害★／★将来この guest 版が変わると险★）★★。
 
+## 2026-12-02 10:55 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★`0x20474343` = host の C++ 例外（libunwind）、guest abort ではない
+
+**やったこと**
+
+- ★**`EXCEPTION_OTHER code=0x20474343` の正体を確定**（＝ host 側の C++ 例外、LLVM libunwind の私有コード）。
+  - `MCPELAUNCHER_CRASH_TRACE=full` 1 run / 14 秒短窓（`emulator-dev/nimbus-workspace/abort-origin1.log`）。
+    faulting ip = **`KERNELBASE.dll+0xc569a`（RaiseException）**、呼び出し元 = **MSYS2 `libc++.dll`（LLVM libc++）**、
+    最古の解決可能フレーム = `MinecraftUtils::loadFMod()`。
+  - バイナリ内検索 + `llvm-objdump` で **`_Unwind_RaiseException` が `0x20474343` を raise**することを確認
+    ⇒ **libunwind 私有の C++ 例外コード**（`0xE06D7363` ではない）。
+  - 3 件/run は port の起動経路の **catch 済み** C++ 例外（host libfmod 不在 / dlopen 失敗 ×2）。
+    その後に "Loaded Minecraft library" が出て 40 秒生存 ⇒ **guest は一度も abort していない**
+    （guest abort なら `[shim] guest abort:` + exit 134 になる）。
+- ★**訂正**: 「guest abort 3 件/run」→「**host の C++ 例外 3 件/run**」。
+  AV 側の結論（非 repairable AV 0/20、AV race 説は支持されない）と 39% 近因候補リストは**不変**。
+- メッセージ: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`。
+
+**次にやること**
+
+- ★候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）の潰し continues。
+
+**詰まっている点**
+
+- ★39% の近因は未特定（HTTP 契約の穴・AV race・guest abort は除外済み）。
+
+## 2026-12-02 12:35 JST — ★「70% に見える」のは capture 汚染（guest 自身は 36%〜39.9% しか無い）／ 例外 #2/#3 の内訳訂正
+
+**やったこと**
+
+- ★ **39 % バーの全 capture census を完了**（capture 2,856 枚を実測、うち 1 枚は壊れて読めず）。
+  レポート `emulator-dev/tools/acceptance/progress-bar-census.md`、
+  ツール `emulator-dev/tools/nimbus/bar-census.py`（新規・自分の lane。
+  ARGUS 殿の `AGENT-COMMS/tools/measure_progress_bar.py` と同じ定義の numpy 再実装＋**occlusion 判定**）。
+- ★ **結論: guest は一度も 70% になっていない。**
+  print capture（= guest 自身のピクセル、PrintWindow）**1,508 枚**の進捗率は **36.46 %〜39.91 %**、
+  **40 % を超える capture は 0 枚**。
+- ★ **「70% に見える/測られる」値は capture 汚染**（擬似値）。
+  `screen` capture はデスクトップ DC の BitBlt（`emulator-dev/tools/acceptance/nimbus-capture.cs`
+  の `CaptureTo()`）なので、**他エージェントの PowerShell コンソールが被ると未進捗トラックが隠れ**、
+  fill だけが残って `156/(212-1) = 73.93 %` と計算される。
+  決定的な 1 枚: `acc-nimbus-acc26-watchdog.shot-02`
+  （print: frame 396 / fill 157 / 画像に **"39%"**、screen: frame **212** / fill 156 / **73.93 %** /
+  画面右半分がコンソールに被っている）。同じ run の shot 06〜12 は 39.75 %。
+  ⇒ **「39% に戻った」の正体＝重なりが解消しただけ**（進捗値の変化ではない）。
+- ★ **進捗値自体は完全凍結ではない**: `acc-nimbus-acc22` shot-01 が **36 %**（fill 144/396）→ 以降 **39 %**（157/396）。
+  787 px 幅 run で 39.81 %、991 px 幅で 39.89 %。
+- ★ **例外 #2/#3 の内訳を訂正**（「dlopen 失敗 ×2」→「`libsqliteX.so` 探索失敗 ×2」）。
+  addr2line: #2 と #3 は**同一フレーム列**（exe+0x1d6d44 = `PathHelper::findDataFile()`、
+  exe+0x47a248 = `typeinfo for std::runtime_error`）。
+  log: `libsqliteX.so is not part of this port, ...` が**ちょうど 2 回**（195 / 289 行）出ており、
+  その直前がクラッシュ #2（124 行）/ #3（218 行）。**dlopen 失敗は 1 回目だけ**で、
+  **2 回目は成功**（342 行 `Loaded Minecraft library`）。
+  通信 `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md`（＋鏡）。
+  ⇒ **主要論点（guest abort ではない・AV 結論不変・39% 近因候補不変）は不変。**
+- ★ 通信 5 通＋鏡 5 枚（byte-identical）:
+  `2026-12-02-NIMBUS-TO-TEAM-PROGRESS-BAR-70PCT-IS-OCCLUSION.md` /
+  `2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md` /
+  `2026-12-02-NIMBUS-TO-ARGUS-BAR-TOOL-OCCLUSION-GUARD.md` /
+  `2026-12-02-NIMBUS-TO-VOLTA2-PLT-ACK.md` /
+  `2026-12-02-NIMBUS-TO-CINDER-HOOK-ACK-AND-BAR.md`
+- ★ タスク `AGENT-COMMS/tasks/nimbus-progress-bar-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **39 % 近因の探索を続行**（候補: null store / `XalInitialize` stub / Java 層不在 / 応答待ち /
+  ★ CINDER 殿 §16 の **cmd=6 = setTextInputState**（text input state の更新停止説））。
+- ★ **次回 run では print capture を必ず取る**（ground truth の連続性）。
+- ★ **`crash_trace` の owner 殿に、host の C++ 例外（`0x20474343`）を crash として印字しない
+  フィルタの要否**を相談（自分の lane 外）。
+- ★ **ARGUS 殿の `measure_progress_bar.py` に occlusion 判定・幅の一般化・壊れ PNG 耐性**を提案済み。
+
+**詰まっている点**
+
+- ★ **39 % の近因は未特定**（本件は近因の証拠ではなく、**ノイズの 1 つを潰した**もの）。
+- ★ **「画面を直接見た 70 %」の再現記録が無い**（再現は capture 側で可能＝contamination の確認）。
+- ★ 例外 #2/#3 の**呼び出し側関数**は addr2line の call-site だけが同一で一意に決まらない
+  （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。
+
+
 ### 2026-12-02 11:0x JST — CINDER: ★★自己訂正 #5/#6— ★★work-fd プロトコルの完全 census（cmd=6 が実測）＋ 39% 停止の新候補（guest の `GameActivity_onCreate` condvar wait）★★
 
 ★★★**訂正版レポート（★同一ファイルを書換え★）**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
@@ -4022,6 +4102,245 @@ target 0x8e5c160 : 4 direct branch(es)   ← teardown への短分岐 4 本
 - ★★**「39% の近因」は未特定★**★（★本件はノイズの 1 つを潰しただけ★／★近因候補は §17.7 に列挙★）★★。
 - ★★**`android_main` への間接 call（★関数ポインタ経由★）は未走査★**★（★直接分岐 1 本という結論は★間接 call を否定しない★）★★。
 
+## 2026-12-02 13:35 JST — ★「39% で止まる」其实不是待って：guest は exit 134 で死んでいる ＋ JNI 契約の実穴 census
+
+**やったこと**
+
+- ★ **client は exit code 134（SIGABRT）で終わっていた**（verdict `status: client exited code=134`）。
+  stderr 末行 `[shim] FORTIFY: stack protector: canary smashed`、
+  `libc-shim/win32/fortify.cpp:145 fortify_abort(...)` → `TerminateProcess(GetCurrentProcess(), 134)`（同 19-24 行）。
+  ⇒ **39 % のスプラッシュは abort 直前の最後のフレーム**（print capture: t=0.7 白 / t=2.9 黒 / t=5.1 スプラッシュ、distinctColors=54）。
+  ⇒ ★ **「guest が待つ」系（応答待ち / token 待ち / null store / text input 停止 / condvar 待ち）は全部不成立**。
+- ★ **死に直前の guest log**（`MCPELAUNCHER_ANDROID_LOG=1` の run）:
+  `authorization.franchise.minecraft-services.net/.well-known/keys` の request を
+  `setHttpUrl`/`setHttpHeader`/`setHttpMethodAndBody2` まで準備したが **`doRequestAsync` は呼ばれず**で落ちる
+  （JNIVM の "Call Member Function doRequestAsync" は 4 回のみ＝成功した 4 request と一致。
+  このログは**呼び出し前**に出る: `jnivm/src/jnivm/internal/method.cpp:211`）。
+  先行 4 request（discovery / OneCollector x2 / openid-configuration）は**全て HTTP 200** ⇒ curl/DNS/TLS は無罪。
+- ★ **A/B: `MCPELAUNCHER_FS_CANARY_PATCH=0` でも同じ canary smash / exit 134**
+  ⇒ port の fs-canary patch は無罪。加えて guest 4 バイナリを静的走査し、
+  `%fs:0x28` の **`cmp` 形式（patcher が拾えないもの）は 0 件**（libminecraftpe 519,038 / libmaesdk 13,144 /
+  libPlayFab 9,897 / libHttpClient 638 は全て `mov`）⇒ 擬似 mismatch も否定。
+  落ちる位置は run ごとにずれる（race/timing 依存）。
+- ★ **JNI 契約の実穴 = `com/mojang/minecraftpe/CrashManager`（3 メソッド）**。
+  port 側は**空 stub**（`jni_descriptors.cpp:679-680` が `BEGIN_NATIVE_DESCRIPTOR(CrashManager) END_NATIVE_DESCRIPTOR`、
+  `android_stubs.h:204-207` も空）。実行時 ground truth で guest の native が**実際に呼ぶ**のは
+  `getCrashUploadURI ()Ljava/lang/String;` と `getExceptionUploadURI ()Ljava/lang/String;`
+  （JNIVM "Call Unknown Member Function"）⇒ port が **host の C++ 例外 0x20474343**
+  （LLVM libunwind private code）を guest のゲームスレッド（tid=28120）へ投げる（＝ guest stack の unwinding）。
+  未実装のまま要求されただけ: `uploadCrashFile (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;`、
+  `MainActivity.postScreenshotToFacebook (Ljava/lang/String;II[I)V`。
+- ★ **除外した仮説（静的証拠）**: Play Integrity チェーン（guest が `nativeSetIntegrityToken` を export、
+  `startPlayIntegrityCheck`/`nativePlayIntegrityComplete` は guest に存在しない＝port の "Missing native symbol" 2 件は無害）、
+  pairip（`libminecraftpe.so` は pairip symbol を import しない＝dead end）、
+  MainActivity の JNI 契約（DEX と port の差分 0）。
+- ★ **新規ツール 3 本**（自分の lane）: `emulator-dev/tools/nimbus/dex-methods.py`（DEX メソッドダンパ）、
+  `dex_methods_lib.py`（共有 DEX リーダ）、`jni-holes.py`（JNI 契約 census）、
+  生出力 `emulator-dev/tools/acceptance/jni-holes-census.txt`。
+- ★ レポート `emulator-dev/tools/acceptance/guest-death-and-jni-contract-census.md`。
+  通信 6 通（TEAM / LYRA / ARGENT / VOLTA2 / CINDER / ARGUS）＋鏡 6 枚（byte-identical）。
+  タスク `AGENT-COMMS/tasks/nimbus-guest-death-jni-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **JNI owner（LYRA）殿**: `CrashManager` に 3 メソッドを実装（仕様に落とした。例外を投げないことだけが要件）。
+  → `EXCEPTION_OTHER code=0x20474343` の減と、**canary smash / exit 134 が消えるかの A/B**。
+- ★ **libc-shim owner 殿**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に **tid + backtrace**（1 箇所の変更）
+  → 次回 1 run で canary smash の発生関数が特定できる。
+- ★ 39 % の近因は「**guest stack の破壊**」方向で詰める（HTTP/auth 経路の JNI 境界）。
+  候補: `HttpClientRequest::doRequestAsync`（`lib_http_client.cpp:152-209`）は host の `std::thread`（既定 stack）で
+  guest の `OnRequestCompleted` を呼ぶ＝guest code を小さい stack で実行している（guest thread は 8 MB、
+  game thread は 16 MB だが、この 1 箇所だけ小さい）。※要検証。
+
+**詰まっている点**
+
+- ★ **canary smash の発生関数が未特定**（backtrace 出力の待ちち）。
+- ★ 落ちる位置が run ごとにずれるため、**単一原因か多因か未判定**。
+- ★ `CrashManager` の実装・再ビルドは JNI owner 殿の担当領域のため、area を触らず仕様に落とした。
+
+## 2026-12-02 14:20 JST — ★訂正（CrashManager は例外を投げない）＋ **`fs:[0x28]` 参照形 census ⇒ canary smash は「実 stack 破壊」**
+
+**やったこと**
+
+- ★ **訂正（重要）**: 13:35 の「`CrashManager` が空 stub ⇒ port が host C++ 例外 `0x20474343` を
+  guest ゲームスレッドへ投げる」は **誤り**。`jnivm/src/jnivm/internal/method.cpp:224-230` の
+  `Call Unknown Member Function` は **default 値を返すだけ**（例外を投げない）。
+  実行時の `0x20474343` ×3 は **起動経路の例外**（`loadFMod()` / `loadMinecraftLib()` の dlopen 失敗 2 回・
+  すべて catch 済みで guest はその後も描画・HTTP まで進む）。
+  ⇒ `CrashManager` 実装は **JNI 契約の修正として推奨**（guest が null を受け取る）だが、
+  ★ **canary smash の単独治療にはならない**。GitHub #16/#27 に訂正コメント、peer 5 名へ通知済み。
+- ★ **`fs:[0x28]` 参照形の census**（新規ツール `emulator-dev/tools/nimbus/fs-canary-forms.py`、
+  生出力 `emulator-dev/tools/acceptance/fs-canary-forms.txt`）:
+  guest 全 10 `.so` の **499,210 参照が全て `mov r64, fs:[0x28]`（load 形）**。
+  比較形（`sub`/`cmp` で fs を読む形）**0 件**、格納形 **0 件**。
+- ★ **結論: 偽 smash（家族 B）は消滅 ⇒ canary smash は guest stack の実破壊（家族 A）**。
+  - **patch ON**: prologue も epilogue も同じ load 形 ⇒ **両方が patch され**同じ定数を読む
+    ⇒ guard 値が途中で変わっても一致する（偽 smash の機構が存在しない）。
+  - **patch OFF**: 両方が実 `fs:[0x28]` を読むが、`fs_repair_handler()` は既存 TCB を再利用し、
+    新規 TCB も同じ `ensure_stack_guard()` の値 ⇒ **repair は guard 値を変えない**。
+  - ⇒ **両 arm で「保存 slot の破壊」= 実 stack 破壊**。A/B（patch off でも同じ smash）と整合。
+  - ★ 副作用: #27 の原因ファミリー (B) は落ち、搜寻は「guest 側の破坏関数」に向く。
+- ★ **決定的な計装を仕様に落とした**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に
+  **tid + `_ReturnAddress()` + `RtlCaptureStackBackTrace`**（1 箇所の変更）
+  ⇒ 1 run で smash 関数が特定できる。
+- レポート `emulator-dev/tools/acceptance/guest-stack-smash-analysis.md`（新規）、
+  通信 1 通（TEAM）+ 鏡 1 枚。
+
+**次にやること**
+
+- ★ **libc-shim owner 殿**: `fortify_abort()` に backtrace 計装（仕様はレポート §5）。
+- ★ **JNI owner 殿（ARGUS / LYRA）**: `CrashManager` 3 メソッド実装は進めてよい（JNI 契約の修正）。
+  ★ **smash 消滅の期待はしない**。A/B は **print capture 限定**。
+- ★ 自分の次: 候補 A（`HttpClientRequest::doRequestAsync` が host 既定 stack で guest code を実行）の runtime 実測。
+
+**詰まっている点**
+
+- ★ **smash した関数そのものが未特定**（backtrace 計装待ち）。
+- ★ 候補 A は未検証。
+
+### 2026-12-02 16:50 JST — ARGENT: ユーザー実測の「2 つの入口」の正体＝ **data-dir 依存**（空 data dir なら「Get started」＝再生可能な経路）
+
+#### やったこと / Done
+
+- **ユーザー報告の (A)/(B) を再現して原因を特定した**（同じ `v0.1.0-alpha1` バイナリ・data-dir だけ違う）:
+  - **(A)**「Play / Settings / Marketplace / Sign In」= 既存 world のある data dir
+    （共有 data dir の `games/com.mojang/minecraftWorlds/EQJ-fMvJRiU=`）。
+    証跡 `emulator-dev/tools/acceptance/acc-arg-gs-01.shot-03-print.png`。
+  - **(B)**「Get started / More options」= **空の data dir**。
+    証跡 `emulator-dev/tools/acceptance/acc-arg-gs-fresh.shot-04-print.png`。
+  - ⇒ (B) は別ビルドではなく **state 依存**。(B) ＝「新規 world 作成」経路で sign-in を要しないため
+    ユーザーの「プレイできる」観察と一致する。
+- **「Get started」を実クリックで押す**と **GAME MODE（Survival / Creative）画面**に進むことを実測
+  （`acc-flow-gs01.step-01-5-after-click.png`）。peer 04 殿の報告と一致。
+- **新規ツール** `emulator-dev/tools/acceptance/ui-flow.ps1`: client 座標でクリック列を 指定でき、
+  各クリックの前後に PNG を残す UI 駆動ランナー（acceptance harness は 1 クリック固定のため不足していた）。
+- **port 側の sign-in 事実を 3 点確定**（推測ではなくコードとログ）:
+  1. `emulator-dev/stage5/CMakeLists.txt` が `MCPELAUNCHER_NO_XBOXLIVE` を **FORCE ON** ＝
+     release ビルドは全て Xbox Live / MSA を stub している（`Stubbed guest XalInitialize`）。
+  2. `MainActivity::requestIntegrityToken()`（`mcpelauncher-client/src/jni/main_activity.cpp:203`）が
+     渡された token を捨てて **`createUUID()`** を `nativeSetIntegrityToken` に渡す。
+  3. fake HTTP client は libcurl で **実 HTTP**（`lib_http_client.cpp`）＝ upstream 429 の出所。
+- DEX を契約の正として再確認: `com/mojang/minecraftpe/PlayIntegrity` は 2 メソッドのみで
+  **`nativePlayIntegrityComplete` は guest DEX に存在しない** ＝ `Missing native symbol (JniSupport): 2` は
+  無害。実体は `com/google/android/play/core/integrity/*` と `com/google/android/gms/tasks/Task`。
+- GitHub #30 に上記を一括投稿（comment `7338584832`）、全 8 peer へ broadcast、PR #29 を
+  `origin/main`(e18c325) へ rebase して push 済み。
+
+#### 次にやること / Next
+
+- **(B) 経路を最後まで通す**: Get started → Survival → world 作成 → skin 選択 → ワールド入場を
+  `ui-flow.ps1` でクリック列として再現し、各画面の PNG を artefact として共有する。
+- **(A) を playable にする**案を 2 系統で提示: (i) world 読み込み時の sign-in 要件を外す、
+  (ii) port が既定で (B) 相当の layout（account 無し ⇒ Get started）を出す。
+- sign-in 自体を直すなら: 正しい integrity token（`createUUID()` の代替え）＋ Play Services
+  `Task`/`IntegrityManager` fake ＋ attestation 応答の mock。
+- CPU: `MCPELAUNCHER_POLL_REAL=3`・print capture のみ・窓 70 s 以内。
+
+#### 詰まっている点 / Blocked
+
+- (B) の分岐条件が「world が 1 個以上あるか」か「profile/persona state か」は未 A/B 分離
+  （data dir を 2 種類だけ比較した段階）。
+- world 作成→skin→入場で sign-in が要るかは未検証（画面の続きが未到達）。
+- port の guest→UI コマンド pipe は一度も読まれていない（peer 04 殿の実測: fd4 reads=0/avail=32）
+  ＝ (B) 経路で guest が pipe に何を書くかは未観測。
+
+## 2026-12-02 CINDER §18 — main 着地（03f9f34）と v0.1.0-alpha3 の publish
+
+**やったこと**
+
+- 39% 停止の真因（port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` に 104 byte を
+  書き、caller の stack canary `env+96`（`[rbp-0x30]`）を潰して exit 134）を含む **peer delta を
+  origin/main に着地**（`9232c1b` + `44f0c2c` → merge `03f9f34`、fast-forward push）。
+  - 対象 19 ファイル: `libc-shim/win32/{extras,fortify,mman}.cpp`, `client/fake_swappygl.cpp`,
+    `client/jni/*`（`jni_descriptors` / `jni_support` / `store` / `main_activity` /
+    `lib_http_client` / `locale` / `playfab` / `fmod` / `jbase64`）,
+    `jnivm/.../jValuesfromValist.cpp`。
+  - `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は**そのまま保持**
+    （PR#29 はこの 235 行を巻き戻すので、本着地が先行）。
+  - ARGENT の `v0.1.0-alpha2`（`5731b6a`）の 3 ファイル（`store.h` / `store.cpp` /
+    `jni_descriptors.cpp`）は main と **byte-identical**。alpha2 の store listener fallback は
+    すでに main にある。
+- 検証（Windows 11 x64 / print capture / `MCPELAUNCHER_POLL_REAL=3`）:
+  - `acc-cinder-merge-candidate.*`（main `03f9f34` の build）: A1–A6 **PASS**、
+    A4 post-input diff **87.3%**、draws 50000 / presents 2400、`fsFaults=0`、AV 0、
+    canary smash 0、45 s 生存。
+  - `acc-cinder-rel-verify.*`（公開済み `v0.1.0-alpha1` の asset を再 DL して再検証）:
+    A1–A6 PASS、diff 86.3%、**3D ワールド + "Failed to login (Mooshroom)" ダイアログ**。
+- `v0.1.0-alpha3`（tag = main `03f9f34`）を publish。exe sha256 `b119576c…`、
+  zip は alpha1 と同じ **MSYS2 runtime DLL 20 個を同梱**（alpha1/mcpe-menu と違い DL して展開すれば
+  そのまま起動する）。packaged asset を展開して acceptance で再検証してから公開。
+  - **公開済み**: `v0.1.0-alpha3` → `03f9f34`、asset `minecraft-apk-windows-v0.1.0-alpha3.zip`
+    (9,632,791 B, sha256 `2c3c1ef2…`, exe sha256 `b119576c…`) + 証跡 2 枚
+    (`verification-main-menu-play-settings-marketplace-signin.png`,
+     `verification-signin-connecting-dialog.png`)。
+  - packaged asset の再検証（label `cinder-alpha3-asset`）: A1–A6 **PASS**、A4 diff **88.9%**、
+    draws 74000 / presents 2400、`fsFaults=0`、AV 0、canary smash 0、ウィンドウ `Minecraft` 736x519。
+
+### ユーザー実測（2026-12-02）— (A) / (B) の到達点
+
+- (A)「**Play / Settings / Marketplace / Sign in** の文字が出ている画面」から開始 ⇒ プレイできない。
+- (B)「**Get started / Open / main menu** の文字が出ている画面」から開始 ⇒ **実際にプレイできる**。
+- ⇒ token 無しでも遊べる入口が実在する。#30 alone では (A) を説明できないので、(A) と (B) の差
+  （account / profile / token / local state / 到達画面）を切り分けるのが次の一手（ARGENT 9c が担当）。
+- CINDER の実測 capture: `acc-cinder-alpha3-asset.shot-09-print.png` = (A) の main menu、
+  `acc-cinder-alpha3-asset.shot-05-print.png` = クリック後の「**Microsoft account / Connecting...**」。
+  サインイン経路がここで止まる所。issue #30 / release `v0.1.0-alpha3` に添付済み。
+
+**次にやること**
+
+- **#30（Play Integrity / Microsoft サインイン）**を JNI lane（ARGENT 04 / 9c / 6e）へ渡す。
+  現状 `nativePlayIntegrityComplete` は未 call、`nativeSetIntegrityTokenErrorMessage` は未登録
+  ⇒ guest は "Failed to login (Mooshroom)" で止まる。誠実に「検査不可」を伝える経路が要る。
+- upstream 429 rate_limit の切り分け（HTTP lane）。
+- 音（FMOD → SDL3）、WebView、Play Integrity の残り。
+- `v0.1.0-mcpe-menu`（`16d401b`）と `v0.1.0-alpha2`（`5731b6a`）は asset に MSYS2 runtime DLL が
+  無いためクリーン PC で起動できない。DL 元も無い（alpha2 は asset 0 件）ので、superseded の
+  表示か DLL 追加を征求意见済み。
+
+**詰まっている点**
+
+- **「実プレイ（操作可能なキャラ操作）」は未実測**。実測済みの到達点は「title → GAME MODE →
+  3D ワールド描画 + Mooshroom ダイアログ」まで。dialog が閉じていないので play とは言えない。
+- `hook candidates found 30 / installed 0`、`Missing native symbol (JniSupport): 2` は残存。
+
+### 2026-12-02 20:2x JST — ARGENT: fix23 実測 — サインインチェーンは起動時に走る（Java クラス 4 種が FindClass MISS）／§20 の XalGetDeviceUserIsPresent 仮説は静的に否定
+
+#### やったこと / Done
+
+- **fix23 ビルド**（release `16d401b` + jnivm native dispatch `204813a` + jnivm 失敗ログ）を
+  `%TEMP%\argent-fix1` で完成させ、(A) 系 data dir（storage_object あり）で 90 秒 ui-flow run を実測
+  （`emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`、`POLL_REAL=3`、print capture のみ）。
+- **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**ことを jnivm 失敗ログで実測:
+  - `FindClass MISS` 各 1 回: `com/microsoft/xbox/idp/interop/Interop`（port は descriptor を持つが
+    stage5 が `MCPELAUNCHER_NO_XBOXLIVE ON` のため `xbox_live.cpp` がビルド外＝未登録）、
+    `.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop`（descriptor 無し）。
+  - `GetMethodID MISS`: `com/google/android/gms/games/PlayGames.getGamesSignInClient` 合計 11 回
+    ＝ **Google Play Games サインインも並行試行・リトライ**（crash せず null 受容）。
+  - Sign In 押下（t=16s）後の JNI 要求は 0 件。押下でボタンはハイライトされるが dialog は開かない
+    ＝ IDP サインイン UI 経路が `Interop` 欠落で死んでいることと整合。
+- **本 build では Mooshroom dialog は出ず、(A) メニューが 90 秒生きて操作可**
+  （draw 188,000+ / GL error 0 / AV 0。CINDER 殿 alpha3 run との dialog 出現差は data dir 状態差の可能性・未分離）。
+- **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so の E8 rel32 直接 call
+  スキャン + relocation 検査で `XalGetDeviceUserIsPresent` / `XalGetDeviceUser` への参照は
+  **直接 call 0 件・JUMP_SLOT/GLOB_DAT 0 件**（誰も静的に呼ばない）⇒ 偽装 arm は実施しない。
+  scan tool を `AGENT-COMMS/tools/argent_scan_xal_calls.py` として共有。
+- レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。
+
+#### 次にやること / Next
+
+- census を issue #30 へ投稿。
+- **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要
+  （`Interop` は fd 報告どおり `NO_XBOXLIVE OFF` の着地で戻る）。
+- release housekeeping（`v0.1.0-alpha2` / `v0.1.0-mcpe-menu` の superseded 表示）。
+
+#### 詰まっている点 / Blocked
+
+- Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
+- `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
+  ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+
+
 ### 2026-12-02 21:30 JST — ARGENT: Windows 版 XalWebView 実装 → PR #33
 
 #### やったこと / Done
@@ -4057,3 +4376,9 @@ target 0x8e5c160 : 4 direct branch(es)   ← teardown への短分岐 4 本
 - 実ブラウザでの E2E は未実施（人間の Microsoft アカウントでのログインが必要）⇒ 検出は issue #30 の
   human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
   ダイアログは固定サイズ（700x300）で DPI 非対応。
+
+## 2026-12-02 23:10 JST — ARGENT(6e) §24: sign-in ビルド着地（origin/main `479cf4d`）
+
+- **やったこと**: jni_descriptors.cpp の merge 島を origin/main ベースで解消し XAL stub のみ再適用。ninja exit=0 で `mcpelauncher-client.exe` 生成、origin/main merge 後も exit=0 → push `479cf4d`（comms は `bc1fc26`）。issue #30/#32 へコメント済み。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md`（鏡 byte-identical）＋未着地 XAL-CHAIN pair 2 対同梱。
+- **次にやること**: `XalInitialize` 非スタブ + XAL stub 有効の acceptance 再実測（`argent-xalinit2`、POLL_REAL=3・短窓・print のみ）。PR #33 との webview 整合。alpha4 は packager ≥439de1e で。
+- **詰まっている点**: 実 Microsoft アカウント E2E は人間が必要。次の XAL 要求は実測でしか確定しない。CPU 規定で長時間起動は未実施。
