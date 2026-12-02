@@ -74,7 +74,7 @@ if ((Test-Path (Join-Path $gameDir 'AndroidManifest.xml')) -and (Test-Path $stam
 
 # ---- 3. extract (zip-slip guarded) ----------------------------------------
 if ($needExtract) {
-    Write-Host 'APK を展開しています...（初回のみ 1〜3 分かかります）'
+    Write-Host 'APK を展開しています...（初回のみ。SSD なら 15 秒前後、HDD では数分かかる場合があります）'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = $null
     try {
