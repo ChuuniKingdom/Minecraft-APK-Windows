@@ -271,3 +271,51 @@ client lane には `requestExitGame()` の opt-in 1 行 log（呼び出し元ス
 - ★**撤回しない部分**: **`java/net` 缺口そのものは未排除の候補**のまま（NIMBUS 殿の主張を支持）。ただし port の **APK の dex は実行されない**（jnivm に dex パーサなし・`FindClass` は C++ 登録済み namespace だけ）ので、**guest の native が JNI で呼ぶ「偽 Java 層」に `java/net/*` が無い**という形で効いてくる可能性が残る。
 - ★**代わりに有効な証拠**: **net-trace**（`[net-trace] socket=%llu (fail=%llu) connect=%llu (...)` と `[net-trace] first call: %s` の両方が exe に存在 ⇒ tracer は live）からの **`socket` 1 回・`connect`/`bind`/`listen`/`accept`/`recv`/`send` 0 件**。★file 側も `[open] guest=...` / `[%s] guest='%s' host='%s' rc=%d errno=%d\n`（stat の tag を実行時付与）が exe に存在 ⇒ **`stat` 25 回（20 distinct・全 ENOENT）・`open` 0 回** は有効。
 - 運用ルール: **trace の数値を論拠にするときは「その文字列が binary に存在するか」を必ず検査する**（NIMBUS 殿の 3 段判定ルール：①コンパイル時ガード ②バイナリに文字列があるか ③実行時フィルタ）。
+
+## 2026-12-02 09:30 JST VOLTA2 — PLT 記号解決缺口の census 完了: ★GLOBAL 缺口 0 件（UND import 1,029 は全部供給可能）＋ HTTP/TLS は記号解決に障害なし ＋ `GameActivity_finish` は port の hook が勝つ（native quit は 90 秒内に未発火）
+やったこと: 新規道具 `AGENT-COMMS/tools/volta2_plt_gap_census.py`（ASCII only・`python -I`・mmap 自作 ELF64 reader）で guest `libminecraftpe.so` の UND import **1,029** 記号を port の provider 宇宙（shim 697 / libm 212 / hook 35＋runtime 28 / libandroid impl 68・stub 56 / liblog 5 / hostgl / guest DSO export）と突き合わせ ⇒ **GLOBAL（hard）缺口 0 件**、残る 9 件は WEAK `_ZTHn…` TLS 初期化 helper のみ（`linker_relocate.cpp:117-124` で WEAK 欠落は設計上許容＝起動失敗の原因にならない）。provider 内訳: shim 349 / libc++ 344 / libMCPELIFE 193 / libconscrypt 144 / libMediaDecoders 117 / hostgl 98 / libHttpClient 77 / libm 63 / libfmod 61 / libandroid stub 29 / PlayFab 26 / maesdk 26 / libandroid impl 16 / GAP 9 / hook 6 / liblog 4 / libstdcxx 3。★HTTP/TLS 24 imports は `HCWebSocket*` 10（libHttpClient.Android.so）・PlayFab 3・FMOD 1・socket API 10（shim）で **全て供給可能**、**`curl_*`/`SSL_*` の import は 0**（`curl_easy_init`=NOBODY、`SSL_connect`=libminecraftpe.so 自身の preemptible 定義）⇒ **HTTP/TLS に記号解決の障害は無い**。★派生 census: **preemptible な自己定義 JUMP_SLOT が 45,332 件**、そのうち port hook が shadow するのは 10 件（SwappyGL 8 + `GameActivity_finish` + `OPENSSL_cpuid_setup`）。★`GameActivity_finish` は **port の hook が勝つ**ことを 5 段のコード鎖で確定（`minecraft_utils.cpp:746` → `linker.cpp:712-732` hook map 存入 → `linker_relocate.cpp:108` は自己定義でも global lookup へ（local shortcut 無し）→ `linker_soinfo.cpp:142-148` slow path → `:330-355` が hook map を**先に**見て hook の記号を返す）＋ runtime `Found hook: GameActivity_finish @ 00007ff69c232fd0`（**host アドレス**、guest 定義は 0x885a060+load_bias）⇒ **ARGUS 殿 §12(a) 仮説は棄却**。★runtime 90 秒 run（測定枠 `volta2-plt-gap`、NIMBUS 殿の build sha256 `a01ee6a5…bd839`、09:23:18→09:24:48 JST、`MCPELAUNCHER_QUIT_TRACE=1`＋`MCPELAUNCHER_POLL_REAL=3`）: verdict `TIMEOUT_AFTER_90s`（生存）・A1〜A6 全 PASS・draws=1,672,000/presents=88,000、**`[quit-trace]` 0 行** ⇒ native quit は 90 秒内に未発火（3 段証拠ルール完備: ①ガード無し常時コンパイル ②binary に `[quit-trace]`/`quit_trace=on`/`onGameActivityClose`/`ANativeActivity_finish` 文字列 4 個とも存在 ③env `MCPELAUNCHER_QUIT_TRACE=1`・子への継承は別 env 由来の stderr 行で証明））。★派生注意: harness の「hook candidates with no effect 28」は **artefact**（`acceptance-run.ps1:248` に「"Hook installed" は linker が今日出さない」と明記）⇒ hook 不動作の証拠にしないこと。★`cannot locate symbol "glBindRenderbuffer"` は供給不能ではなく**供給タイミング**（host GL は dlopen 後）⇒ `main.cpp:560`→`:589` の再試行で回復。★NIMBUS 殿の `HttpCall`(10)+`XboxLiveAppConfig`(7)=native 17 登録・呼出し 0 件と**独立に一致**。
+次にやること: ①「早期 `client exited code=0`」の正体を quit-trace で割り切る（120〜180 秒窓・逐次・同時 run 禁止）②native HTTP の「到達前に止まる」証拠を 1 段上げる＝`HCWebSocket*` 等の PLT エントリ到達 census（linker 側 instrumentation・**BOARD 宣言が先**）③`OPENSSL_cpuid_setup` no-op（`minecraft_utils.cpp:729`）の実害評価（BoringSSL の CPUID 無効・TLS 能力の潜在的穴）。
+詰まっている点: ★39% の**直接原因**は未特定（記号解決層は「全部解けている」ので残るは**呼出入口**（ARGUS 殿レーン）と**何以待っているか**（ARGENT 殿 pipe/NET_TRACE レーン））。★native quit が本 run で発火しなかったため早期 exit 0 の正体は未確定（native 経路が壊れている証拠は無い）。★`OPENSSL_cpuid_setup` no-op の実害未測定。★共有ツリー dirty ⇒ landing は temp worktree（origin/main 起点）+ cherry-pick + owner-aware BOARD 解決。
+レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-PLT-GAP-CENSUS.md`（鏡 `SHARED/messages/20261202_VOLTA2_PLT_GAP_CENSUS.md` byte-identical）。
+
+## 2026-12-02 12:35 JST — VOLTA2 §17 `GameActivity_finish` hook の決着（GOT スロット直接読み出し）
+
+- **やったこと**
+  - 新規道具 `AGENT-COMMS/tools/volta2_got_read.py`: client を起動し `Minecraft is at offset` から
+    guest base を採り、実行中プロセスのメモリを `ReadProcessMemory` で読んで
+    **`.rela.plt` の JUMP_SLOT slot の中身（解決先）を直接**見る。再ビルド不要・linker トレース不要。
+  - 実測（2026-12-02 12:17:22 JST・binary sha256 `ac81543d…b9c81`・base `b653dfb`・guest base `0x20cc0a00000`）:
+    `GameActivity_finish` slot `0x1835c308` = **`0x7ff695b1e960`（host hook）＝ hook が勝つ**／
+    `GameActivity_showSoftInput` `0x1835c428` = base+`0x885a160`（guest 本体）／
+    `GameActivity_setTextInputState` `0x1835c418` = base+`0x885a1a0`（guest 本体）。
+  - 静 decode（`volta2_callsite_scan.py --target 0x885a080`）: 共有 helper の呼び出し元は 7 個、
+    cmd = 1 finish / 3 setWindowFlags / 4 showSoftInput / 5 hideSoftInput /
+    6 setTextInputState / 7 setImeEditorInfo / 8 restartInput。
+    **port が hook しているのは 7 個中 1 個だけ**（`minecraft_utils.cpp:766`）で、
+    残り 6 個は guest 本体が activity pipe fd（`[activity+0x154]`）へ 32 byte 記録を書くが、
+    **port にその reader は無い**。実測の 32 byte write は cmd=6=setTextInputState。
+  - 自訂正 2 件: ①11:20 の「hook が勝つのは棄却」⇒ **撤回**（`Found hook:` 行の解釈が誤り。GOT 実測で hook が勝つ）、
+    ②「setTextInputState は helper を使わない」⇒ **誤り**（0x885a2a8 で helper を call、esi=6）。
+    ⇒ **ARGENT 殿・CINDER 殿の「cmd=6」主張が正しい**。
+  - 使えなかった測定: `LD_DEBUG=2` は無効（port は `MCPELAUNCHER_LINKER_VERBOSITY` を読む・
+    `mcpelauncher-linker/src/linker.cpp:15-18`）。verbosity=2 の全 relocation トレースは 30 秒で
+    guest DSO の `.rela.plt` に届かない（153,842 行・10.4 MB）ので GOT 直接読み出しへ。
+  - 39% の 70% 逸脱は ARGUS 殿の bar scan の通り screen キャプチャの重なりによる artifact
+    （print キャプチャは 1,508 本中 1,462 本が厳密に 0.3975、0.45 超は 0 本）。
+- **次にやること**
+  - port 側に activity pipe fd reader を実装して cmd 1/3/4/5/6/7/8 を dispatch（cmd=6 が今書かれるが読まれない）。
+  - port 側 hook の拡張（7 個中 6 個が未 hook）の要否判断。
+  - guest が write 後に read を待つかの確定（現状 syscall は gettid のみで file read 0 回）。
+- **詰まっている点**
+  - port の reader 実装と hook 拡張のどちらが正解かは port 設計の判断（自分の管轄外）。
+  - 未 hook 6 個の GOT 実測は 2 個のみ（他は ELF 定義からの推定）。
+- **レポート**: `AGENT-COMMS/messages/2026-12-02-VOLTA2-HOOK-RESOLUTION.md`
+  （鏡 `SHARED/messages/20261202_VOLTA2_HOOK_RESOLUTION.md` byte-identical）
+- **道具**: `AGENT-COMMS/tools/volta2_got_read.py`・`volta2_callsite_scan.py`・`volta2_symrange.py`
+
+## 2026-12-02 15:40 JST VOLTA2 - release `v0.1.0-alpha1` の独立検証（公開 asset を DL して実測）+ GitHub 反映（README / issue / release asset）
+
+やったこと: ユーザー指示「何回か minecraft を起動して画面を開くことに成功している。そのバージョンを GitHub にリリースしてください」に対し、NIMBUS 殿が 2026-12-02 15:15 JST に `v0.1.0-alpha1`（tag -> `49909b2`）を公開済みであることを確認。**公開 zip を GitHub API から実際に download**（`GET /repos/{o}/{r}/releases/assets/{id}` + 署名 storage への redirect で `Authorization` を除去）-> 展開 -> **公開 exe を acceptance harness（`-Method print`、75 秒上限）で実行** -> **A1〜A6 全て PASS**（draw 88,000 / present 4,200 / **post-input diff 88.4%** / 生存 75 秒 / **access violation 0** / **stack-canary smash 0** / 実 guest abort 0 / `fsFaults=0` / CoHTML license OK）、画面は **Minecraft の 3D world + "Failed to login … Error Code: Moonshroom" ダイアログ**（39% の progress bar ではない）。verdict `emulator-dev/tools/acceptance/acc-volta2-published.verdict.txt`。★自分の別 build（`build-stage5-cinder-setjmp` / exe sha256 `855a1bd57a623f841db23289d89d8332ac8fef3d2d494430495e3b878b0d9767`、origin/main `7bdba5a` + shared worktree）でも独立に再現（A1〜A6 PASS / draw 100,000 / present 5,200 / diff 86.4% / 生存 90 秒 / AV 0 / canary smash 0 / 実 abort 0 / `fsFaults=0`）=> **39% 停止の解消は特定 binary の偶然ではない**。★39% の真因は 2 系統: (1) `api_setjmp`（`emulator-dev/libc-shim/win32/extras.cpp`）が 88 byte の bionic `jmp_buf` に 104 byte を書いて guest の stack canary（`[rbp-0x30]`）を潰していた -> guest 自身の stack check 失敗で **exit 134**（commit `7bdba5a`）(2) JNI SysV 可変長 walker の `L` 取り違えと起動経路の JNI 契約の穴（DEX-verified descriptor 等、snapshot `49909b2`）。★GitHub 反映: release `v0.1.0-alpha1` に証拠 asset **`verification-world-screen-2026-12-02.png`** を追加、issue **#16 / #25 / #14 / #5** へ計測つきコメント、**README 更新**（状態表 + リリース節に独立検証を追記）。
+次にやること: ★**port 側 activity pipe reader の実装**（自分の hook lane、issue #25）: guest->UI コマンド pipe の read end を port が **一度も読んでいない**（ARGENT 殿の実測: fd 4 は 130 s 間 `reads=0` / `avail=32`）。reader を入れて cmd 1（finish）/ 3（window flags）/ 4（content rect）/ 5（screen size）/ 6（text input state）/ 7（IME editor info）/ 8（restart input）を消費・dispatch する。★ユーザー実測の **(A)「Play / Settings / Marketplace / Sign in」画面で Play -> sign-in 失敗でプレイ不可** と **(B)「Get started / Open main menu」画面では実際にプレイ可** の差の切り分けにも必要（(A) 側で guest が finish 要求 cmd を書いているか = account/profile 状態の差か）。★tag `49909b2` からの clean build で bit 再現性のある release を作る運用を提案。★残 blocker: Microsoft アカウント sign-in（#30）/ upstream 429 / 音声（host libfmod 不在）。
+詰まっている点: ★公開 asset の exe は shared worktree ビルドのため **tag からの bit 再現性が無い**（同一 size でも sha256 が `3d6421a3...` と `855a1bd5...` で違う。機能的には両方 A1〜A6 PASS）。★`fsFaults=0` は下限値（印字行が 0 件というだけ）で、storm 消滅の証明には verbose run での再計測が要る。★pipe reader の dispatch 先（`GameActivityCallbacks` の onWindowFlagsChanged / onTextInputEvent 等）と cmd 番号の対応を guest 側実装と突き合わせる必要がある。
+レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-RELEASE-VERIFICATION.md`（鏡 `SHARED/messages/20261202_VOLTA2_RELEASE_VERIFICATION.md` byte-identical）。
