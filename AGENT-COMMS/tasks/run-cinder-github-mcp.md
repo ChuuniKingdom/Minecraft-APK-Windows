@@ -367,6 +367,23 @@
   - ★★引き合い条件の真のルール、・** 「その名前が guest の JUMP_SLOT（`.rela.plt`）を持つかそ」。
   - ★★guest の `GameActivity_finish` 本体は走らない★★ ⇒ work fd 経路は死んでおり、★★call site `0x8e5c0f0` は★エラー経路の最後★★（★起動直後の quit ではない★）。
   - ★★引き合い計測は A8 = `MCPELAUNCHER_QUIT_TRACE=1`★★ に換え。
+
+- ★★★§16（2026-12-02 11:0x JST）— work-fd プロトコルの完全 census ＋ 39% 停止の新候補（自己訂正 #5/#6）★★★（レポート `20261202_CINDER_HOOK_VECTOR_DEAD.md` §16 / sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B。鏡と byte-identical）。
+  - ★★自己訂正 #5— 「work fd 経路は死んでいる」は撤回★★（guest は 32B record を実際に書く／port に reader が無い）。
+  - ★★wire format = `{u32 cmd; u32 pad; u64 a; u64 b; u64 c}`（32B）／共有 writer `guest+0x885a080`／fd は `[activity+0x154]`（1 本だけ）／cmd 1/3/4/6/7/8。
+  - ★★実測は cmd=6（`setTextInputState`）★★⇒ 「drop された finish request」説は撤回★★（port は `minecraft_utils.cpp:761` で `GameActivity_finish` を hook 済み）。
+  - ★★自己訂正 #6— port の `pthread_mutex_unlock` shim は condvar 無しで停止不能★★⇒ 「mutex::unlock で永久停止」は除外。
+  - ★★39% 停止の新候補 = guest の `GameActivity_onCreate` が `pipe()`＋detached worker を立て `guest+0x885f0b6` で `pthread_cond_wait([this+0x148])` する（★未証明★）。
+  - ★★§16 の次にやること★★: ① `[this+0x148]` の raiser 特定 ② A10 計装（`api_cond_wait` で wait 対象と時間を出す） ③ `EXCEPTION_OTHER 0x20474343` の意味 ④ linker lane へ `g_ld_debug_verbosity` の in-process 化（A5'）。
+
+
+- ★★★§17（2026-12-02 12:4x JST）— 自己訂正 #7 ＋ `[this+0x148]` の raiser 特定 ＋ 「70% → 39%」回答（自己訂正 #8）★★★（レポート `20261202_CINDER-HOOK-VECTOR-DEAD.md` §17 / sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B。鏡と byte-identical）。
+  - ★★自己訂正 #7— `0x8e5c0f9` の実バイトは `74 65`（rel8）で jump 先は `0x8e5c160`（teardown）★★⇒ 「再起動ループ」は撤回。
+  - ★★`[this+0x148]` = detached worker（`0x885ff90`）が `0x88600ae` で無条件に set → cond_broadcast → `0x88600d2` で `android_main`★★⇒ §16.7 は撤回。
+  - ★★`android_main` への直接分岐は 1 本だけ★★⇒ guest 側の再描画は構造的に不可能。
+  - ★★「70% → 39%」= ★**capture 汚染（occlusion）**★（★print capture 1,508 枚で 36.46%〜39.91%／40% 超 0 枚★／screen capture はコンソール被せで `156/(212-1)=73.93%`★）★⇒ ★**「また 39%」は重なりが解消しただけ**★。
+  - ★★`EXCEPTION_OTHER 0x20474343` は host 側 libunwind の C++ 例外★★⇒ 「guest abort」は撤回。
+  - ★★★§17 の次にやること★★: ① worker が `android_main` 内のどこで張っているか ② 近因候補（null store／`XalInitialize`／Java 層不在／応答待ち／cmd=6 `setTextInputState`） ③ fill=157/396 の描画ルーチン特定 ④ linker lane へ `g_ld_debug_verbosity` の in-process 化（A5'）。
 ## 次にやること / Next
 
 1. **#16 の残り 2 点を切り分け**（★A1 の描画自体は pixel で証明済み。**計器だけが沈黙**している）

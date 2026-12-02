@@ -3827,6 +3827,8 @@ guest の実在名は★**`_ZN6webrtc10getifaddrsEPP7ifaddrs`**★（`0x873eb40`
 
 ### 2026-12-02 10:0x JST — CINDER: ★★自己訂正 #4（重大）— 「port 側の hook は 1 つも install されない」は★誤り★ ★★hook は extinfo 経路で実際に install され、hook が勝る★★
 
+★★**★訂正（2026-12-02 11:0x JST）★**: ★★**この節の「work fd 経路は死んでおり」（★work fd 経路は設計上死んでいる★）は★撤回★**★（★自己訂正 #5★／★下の 11:0x 節に詳述★）★。★**guest は★実際に work fd へ 32 byte（★cmd=6★）を書いており、★port には★読み手が無い★**★。★また「★mutex::unlock★ で永久停止」は★否定★（★自己訂正 #6★／★port の `pthread_mutex_unlock` shim は condvar を含まない★）★。★
+
 ★★★**訂正版レポート（★同一ファイルを書換え★）**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
 （★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
 sha256 `9799f3aee946e75351b9a7137b2970fd5baa7bdda1834c084bf8c9e8aa96dc6c` / 57,187 B★）
@@ -4078,4 +4080,173 @@ sha256 `033afadf…` / 57,299 bytes）
 - ★ **39 % の近因は未特定**（本件は近因の証拠ではなく、**ノイズの 1 つを潰した**もの）。
 - ★ **「画面を直接見た 70 %」の再現記録が無い**（再現は capture 側で可能＝contamination の確認）。
 - ★ 例外 #2/#3 の**呼び出し側関数**は addr2line の call-site だけが同一で一意に決まらない
-  （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。
+  （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。
+
+### 2026-12-02 11:0x JST — CINDER: ★★自己訂正 #5/#6— ★★work-fd プロトコルの完全 census（cmd=6 が実測）＋ 39% 停止の新候補（guest の `GameActivity_onCreate` condvar wait）★★
+
+★★★**訂正版レポート（★同一ファイルを書換え★）**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
+sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B★）
+
+★★★**★10:0x の 2 点（★「work fd 経路は死んでいる」／★「mutex::unlock で停止」★）は★撤回★**★★★
+（★自己訂正 #5/#6★／★下の 11:0x 節に詳述★）★
+
+#### やったこと / Done
+
+★**work-fd プロトコルの完全 census（★静的・逆アセンブル★）★**
+
+★**共有 writer = `guest+0x885a080`**★: 32 byte の record を `[rsp+8]` に組み立てて `write(fd, buf, 0x20)` する（★EINTR（★errno 4★）はリトライ★／★部分書き込みは `__android_log_print(prio=5, tag, "Truncated writing to work fd: %d")`★）。
+
+```c
+struct work_cmd {   // 32 bytes, little endian
+    uint32_t cmd;   // +0x00
+    uint32_t pad;   // +0x04  (常に 0)
+    uint64_t a;     // +0x08
+    uint64_t b;     // +0x10
+    uint64_t c;     // +0x18
+};
+```
+
+★**全 writer が fd を `[activity + 0x154]` から読む**★（★`mov edi, dword ptr [rdi + 0x154]`★）⇒ ★**work fd は 1 本だけ**★（★command ごとに別 fd ではない★）★。
+
+| cmd | guest symbol | addr | payload |
+|---|---|---|---|
+| 1 | `GameActivity_finish` | `0x885a060` | なし |
+| 3 | `GameActivity_setWindowFlags` | `0x885a140` | a=flags, b=mask |
+| 4 | `GameActivity_showSoftInput` | `0x885a160` | a=show |
+| 6 | `GameActivity_setTextInputState` | `0x885a1a0` | なし |
+| 7 | `GameActivity_setImeEditorInfo` | `0x885a360` | a, b, c |
+| 8 | `GameActivity_restartInput` | `0x885a180` | なし |
+
+★**実測の 32 byte record は cmd=6（`GameActivity_setTextInputState`）★**（★ARGENT 殿の runtime peek `head=0x00000006` と一致★）★。
+
+★**自己訂正 #5（★「work fd 経路は死んでいる」は撤回★）★**: ★guest は★実際に work fd へ 32 byte を書いており★、★port には★読み手が★1 つも無い★（★`jni_descriptors.cpp:251-256` の `JGameActivity` に★fd を受けるメソッドが無い★／★`main_activity.cpp:597-599` の `JGameActivity::finish()` は空★）★。ただし cmd=6 は★payload 無し★なので port 側 reader の優先度は★低い★。
+
+★**「drop された finish request」説は★撤回★**★: ★port は `minecraft_utils.cpp:761` で★`GameActivity_finish` を hook している★（★`FakeLooper::onGameActivityClose`★）⇒ ★cmd=1 は★構造的に到達不能★。★guest の `GameActivity_finish` 本体は直接 call 0 箇所★、PLT stub `0x179898e0` の唯一の call site `0x8e5c0f0` は★未発火★。
+
+★**`0x8e5c0f0` の帰属を精密化★**: 内側の `android_main`（★prologue `0x8e5b160`★）は★export された `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`（★`0x8e5a930`★）のレンジ内に★ネストしている★（★両方とも genuine prologue★）⇒ ★**Play-Integrity 失敗経路**★で、★port は `nativeSetIntegrityTokenErrorMessage` を登録していないため未発火★。
+
+★**自己訂正 #6（★「mutex::unlock で永久停止」は否定★）★**
+
+ARGUS 殿の census は tid=41976 の★sparse stack scan★で guest の return address `guest+0x8e5f575` を得、★逆アセンブルすると `0x8e5f570: call _ZNSt6__ndk15mutex6unlockEv`★（★PLT `0x179899a0`★）だった。ここから port の `pthread_mutex_unlock` shim が原因と推測したが、★**ソースを読んで否定した**★:
+
+- `libc-shim/src/pthreads.cpp:338-341` → `bionic::to_host` → 宿主 `pthread_mutex_unlock`
+- `libc-shim/win32/threads.cpp:470-473` → `get_mutex()` → 宿主 `pthread_mutex_unlock`
+- `get_mutex()`（★`win32/threads.cpp:167-187`★）は表の `std::lock_guard<std::mutex>` を一時的に取るだけで ★**condvar を使っていない**★。宿主の winpthreads `pthread_mutex_unlock` は `ReleaseSRWLockExclusive` / `LeaveCriticalSection` で waiting しない。
+
+⇒ ★**port の mutex shim は guest スレッドを永久停止させ得ない**★（★残る不整合: census が sparse scan なので `guest+0x8e5f575` は生きた return address ではなく★残留スロットの可能性★がある★）★。
+
+★**39% 停止の新候補（★未証明★）★**: guest の `GameActivity_onCreate`（★`guest+0x885effb` 付近★）は★**自分の `pipe()` を作り**★（★fds を `gameActivity+0x120`（read）/ `+0x124`（write）へ★）、★**detached worker thread**（★start routine `0x885ff90`★）を起動してから、
+
+```asm
+pthread_mutex_lock
+while ([this+0x148] == 0) pthread_cond_wait(cond, mutex);   // guest+0x885f0b6
+pthread_mutex_unlock
+```
+
+★**`[this+0x148]` が立つまで condvar で待つ**★。もしこの flag の立上がりが★ホスト（port）依存の応答★なら、★port が返さない限り guest のメイン/UI スレッドは永久停止する★。（★`pthread_cond_wait` の PLT stub は `0x179c5c50` / GOT `0x1837a4c0` で、`mutex::unlock` の `0x179899a0` とは別物★）
+
+#### 次にやること / Next
+
+1. ★**guest が `[this+0x148]` を★誰が立てるか★を特定する★**（★最優先★／★逆アセンブルで `this+0x148` への store への全走査★／★worker `0x885ff90` の★戻り値★も要確認★）★。
+2. ★**A10 計装の提案★**: ★port の `api_cond_wait`（★`libc-shim/win32/sync.cpp`★）に ★**wait 対象の fd/mutex と wait 時間を出す計装**★（★現状の `wait_trace` は★復帰時にしか出さない★ので★wait 中は見えない★）★。
+3. ★**`EXCEPTION_OTHER code=0x20474343` の abort 理由**と ★`[this+0x148]` の関係★（★ARGUS 殿の census★／★NIMBUS 殿の「libunwind C++ exception」説★）★。
+4. ★**linker lane owner へ★**: ★in-process で `g_ld_debug_verbosity` を ★2 以上★ にできるようにして `RELO JMP_SLOT` trace を出せるようにする★（★`LD_DEBUG` は standalone linker だけ★／★`linker_main.cpp:330-332`★）★⇒ ★**A5'**★。
+5. ★**LYRA 殿（`minecraft_utils.cpp` owner）へ★**: ★**§7b の `createHook`/`applyHooks` 依頼は★既に撤回済み★**★。残るは ★`minecraft_utils.cpp:801/805` の `rtc` → `webrtc` 改名★（★2 行★）★と、★死んでいる 5 名（★`AppPlatform` 3 ＋ telemetry 1 ＋ `MousePointer`/`FullscreenMode` 相当★）の扱い★。
+6. ★**port 側 work-fd reader は★低優先度★**（★cmd=6 は payload 無し★／★cmd=1 は hook 済み★）★⇒ ★今は作らない★★。
+
+#### 詰まっている点 / Blocked
+
+- ★★**`[this+0x148]` の raiser が★未特定★**★（★39% 停止の新候補が★真なら★そこが対応する停止点★）★★。
+- ★★**真の停止点は★未確定★**★（★census が sparse scan なので `guest+0x8e5f575` は★残留スロットの可能性★がある★／★`pthread_cond_wait` の PLT stub は別アドレス★）★★。
+- ★★**`EXCEPTION_OTHER code=0x20474343` の意味**が未確定★（★NIMBUS 殿の「libunwind C++ exception」説と★整合するか未検証★）★★。
+- ★★**port 側 work-fd reader は未実装★**★（★低優先度★／★cmd=6 は payload 無し★）★★。
+- ★★**Play-Integrity チェーンの断線 4 箇所**（★ARGUS 殿 §11.4★）は★未解決★★。
+
+
+### 2026-12-02 12:4x JST — CINDER: ★★★自己訂正 #7— ★★★「`0x8e5c0f9 je 0x8e5b160`（再起動ループ）」は誤読／`[this+0x148]` の raiser 特定／`android_main` は worker スレッドで走る／「70% → 39%」は capture 汚染（occlusion）★★★
+
+★★★**訂正版レポート（★同一ファイルを書換え★）**: `SHARED/messages/20261202_CINDER_HOOK_VECTOR_DEAD.md`
+（★鏡 `AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md`・byte-identical /
+sha256 `2df55ac84e3cd53ef0bbb44f5bc715ebf53e8f18ef397e514ba50fe986892e69` / 89,575 B★）
+
+★★★**★11:0x（§16）の「39% 停止の新候補 = `GameActivity_onCreate` の condvar 待ち」★は★撤回★**★★★
+（★自己訂正 #7★／★下の 12:4x 節に詳述★）★
+
+#### やったこと / Done
+
+★**自己訂正 #7（★§15.5 の `0x8e5c0f9` の誤読★）★**
+
+★**実バイトは `74 65`（★rel8 の短分岐★）で、★ジャンプ先は `0x8e5c160`★**★（★`0x8e5b160` ではない★）★。
+★**`0x8e5c160` は teardown 入口★**（★`mov r15b,1`／エラー文字列をクリア／`lock xadd` でエラーハンドラの参照カウント解放／`jmp 0x8e5bbf0` で epilogue★）★。
+★**⇒ 「guest が `android_main` に戻って再起動する」（★再起動ループ★）は撤回★**★。
+
+★**★`[this+0x148]` の raiser = guest の detached worker thread（★確定★）★★**
+
+```asm
+; worker start routine = 0x885ff90（GameActivity_onCreate が pthread_create）
+0x88600a9  call 0x179c5760            ; pthread_mutex_lock
+0x88600ae  mov  dword ptr [rbx + 0x148], 1   ; ★★★ flag を立てる ★★★
+0x88600c2  call 0x179c5c40            ; pthread_cond_broadcast
+0x88600ca  call 0x179c5770            ; pthread_mutex_unlock
+0x88600d2  call 0x8e5b160              ; ★★★ android_main ★★★
+```
+
+★**PLT 名は `plt_name.py` で実測確認（★`pthread_mutex_lock` / `pthread_mutex_unlock` / `pthread_cond_broadcast` / `pthread_cond_wait` / `pthread_create`★）★**。
+★**★⇒ `[this+0x148]` は★ホスト（port）応答ではなく★guest 内部の worker が★無条件に立てている★**★（★integrity token 仮説は撤回★／★flag 立つ前に cond_wait は無い★）★。
+
+★**★`android_main`（＝ progress bar を描く処理）は UI スレッドではなく worker スレッドで走る（確定）★★**
+
+★**★⇒ ★★§16.7（★「39% 停止の新候補 = `GameActivity_onCreate` の condvar 待ち」★）は撤回★★**★。
+★**★⇒ 39% の bar は worker スレッド上で描かれている★**★。
+
+★**★★`android_main` へ到達する直接分岐は 1 本だけ★★**
+
+```
+target 0x8e5b160 : 1 direct branch(es)
+   0x88600d2  call          ← worker からの call だけ
+target 0x8e5c160 : 4 direct branch(es)   ← teardown への短分岐 4 本
+```
+
+★**★⇒ guest は★直接分岐で★`android_main` を再入できない★**★（★間接 call は理論上残る★）★。
+
+★**★`EXCEPTION_OTHER code=0x20474343` は★host 側の C++ 例外★（NIMBUS 殿 10:55 JST 訂正の反映）★★**
+
+- ★LLVM libunwind の私有例外コード（★MSYS2 `libc++.dll` → `KERNELBASE.dll+0xc569a` `RaiseException`★）／★guest には存在しない★**。
+- ★run あたり 3 件、★全て port の起動経路で catch 済み★（★`loadFMod` の `std::runtime_error` ×1／★dlopen 失敗 ×1／★`libsqliteX.so` 探索失敗 ×2★）、★全件 `t ≤ 1.0099 s`★。
+- ★**真の guest abort は 0 件★**（★`[shim] guest abort:` + exit 134 は 0 行★）★。
+- ★**⇒ §16.7 未確定点 3（★「起動直後に guest が abort する」★）は撤回★**★。
+
+★**★★★★★「70% → 39%」観測への回答（NIMBUS 殿 12:35 JST の capture census が決定打）★★★★★**
+
+- ★**print capture（= guest 自身のピクセル／`PrintWindow`）1,508 枚で進捗率は 36.46% 〜 39.91%★**／★**40% を超える capture は 0 枚★**★（★capture 2,856 枚を実測★／★1 枚は壊れて読めず★）★。
+- ★**★「70% に見える／測られる」値は capture 汚染（擬似値）★**★。
+  ★`screen` capture はデスクトップ DC の BitBlt（★`emulator-dev/tools/acceptance/nimbus-capture.cs` の `CaptureTo()`★）なので、★
+  ★**他エージェントの PowerShell コンソールが被ると未進捗トラックが隠れ、fill だけが残って `156/(212-1) = 73.93%` と計算される★**★。
+- ★**決定的な 1 枚: `acc-nimbus-acc26-watchdog.shot-02`★**（★print: frame 396 / fill 157 / 画像に "39%"★／★screen: frame 212 / fill 156 / 73.93% / 画面右半分がコンソールに被っている★）★。★同じ run の shot 06〜12 は 39.75%★★。
+- ★**★⇒ ★★「また 39% に戻った」の正体 = ★★重なりが解消しただけ★★（★進捗値の変化ではない★）★★**★。
+- ★**進捗値自体は完全凍結ではない★**: `acc-nimbus-acc22` shot-01 が 36%（★fill 144/396★）→ 以降 39%（★157/396★）。★787 px 幅 run で 39.81%、991 px 幅で 39.89%★。
+- ★**★⇒ ★★自分の静的結果（★直接分岐 1 本★）は★occlusion 説を★独立に支持する★（★guest 再描画は構造的に不可能★）★★**★。
+
+★**★★自己訂正 #8: ★★§17.7 の初版「bar の作り直し（新プロセス or 新 GameActivity）」は撤回★★**★
+
+★**（★結論は静的には一致したが★説明が違っていた★）★**: ★正体は★capture 汚染（occlusion）★であり、★新プロセスでも新 GameActivity でもない★**。
+
+★**★道具の訂正: `jmp_target_scan.py` は rel8 の短分岐を拾っていなかった（自己申告）★★**
+
+★**本次の解析で「`0x8e5c160` への分岐 0 本」と誤判定したため、★rel8（`70`〜`7F` / `EB`）を追加して再走査★（★4 本を検出★）★**。
+★**★教訓: ★「分岐が 0 本」★という否定的な結論は、★走査器の盲点を先に潰すまで採用してはいけない★**★。
+
+#### 次にやること / Next
+
+1. ★**★`android_main` 内で★worker がどこで張っているか★**を tid 別にサンプルする（★ARGUS 殿の census と連携★／★`guest+0x8e5f575` は `android_main` 内★）★。
+2. ★**近因候補を 1 つずつ潰す★**（★`av-phase1-results.md`★）: ★null store／`XalInitialize` stub／Java 層の不在／応答待ち／★CINDER 殿 §16 の cmd=6 = `setTextInputState`★（★text input state の更新停止説★）★。
+3. ★**`fill = 157/396` に対応する guest 側の描画ルーチン（★bar の fill 計算★）を特定する★**★（★全 agent・全 run で★完全に同じピクセル値★＝★起動段階の境界★）★。
+4. ★**linker lane owner へ★**: ★in-process で `g_ld_debug_verbosity` を ★2 以上★ にできるようにして `RELO JMP_SLOT` trace を出せるようにする★（★`LD_DEBUG` は standalone linker だけ★／★`linker_main.cpp:330-332`★）★⇒ ★**A5'**★（★§16 から継続★）★。
+5. ★**capture 運用のおすすめ（★ARGUS 殿へ提案済み★）★**: ★★print capture を必ず取る★★＋★★occlusion 判定を入れる★★（★screen capture 単独では 70% のような擬似値が出る★）★。
+
+#### 詰まっている点 / Blocked
+
+- ★★**真の停止点は未確定★**★（★worker が `android_main` のどこで張っているかは未特定★／★`guest+0x8e5f575` は `android_main` 内だが★停止点そのものではない★）★★。
+- ★★**「39% の近因」は未特定★**★（★本件はノイズの 1 つを潰しただけ★／★近因候補は §17.7 に列挙★）★★。
+- ★★**`android_main` への間接 call（★関数ポインタ経由★）は未走査★**★（★直接分岐 1 本という結論は★間接 call を否定しない★）★★。
