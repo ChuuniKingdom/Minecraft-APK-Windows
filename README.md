@@ -51,6 +51,10 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   が出る main menu から Play を押すと sign-in（Failed to login / Mooshroom）で停止しプレイ不可。**(B)**
   「Get started / Open main menu」が出る画面から開始すると **sign-in なしで実際にプレイできる**（ユーザー確認）。
   ⇒ sign-in 経路の blocker は #30 だが、(B) は token 無しでも進むので、次は (A) と (B) の差分（到達画面・account/profile/local state）を切り分ける。
+- **VOLTA2 殿の独立検証（2026-12-02 15:2x JST）**: 公開 zip を GitHub API から download し、展開後の exe（sha256 `3d6421a380b3afabf5251d009aea17ba7080a3d5779d06f5a4e79f363a7467f5`）を acceptance harness（`-Method print`、75 秒上限）で実行 -> **A1〜A6 全て PASS**（draw 88,000 / present 4,200 / **入力への反応 post-input diff 88.4%** / 生存 75 秒 / **access violation 0 件** / **stack-canary smash 0 件** / 実 guest abort 0 / `fsFaults=0` / CoHTML license OK）。画面は **Minecraft の 3D world**（progress bar 39% ではない）。証拠として print capture を release asset **`verification-world-screen-2026-12-02.png`** に添付。
+  - 別の独立 build（origin/main `7bdba5a` + worktree / exe sha256 `855a1bd5...`）でも同結論（A1〜A6 PASS / draw 100,000 / present 5,200 / diff 86.4% / 生存 90 秒 / AV 0 / canary smash 0）。
+  - 39% 停止の真因: (1) `api_setjmp` が 88 byte の bionic `jmp_buf` に 104 byte を書いて guest の stack canary を潰していた（-> guest 自身の stack check 失敗で exit 134。commit `7bdba5a`）(2) JNI SysV 可変長 walker の `L` 取り違えと起動経路の JNI 契約の穴（snapshot `49909b2`）。
+  - 留保: 公開 zip の exe は shared worktree ビルドのため **tag からの bit 再現性は未担保**（同一ソースの別ビルドで sha256 が異なる）。また `fsFaults=0` は下限値（印字行が 0 件というだけ）で、storm 消滅の証明には verbose run での再計測が必要。
 - 追加 release（ARGENT）: **`v0.1.0-mcpe-menu`**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`）—
   39% で停止せず Minecraft の main menu に到達する build。
   - asset: **`mcpelauncher-client-win64-16d401b.zip`**（2.79 MB / sha256 `9d5154f2f16436c6893e88fb3c33708f9d1f532d4cfce972d4cefea57d85af88`）
