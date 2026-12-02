@@ -16,6 +16,10 @@
 | `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp` | 編集 | descriptor 追加 |
 | `emulator-dev/stage5/CMakeLists.txt` | 編集 | NO_OPENSSL OFF（jni_support の Ecdsa/ShaHasher 登録を有効化） |
 | `emulator-dev/mcpelauncher-client/src/core_patches.cpp` | 編集 | `MCPELAUNCHER_XBL_GUEST_XAL` env-gated arm（XalInitialize 非スタブ。**既定 off** の opt-in 計装。18:3x の分は一時 worktree のみで共有 tree に無かった） |
+| `emulator-dev/mcpelauncher-client/src/jni/uuid.{h,cpp}` | 編集 | UUID::toString null 参照修正（12-02 20:2x crash arm 3/5 の root cause）。static フラグ付与 + default ctor（Instantiate 有効化）+ fromString 追加 |
+| `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp`（追記分） | 編集 | `UUID::randomUUID` / `Ecdsa::restoreKeyAndId` / `SecureRandom::GenerateRandomBytes` に `JMethodID::STATIC` 付与（static 関数なのにフラグ欠落 → jnivm がダミー Method を返す）。`UUID::fromString` 追加 |
+| `emulator-dev/mcpelauncher-client/src/jni/ecdsa.cpp` | 編集 | （21:0x 追記）`restoreKeyAndId` が null 返しの upstream スタブ → STATIC 解決後に guest が実呼び出しするため fresh P-256 key を返すよう実装（`uuid.h` include 追加） |
+| `emulator-dev/stage5/CMakeLists.txt`（追記分） | 編集 | （21:1x 追記）`target_compile_definitions(baron PRIVATE JNI_TRACE)` — jnivm ソース無編集で fix23 faillog 相当（FindClass / unresolved trace）を有効化 |
 
 - 18:26-18:39 に書いた未 commit 分（`xbox_live_helper_win32.{h,cpp}` / `xbox_live_helper.{h,cpp}` /
   `jni/xbox_live.cpp` / 2 CMakeLists / `external/msa/include/msa/win32_compat.h`）も本タスクの一部
@@ -34,5 +38,76 @@
 
 - [x] 18:3x 分の実装が build-stage5 で link 成功（exe 12-02 18:39、`NO_XBOXLIVE=OFF` / `XAL_WEBVIEW_USE_CLI=ON`）
 - [x] origin/main `54a7070` の clean-clone 受入 PASS（`%TEMP%\argent-wt3`、477/477、19:49）
-- [ ] guest XAL export 一覧 → stub 実装
-- [ ] 実測 run
+- [x] guest XAL export 一覧 → stub 実装（xal_stubs.h 4 class、run 1 で無_regression 確認）
+- [x] 実測 run（arm 3/5: `MCPELAUNCHER_XBL_GUEST_XAL=ON`）
+  - guest XAL が**実起動**を確認（OneCollector telemetry POST・franchise
+    authorization openid-configuration/keys とも HTTP 200、UA "XAL Android 2025.11.20251111.000"）
+  - ただし t≈10 s で `EXCEPTION_ACCESS_VIOLATION code=0xc0000005 fault=0x58` →
+    **`UUID::toString()`（jni/uuid.cpp）`this=nullptr`**
+- [x] root cause 確定（12-02 20:2x、full crash trace + jnivm 解析）:
+  1. descriptor の `randomUUID` に `JMethodID::STATIC` 欠落 → guest `GetStaticMethodID` が
+     未解決 → jnivm `GetMethodID<true, ReturnNull=false>` が**関数なしダミー Method** を生成
+  2. `CallStaticObjectMethod` → `defaultVal<jobject>()` → UUID は default-constructible
+     でないため `Instantiate` が null（jnivm env.h:54 Factory）→ typecheck 登録済みなので
+     dummy Object も不可 → **null を返す**
+  3. guest は null チェックせず `toString(null)` → `this=nullptr` でメンバ（offset 0x50/0x58）
+     を読み `mov rcx,[rdx+0x58]` が fault=0x58 — raw stack に sig `()Ljava/util/UUID;` 残骸
+- [x] 修正（20:3x）: descriptor 3 件に STATIC 付与（`randomUUID` / `Ecdsa::restoreKeyAndId` /
+  `SecureRandom::GenerateRandomBytes`）+ UUID default ctor（Instantiate 有効化）+ `fromString` 追加
+- [x] arm 6（20:31, exe 20:31:06）: **AV 0・90 s 完走**。guest XAL が
+  `title.mgt.xboxlive.com` → `device.auth.xboxlive.com/device/authenticate`（**403** ×2）
+  → `sisu.xboxlive.com/authenticate`（**200** ×2）まで到達（いずれも初）。
+  ただし **webview 未起動**（CLI webview の "Please open" 出力 0 件）。
+- [x] webview 不起動の root cause（20:4x）: `BrowserLaunchActivity::showUrl` / `WebView::showUrl`
+  も STATIC フラグ欠落。guest 要求 sig
+  `(JLandroid/content/Context;Ljava/lang/String;Ljava/lang/String;I[Ljava/lang/String;[Ljava/lang/String;Z)V`
+  （libminecraftpe.so から抽出・showUrl2 と一致）→ `GetStaticMethodID` MISS → ダミー void →
+  XAL は webview を開いたつもりで urlOperation コールバックを永遠に待つ（無音停止）。
+  修正: `WebView` / `BrowserLaunchActivity` ×2 に STATIC 付与。
+- [x] STATIC 欠落全数監査（355 Function エントリ × ヘッダ突合）: 追加で `XboxInterop` ×7
+  （GetLocalStoragePath/ReadConfigFile/getLocale/InvokeMSA/InvokeAuthFlow/InitCLL/LogCLL —
+  サインイン TCUI 経路）も同型 → 修正。`Locale::getDefault` / `CertificateFactory::getInstance` /
+  `TrustManagerFactory::getInstance` / `PackageSourceFactory::createGooglePlayPackageSource` /
+  `MainActivity::getAndroidVersion` / `AccountManager::get` も候補だが XAL 経路外のため今回未変更
+  （ guest 実測で壊れないよう最小 diff 主義）。`HttpClientRequest::isNetworkAvailable` /
+  `createClientRequest` は動作実績あり → 触らず（fd 通信 (3) の OnRequestCompleted MISS 22 回と
+  一緒に #5 lane で切り分け推奨）。
+- [ ] arm 7（20:49）: **regression**。起動 1 s で guest `Xal::Exception` 未捕捉 → abort(134)。
+  直前ログは XSAPI glue 登録完了〜MATSDK/OneDS (CLL) 初期化帯。主犯候補は `XboxInterop` STATIC 化
+  （arm 6 では `GetStaticMethodID` MISS → 無音 no-op だった初期化経路の Interop 呼び出しが、
+  STATIC 付与で**実関数が走る**ようになり、その返り値/副作用を guest XAL が expect しない）。
+  対策（20:5x build7）: Interop 7 メソッド全額に entry log 追加 + `logCLL` に
+  null guard + `nlohmann::json::parse` try/catch（テレメトリ 1 件で guest が落ちるのは不当）+
+  `initCLL` に try/catch。これで arm 8 実測し、どのメソッドが最後か特定。
+  （WebView/BrowserLaunchActivity の STATIC fix は維持 — showUrl は TCUI 時のみで起動 1 s とは無関係）
+- [x] arm 8（21:01, entry log 版）: abort は残るが**犯人特定**。`GetLocalStoragePath` →
+  `GetLocale` の 2 呼び出し後に guest が例外（InitCLL/ReadConfigFile/LogCLL には到達せず）。
+  → **`getLocale` の返り値 "en"** が原因。Java `Locale.getDefault().toString()` は `en_US`
+  形式で、guest XAL は region 部をパースする。修正: "en_US" を返す。
+- [x] arm 9（21:05, en_US fix 後）: **abort 変化なし**（GetLocale の直後で同型）。
+  さらに重要な事実: arm 9 の out/err に **JNIVM unresolved ログが 0 行**
+  （jnivm は HAVE_LOGGER=ON で build 済み・Log::debug は fflush 付き・だから本物）。
+  → dummy Method / FindClass miss は**一枚も起きていない**。guest は実データを受け取った
+  直後に純 guest C++ で Xal::Exception を投げている（JNI 解決失敗ではない）。
+  判断: Interop の init 経路 5 メソッド（GetLocalStoragePath/ReadConfigFile/getLocale/
+  InitCLL/LogCLL）は**一旦 dummy 解決に戻す**（arm 6 は dummy で 90 s 無事・sisu 200 まで到達。
+  guest 側の内部 fallback が dummy を正常処理する）。**InvokeMSA/InvokeAuthFlow は REAL 維持**
+  （サインイン click 時のみ発火の MSA チケット経路）。WebView STATIC fix も維持。
+- [x] arm 10（21:15, build9）: **90 s 完走・AV 0**。click(40:28,381) が Sign In に命中
+  （step-01-9-after-click.png）。guest XAL が実サインイン試行 → device.auth 403 /
+  sisu 403-200 往復 → **「Failed to sign in — Error Code: Drowned」ダイアログ表示**。
+  webview（showUrl）は未発火。JNIVM unresolved 0 行。
+- [x] 報告 pair 作成: `AGENT-COMMS/messages/20261202-ARGENT-XAL-CHAIN-ARM6-10.md`
+  （鏡 `SHARED/messages/20261202-ARGENT-XAL-CHAIN-ARM6-10.md`、hash 一致確認済み）
+- [ ] 次: ① sisu /authenticate response body 確認（fd lane と調整）② XalLogger/LogEntry
+  実装で XAL 内部ログ可視化 → TCUI 発火条件の解明 ③ device.auth 403 の切り分け
+- [x] arm 10 再実測（21:54-21:56 JST, exe 21:15:41 = JNI_TRACE(baron) + ecdsa fresh P-256 混入ビルド。8f が実施）:
+  90 s 完走・AV 0・abort 0（draws=118,000 / presents=5,000 / GL err 0）。JNIVM FindClass/Unresolved **0 行**。
+  **device.auth が 200 に改善**（初回 arm 10 の 403 から。ecdsa `restoreKeyAndId` の fresh P-256 が
+  proof key として機能したと推定）、sisu は 403 のまま（click 後 21:55:34-35 に再試行）。
+  click(40:28,381) → Sign In 命中 → 「Failed to login / Error Code: **Drowned**」ダイアログ
+  （`acc-flow-arg-xal10.step-01-9-after-click.png`）。webview は未発火のまま。
+  起動時に `[crash] EXCEPTION_OTHER code=0x20474343 mem=free` を 1 回捕捉するが非致命。
+  成果物: `emulator-dev/tools/acceptance/acc-flow-arg-xal10.{log,out,err}.txt` + step PNG 17 枚。
+  報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-XAL-CHAIN-ARM10-RERUN.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_XAL_CHAIN_ARM10_RERUN.md`、byte-identical）
