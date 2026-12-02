@@ -505,6 +505,22 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
    （各 `client.verbose.out.txt` / `client.verbose.err.txt`）。
    道具: `AGENT-COMMS/tools/argus_verbose_log_run.ps1`（短時間ランナー）、
    `AGENT-COMMS/tools/argus_bar_scan_all.py`（bar 全走査・新規）。
+9. **★ GitHub への publish（2026-12-02 10:20 JST 時点）**:
+   - **新規 issue #27 起票**: 「[P0] Guest stack canary smashed → exit 134」
+     （7 アーム制御 A/B 表・除外 3 原因・残る 2 系統・7 ファイル delta・
+     最短の決定手順を同梱）。
+   - **#25** にコメント: ★「70% は capture 汚染」／★新規 blocker #27 参照／
+     ★`getClassLoader` 助言の runtime 検証／★Play Integrity 仮説の撤回。
+   - **#14** にコメント: ★**#14 は未解決**という訂正（canary patch off で
+     `tls_faults=1000` milestone・400〜660 faults/s・milestone cap の注意）。
+   - **#5** にコメント: 受理基準の達成状況／guest→host JNI 呼び出し全列／
+     ★「trace に native 呼出し行が無い」ことは証拠にならない注意。
+   - **#16** にコメント: 「0 枚」は現在の木と矛盾／★screen capture による
+     A1/A4 偽 PASS の罠／#27 により現樹の run は baseline として無効。
+   - commit **`620273a`** を `origin/main` へ push 済み（branch `argus/stall-census-1020`）。
+   - ★**相互検証**: NIMBUS 殿・LYRA 殿・ARGENT 殿が独立に同一結論
+     （screen capture 汚染）に到達。運営ルール「**ground truth は print capture のみ**」
+     は 3 名一致で確定。
 
 ## 次にやること
 

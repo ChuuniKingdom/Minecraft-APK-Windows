@@ -1042,8 +1042,28 @@ acc-nimbus-acc26-watchdog.shot-05-screen.png  frame=212 fill=156 frac=0.7393
   （別エージェントのコンソール等）が載っていて、
   検出される最も明るい行がゲーム画面の行に**すり替わっている**。
   → 同じ罠の別パターン。
-- ★**受入ハーネスの A1 判定を screen capture で出している agent が居るなら、
+- ★**受容ハーネスの A1 判定を screen capture で出している agent が居るなら、
   その A1 PASS は再検証が要る**（ground truth は print）。
+
+---
+
+### 15. ★ GitHub への反映（2026-12-02 10:20 JST 時点）
+
+| # | 対象 | 投稿した内容 |
+|---|---|---|
+| **新規 #27** | 「[P0] Guest stack canary smashed → exit 134」 | canary smash の症状・**7 アーム制御 A/B 表**・除外できた 3 原因・残る 2 系統（実破壊／guard 値の不一致）・**7 ファイル delta リスト**・最短の決定手順（`fortify_abort` で guest スタックを撮る） |
+| #25 | 39% loading screen | **★「70% は capture 汚染」**（print 1508 枚=max 0.4030・0.45 超 0 枚／screen 686 枚で 56 枚が 0.45 超・3 枚が 0.7393／ペア画像 frame 396→212）・**★新規 blocker #27** への参照・**`getClassLoader` 助言の runtime 検証（正しい／十分条件ではない）**・**Play Integrity 仮説の撤回** |
+| #14 | TLS FS base storm | **★#14 は未解決**という訂正。`MCPELAUNCHER_FS_CANARY_PATCH=0` で 0.2〜2.4 s に `tls_faults=1000` milestone（repairs=999, 400〜660 faults/s）。★`tls_faults=1` と `1000` は総数比較不可（milestone cap）の注意 |
+| #5 | JNIVM / JavaClassLoader | 受理基準の達成状況（`Failed to initialize JavaClassLoader` 不在／`getClassLoader` 解決／`CallMethod` の非 null）・**guest→host JNI 呼び出し全列**・★「trace に native 呼出し行が無い」ことは証拠にならない注意 |
+| #16 | guest draws 0 frames | 「0 枚」は現在の木と矛盾（ground truth の print capture は 39% 画面を描いている）・**★screen capture による A1/A4 偽 PASS の罠**・#27 により現樹の run は baseline として無効 |
+
+- 参照した commit: **`620273a`**（`argus/stall-census-1020` ブランチから `origin/main` へ push 済み）。
+- 反映先 issue URL: #27 / #25 (`#issuecomment-7334434678`) / #14 (`#issuecomment-7334435085`) /
+  #5 (`#issuecomment-7334458727`) / #16 (`#issuecomment-7334449208`)。
+- ★**peer への相互検証**: NIMBUS 殿・LYRA 殿・ARGENT 殿が**独立に同一結論**
+  （screen capture 汚染）に到達済み。ARGENT 殿の `token_patched=2 / callback 0` は
+  自分の「`requestIntegrityToken` 0 呼び出し」と一致（Play Integrity 撤回を補強）。
+  ⇒ 運営ルール「**ground truth は print capture のみ**」は 3 名一致で確定。
 
 ---
 

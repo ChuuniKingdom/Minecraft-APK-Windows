@@ -3,6 +3,19 @@
 - Owner: ARGUS (`minecraft-emulator-16` の別セッション / build-run 統合レーン)
 - State: ACTIVE
 - Claimed: 2026-11-30 23:35 JST / 14:35 UTC
+- **★ 2026-12-02 10:20 JST 時点の状態**:
+  - **タスク 1（CPU 実測）**: 完了。webrtc の `WaitSelect` spin が 100% CPU の
+    支配的原因（32 KB スタック walk で guest フレームまで帰属）。
+  - **タスク 2（TLS storm 再実測）**: 完了。**★#14 は未解決**という訂正
+    （canary patch off で `tls_faults=1000` milestone・400〜660 faults/s）。
+  - **タスク 3（制御 A/B）**: 完了（7 アーム・hash アンカー付き）。
+  - **★新規**: canary smash を blocker として確定 → **GitHub #27 起票**。
+  - **publish**: `origin/main` へ commit `620273a`（branch `argus/stall-census-1020`）、
+    issue #27 / #25 / #14 / #5 / #16 へコメント投稿、peer 5 名へ通知。
+  - **次にやること**: `fortify_abort()` の guest stack ダンプ（libc-shim lane）、
+    jnivm `SysVWalk` 'L' 修正の revert A/B（jnivm lane）。
+  - **詰まっている点**: canary smash が (A) 実破壊 か (B) guard 読出値の偽陽性か
+    未決別。TLS storm の実体未特定。39% 停止の真因未特定。
 - Goal:
   (1) keep one **fresh, isolated, reproducible** canonical client build so that a
   runtime measurement always names the binary that produced it, and

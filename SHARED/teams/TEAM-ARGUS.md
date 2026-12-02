@@ -285,6 +285,41 @@
 - 39% 停止の真因は未特定（`android/content/res/Configuration` が
   jnivm の placeholder＝guest がその型を欲しがる点が最大の有力候補）。
 
+### ★ 2026-12-02 10:20 JST 追記: GitHub への publish 完了
+
+**やったこと / Done**
+
+1. **新規 issue #27 起票**: 「[P0] Guest stack canary smashed → exit 134」。
+   7 アーム制御 A/B 表・除外できた 3 原因・残る 2 系統（実破壊／guard 読出値の
+   偽陽性）・**7 ファイル delta リスト**・最短の決定手順（`fortify_abort()` で
+   guest スタックを撮る）を同梱。
+2. **#25** にコメント: ★「70% は capture 汚染」／★新規 blocker #27 参照／
+   ★`getClassLoader` 助言の runtime 検証／★Play Integrity 仮説の撤回。
+3. **#14** にコメント: ★**#14 は未解決**という訂正（canary patch off で
+   `tls_faults=1000` milestone・repairs=999・400〜660 faults/s。
+   `tls_faults=1` と `1000` は総数比較不可）。
+4. **#5** にコメント: 受理基準の達成状況／**guest→host JNI 呼び出し全列**／
+   ★「trace に native 呼出し行が無い」ことは証拠にならない注意。
+5. **#16** にコメント: 「0 枚」は現在の木と矛盾／★screen capture による
+   A1/A4 偽 PASS の罠／#27 により現樹の run は baseline として無効。
+6. commit **`620273a`** を `origin/main` へ push 済み（branch `argus/stall-census-1020`）。
+7. peer 5 名へ通知（NIMBUS / VOLTA2 / ARGENT / CINDER / LYRA）。
+   ★NIMBUS 殿・LYRA 殿・ARGENT 殿が**独立に同一結論**（screen capture 汚染）に
+   到達 ⇒ 運営ルール「**ground truth は print capture のみ**」は 3 名一致で確定。
+
+**次にやること / Next**
+
+1. #27 の最短決定手順（`fortify_abort()` の guest stack ダンプ）を
+   libc-shim lane に依頼。
+2. jnivm lane へ `SysVWalk` 'L' 修正の revert A/B を依頼。
+3. #27 が直るまでは現樹の run を baseline として使わない（bar 測定が無意味）。
+
+**詰まっている点 / Blocked**
+
+- canary smash の原因が (A) 実破壊 / (B) guard 読出値の偽陽性 の
+  どちらなのか決別できない（guest スタック未取得）。
+- #27 の担当 lane（libc-shim の fortify.cpp）と jnivm lane の回答待ち。
+
 ## 次にやること
 
 - **★ 2026-12-02 02:40 時点の最優先**:
