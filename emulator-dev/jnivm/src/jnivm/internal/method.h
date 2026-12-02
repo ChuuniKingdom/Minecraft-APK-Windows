@@ -8,6 +8,15 @@ namespace jnivm {
     template<bool isStatic, bool ReturnNull = false, bool AllowNative = false, bool trace = true>
     JNIVM_SYSV jmethodID GetMethodID(JNIEnv *env, jclass cl, const char *str0, const char *str1);
 
+    // ARGENT 2026-12-02: guest-facing GetMethodID. ART resolves a method
+    // whether or not a native implementation is registered for it, but jnivm
+    // stores RegisterNatives entries as separate Methods with `native` set
+    // (matched only when AllowNative=true, which the plain lookup never
+    // uses). This wrapper probes the plain method first, then the native
+    // entry, so a guest GetMethodID finds both.
+    template<bool isStatic, bool ReturnNull = false>
+    JNIVM_SYSV jmethodID GetMethodIDGuest(JNIEnv *env, jclass cl, const char *str0, const char *str1);
+
     template<class T> T defaultVal(ENV* env, std::string signature);
     template<> void defaultVal(ENV* env, std::string signature);
     template<> jobject defaultVal(ENV* env, std::string signature);
