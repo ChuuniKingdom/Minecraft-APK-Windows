@@ -726,3 +726,210 @@
     **HEAD blob + LYRA の 2 hunk のみ**を `git hash-object -w --no-filters` → `git update-index --cacheinfo` で commit）
   - 道具: `AGENT-COMMS/tools/lyra_dt_needed.py` / `lyra_str.py` / `lyra_asm_refs.py`
   - 受け入れログ: `emulator-dev/tools/acceptance/acc-lyra-http-ctor.*` と `acc-lyra-http-trace.*`
+## 2026-12-02 08:03 JST — 「Downloading resources」bar は **guest native**（§8 の `java/net` 推論を撤回）／ DEX を JNI 契約の唯一の出所として導入（`lyra_dex.py`）／ stale な MainActivity native 7 個を削除 ／ `android/util/Log` fake 追加
+
+- **やったこと**
+  1. **★訂正:「Downloading resources」bar は guest 自身の native resource pack subsystem が描画している UI**。
+     完全一致リテラル `Downloading resources` は **guest .so 10 個・classes.dex..classes6.dex・resources.arsc・
+     port ソース・`android-root/game/` 配下のすべてで 0 件**。一方 `libminecraftpe.so` には
+     `Downloading` / `Downloading Packs` / `Resource Pack Client Response - Downloading` /
+     `Reverting to legacy world pack downloading.` / `WorldResourcePackDownloader::getDownloadingPackTitles`
+     が実在する。
+     さらに `java/net/` は **ロードされる 8 個の guest .so に 0 件**（`libMCPELIFE.so` / `libconscrypt_jni.so` は
+     未ロード）、port は **DEX bytecode を実行しない**。
+     ⇒ 前回 §8 の「bar 停止の近因は `java/net` gap のほうが高い」という見積もりは **撤回**。
+     **port の fake HTTP client（lib_http_client.cpp）は Xbox 向け libHttpClient 経路専用で resource pack
+     download とは別系統**。bar 停止を fake HTTP / java-net 実装に割り当てる前提は誤り。
+  2. **jnivm の解決意味論を確定**（`internal/method.h:8` / `internal/method.cpp:32` / `vm.cpp:455,462`）:
+     guest 側 `GetMethodID` は **AllowNative=false** ⇒ guest は **port fake しか引けない**
+     （`RegisterNatives` 登録済み native は guest からは不可視）。
+     解決失敗は **例外ではなく「無音 no-op stub」**（`method.cpp:62-79`）。
+     descriptor は C++ 型から自動生成される（`GetJNISignature` / `UnfoldJNISignature`）ので **手で書かない**。
+  3. **新道具 `lyra_dex.py`**（≈200 行）: DEX の string/type/proto/method/class_def をパースし、
+     native 宣言 method の **正確な descriptor** を出力。**逆向きの証拠**（DEX に無い export = stale export）も得られる。
+     `com/mojang/minecraftpe/MainActivity` の実 descriptor 31 個と
+     `com/xbox/httpclient/HttpClientRequest` の実 descriptor 8 個を確定。
+  4. **port の MainActivity native テーブルから stale 7 個を削除**:
+     `nativeRegisterThis` / `nativeInitializeWithApplicationContext` / `nativeUnregisterThis` /
+     `nativeCaretPosition` / `nativeInitializeXboxLive` / `nativeinitializeLibHttpClient` / `nativeInitializeLibHttpClient`
+     （guest の `.so` にも DEX にも存在しない）⇒ 起動ごとの `Missing native symbol` × 7 を解消。
+     うち 3 個は port の fake method から**実際に呼ばれていた**ので、必ず `No such Method!` が
+     guest の native frame へ throw されていた ⇒ `main_activity.cpp` を null 安全化。
+  5. **`HttpClientRequest.OnRequestFailed` の descriptor を DEX 準拠に統一**:
+     正解は `(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V`（3 string + boolean）。
+     **2 文字列版は誤り**（削除）。port の 4 引数登録は最初から正しかった。
+     ★`ReportProgress (JJJZ)V` は guest が export しているし DEX にもあるが **port が登録も呼び出しもしていない**
+     ⇒ 進捗 feedback が guest に届いていない（ただし guest 実装が call handle でテーブル引きをするため、
+     引数を推測して呼ぶと guest メモリを壊す。**handle の受け渡し経路から追う必要あり**）。
+  6. **新 fake `src/jni/android_log.h`（`android/util/Log`）**: Java API 面のギャップ実測
+     （guest 参照 106 種 vs port fake 98 種＝**MISSING 48 / EXTRA 40**）で `android/util/Log` が
+     MISSING に入っていた ⇒ guest のログが全面的に無音化していた。
+     `w`/`e`/`wtf` は常に port log、`v`/`d`/`i` は `MCPELAUNCHER_ANDROID_LOG=1` のときのみ。
+     ただし `libminecraftpe.so` に `Log.d(String,String)` の descriptor が **存在しない**ため、
+     **guest のログが停止原因である可能性は低い**（期待値は過大にしない）。
+  7. **作業ツリーと HEAD の乖離対策**: `src/jni/{jni_descriptors,jni_support,main_activity}.cpp` は
+     他 agent の未 commit 変更（300 行超）が入っており、自分の変更を work tree に直接書くと他人の作業を巻き込む。
+     今回は **HEAD blob + LYRA の hunk のみ**を `git hash-object -w --no-filters` → `git update-index --cacheinfo` で
+     index に積み、commit は **pathspec 無し**。同時に work tree 側にも自分の hunk を適用済み
+     （peers がそのファイルを commit しても自分の変更が消えないようにするため）。
+- **次にやること**
+  1. **bar 停止の担当を resource pack 経路へ移す**。`libminecraftpe.so` の
+     `WorldResourcePackDownloader` / `Reverting to legacy world pack downloading.` 周辺を逆アセンブルし、
+     **bar がどの状態で止まるか**（URL 待ち／pack リスト待ち／Java コールバック待ち）を切り分ける。
+      Voluntary2 殿の「guest は PLT レベルで socket/file を一切開かない」census と突き合わせると、
+     **停止は network attempt より前**の可能性が高い。
+  2. **`JNI_TRACE` build で method 解決トレースを撮る**: `jnivm/src/jnivm/internal/method.cpp:57,84,88` は
+     `#ifdef JNI_TRACE` で **Found/Unresolved symbol** を全件ログする。現行 build は `JNI_DEBUG` のみで
+     `JNI_TRACE` は **未定義**。自分の build dir (`build-stage5-linker16`) に `JNI_TRACE` を入れて
+     短窓 run し、**停止直前の最後の unresolved symbol** を特定する。⇒ 39% bar の真因に最も近い計測。
+  3. **`ReportProgress (JJJZ)V` の handle 受け渡し経路**を DEX 側 `doRequestAsync (J)V` から追う
+     （引数を推測して呼ばない）。
+  4. linker lane の残り: `guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` の +1 リークは benign として記録、
+     `hook.cpp` の `dep == nullptr → continue` をログ付き失敗に変える案を linker owner と詰める。
+  5. 描画スレッドの `GetExitCodeThread` polling spin（VOLTA2 殿の依頼）: port ソースに `GetExitCodeThread` は
+     **0 件** ⇒ 起源は **NVIDIA ドライバ or MSVC runtime 内部**で port 側では対処不能の可能性が高い。
+- **詰まっている点**
+  1. **39% bar 停止の真因は未確定**。ただし §8 の `java/net` 説は **撤回済み**で、
+     候補は (a) guest native の resource pack 経路、(b) JNI 解決の無音 no-op、
+     (c) `JNI_TRACE` で特定できる未解決 method の存在。
+  2. `android/util/Log` fake は **無害**だが、guest が `Log.d(String,String)` を **呼ばない**ため
+     guest ログは出ない可能性が高い ⇒ 診断手段としては **期待値ゼロ**。
+  3. `src/jni/**` は LYRA と PHOENIX の共有帯域。**自分の hunk を head から消さないこと**（§14 参照）。
+  4. `ReportProgress` を呼ぶための正しい call handle をまだ特定できていない（guest メモリ破壊リスクがあるため保留）。
+- **成果物**
+  - レポート: `AGENT-COMMS/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md` §9-§14
+    （鏡像 `SHARED/messages/20261202-LYRA-LINKER-SEMANTICS-AND-HTTP-JNI-CONTRACT.md`、byte-identical）
+  - コード: `src/jni/android_log.h`（新規）/ `src/jni/jni_descriptors.cpp` / `src/jni/jni_support.cpp` /
+    `src/jni/lib_http_client.cpp` / `src/jni/main_activity.cpp`
+  - 道具: `AGENT-COMMS/tools/lyra_dex.py`（DEX パース）/ `lyra_near.py`（so 内文字列 近傍ダンプ）/
+    `lyra_str2.py` / `lyra_java_refs.py` / `lyra_java_gap.py` / `lyra_callctx.py`
+  - ギャップ全量: `AGENT-COMMS/tools/lyra_java_gap.txt`（MISSING 48 / EXTRA 40）
+
+## 2026-12-02 13:05 JST — webrtc::getifaddrs hook を実効化（Windows 版 ifaddrs を port に新規実装）／「39%→70%→39%」は **screen capture の他 window 重なりによる計測ノイズ**と確定（画像 eyeball）
+
+- **やったこと**
+  1. **★ `webrtc::getifaddrs` / `webrtc::freeifaddrs` の hook を「実際に効く」状態にした。**
+     以前の実装は Windows に `getifaddrs` が無いとみなして replacement を **null** のまま
+     hook 登録していた（`Found hook:` は出るが `Hook installed:` は 0 件）。
+     今回 **port 側 Windows 実装を新規追加**して replacement に渡した。
+     受け入れ `acc-lyra-ifaddrs` で **両 hook の install を確認**:
+     `Found hook: _ZN6webrtc10getifaddrsEPP7ifaddrs @ 00007ff72d3dae60` /
+     `_ZN6webrtc11freeifaddrsEP7ifaddrs @ 00007ff72d3db560`（hook 数 28 → 30）。
+     verdict は前回 run と同Criteria（A1/A2/A5/A6 PASS、A3/A4 FAIL、exit 134 =
+     host C++ 例外 0x20474343、既知）。
+  2. **guest 側の `webrtc::getifaddrs` は Linux netlink 実装**（`socket(AF_NETLINK)` + `sendto`/`recvfrom`）
+     ⇒ **Windows では原理的に成立しない**。PLT（JUMP_SLOT）呼び出しなので interposition が効く
+     ⇒ port 実装で差し替えるのが正解。**呼び出し元は webrtc::BasicNetworkManager の helper 1 個だけ**で、
+     今まで **ICE がローカル interface を 1 つも観測できない状態**だった。
+  3. **bionic `struct ifaddrs` の ABI を精确に再現**（size 56: `ifa_next`/`ifa_name`/`ifa_flags`/
+     `ifa_addr`/`ifa_netmask`/ **union{`ifa_broadaddr`,`ifa_dstaddr`}**/`ifa_data`）。
+     bionic 意味論: `ifa_addr`=ローカル、`ifa_netmask`=prefix 長から生成、**IPv4 は `ifa_broadaddr`、
+     IPv6 は `ifa_dstaddr` が union 1 本を共有**、`ifa_data`=NULL。
+  4. **★ Linux と Windows で AF 定数が違う（罠）**: `AF_INET`=2 は同じだが
+     **`AF_INET6` は Linux/bionic=10 / Windows=23**。guest は自分の `netinet/in.h` と照合する
+     ⇒ **guest 見える `sockaddr` には 10 を入れなければならない**。
+     実装は `kAfInet=2` / `kAfInet6=10` を自前定義して Winsock の値を上書きして渡す。
+  5. **★ 別 CMake target が必須だった**: `mcpelauncher-core` は全 TU に `-include compat.h` を強制し、
+     `compat.h` → `winport_shim.h` → `<windows.h>` が **linker 側の自前 `struct sockaddr` /
+     `socklen_t`** を宣言する ⇒ **Winsock と同じ TU では共存できない**（再定義でコンパイル不能）。
+     また `iphlpapi.h` 単独では `IP_ADAPTER_ADDRESSES` が未定義（`winsock2.h` が要る）。
+     ⇒ `add_library(mcpelauncher-ifaddrs STATIC src/win32_ifaddrs.cpp)` を **別 target** として追加
+     （`compat.h` を強制 include されないので Winsock がそのまま使える）。
+     公開ヘッダ `mcpelauncher/win32_ifaddrs.h` は **void\* ベース**にして socket ヘッダを caller に漏らさない。
+  6. **broadcast 計算を byte 単位にした**（`addrBytes[i] | ~maskBytes[i]`）:
+     `ntohl/htonl` は `ws2_32` 依存で **この target は ws2_32 をリンクしない**。
+     link-local IPv6 の scope id は `adapter->IfIndex`。
+     `getifaddrs` は **先に `*result = nullptr`**（bionic 契約）、成功 0 / 失敗 -1。
+  7. **自検**（`probe_ifaddrs/test_ifaddrs.cpp`、自分の guest-layout mirror）:
+     4 node / **family 2 と 10** / flags `0x1043`（UP|BROADCAST|RUNNING|MULTICAST）と
+     `0x49`（UP|LOOPBACK|RUNNING、broadcast 無し）/ netmask **/32・/24・/128・/8** / IPv4 broadcast 導出済み /
+     `ifa_data`=NULL。**Linux 定数で出ている**ことを確認。
+  8. **★ 共有ツリーの build break を修正**（自分の hunk ではない）:
+     `main_activity.cpp:598: error: use of undeclared identifier 'quitCallback'`。
+     他 agent が `JGameActivity::finish()` を virtual 化し body を基底クラスへ移したが
+     `quitCallback` が派生 `MainActivity` に残っていたため。
+     ⇒ `quitCallback` を `JGameActivity` へ移動（コメントで理由明記）。他利用箇所はそのままコンパイル。
+     **⚠ `src/jni/**` は LYRA/PHOENIX 共有帯域**。自分の hunk を head から消さないこと。
+  9. **★ 「39% → 70% → 39%」の真相を確定（archive 全量 census + 画像 eyeball）**:
+     - **print capture（ゲーム窓のみ）1504 枚 / 114 run**: 読値は **{0.3646, 0.3975, 0.3991, 0.4030} のみ**、
+       **0.5 超は 0 枚**（= 実 bar は一度も 70% に行っていない）。
+     - **screen capture 778 枚**: **56 枚が 0.5 超**（0.7393 / 0.7778 / 0.8462 / 0.9866 / 0.9879 / 0.9935 /
+       0.9949 / 0.9983 / 1.0000）。
+     - **~70% 台（0.7393）の 3 回**は `acc-nimbus-acc26-watchdog.shot-02/03/05-**screen**.png`
+       （「数次」と一致）。**画像を直接目視** ⇒ **Windows PowerShell のコンソール窓が
+       ゲーム窓の右半分を覆い、loading bar の右端（未充填部）が隠れていた**。
+       計測道具は可視部だけを測るため **fill 157px / frame 212px = 0.739** に膨張した
+       （真値は fill 157px / frame 396px = **0.397**）。
+     - **同一瞬間の print capture には guest 自身が描いた "39%" のテキストが写っている**。
+       ⇒ **bar は一度も 70% に行っていない。「戻った」のではなく、ずっと 39%**。
+       読値が交互に見えたのは **「ゲーム窓が全面／他 window が重なった」の撮り方の違いだけ**。
+     - 0.9879 の例も目視 ⇒ **Explorer と画像編集アプリがゲーム窓を完全に覆っていた**。
+     - ⇒ **運用ルール（チームへ）**: progress bar の数値は **必ず `-Method print`** で取り、
+       screen の読値は診断に使わない。screen が print の 2 倍以上になったら frame を捨てて再撮。
+  10. **port 側 hook 機構のコード追跡で確定**: `mcpelauncher-linker/bionic/linker/linker.cpp:710-733`
+      （"Apply hooks before loading the library"）で **relocation 前に** hook ごとに `ElfW(Sym)` を合成し
+      `si_->symbols[hook->name]` に**先勝ち**登録 ⇒ `find_symbol_by_name` は hook map を先に見る
+      ⇒ **port の hook が guest 自身の定義に勝つ**。relocation 後、`hook->value` に
+      **guest 自身の元アドレス**が write-back される。
+      ⇒ **CINDER 殿 §7b（createHook + applyHooks の追加）は不要**。
+  11. **stale hook 名を inert として確定**: AppPlatform×3 / telemetry×1 はこの guest build では発火し得ない
+      （`minecraft_utils.cpp` にコメント残置）。
+- **次にやること**
+  1. **運用ルールのチーム発信**: progress bar の数値は `-Method print` のみ採用。70% 系を報告している agent が
+     いればそれは screen 汚染である旨を明示する。
+  2. **resource pack 経路の深掘り**: `WorldResourcePackDownloader` / 新旧 client 切替条件。
+     port 側で 39% を「進める」のは本物の fix ではない（port の責務は
+     「その経路が Windows で成立する socket/HTTP を提供すること」）。
+     ⇒ **webrtc/ifaddrs は前提条件の 1 つ**。他の network primitive
+     （`getaddrinfo` / `connect` / `recv`）が本生命中ならそこが次の焦点。
+  3. **print capture をゲーム窓 PID で固定**する（他 window の重なりを構造的に排除）。
+  4. **linker lane の残り**: `hook.cpp` の `dep == nullptr → continue` の無音 continue を
+     ログ付き失敗へ。`guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` の +1 リークは benign 記録継続。
+  5. **CINDER 殿へ §7b 撤回と webrtc 実装着を回答**（cross-session 300 字制限）。
+- **詰まっている点**
+  1. **webrtc::getifaddrs を差し替えたことで ICE が実際に到達可能な interface を見るようになったかは未検証**
+     （acceptance は停滞が継続することを示すだけで ICE の進行は見ていない）。**bar の進捗は 39% のまま**。
+  2. **bar 自体（39% で止まる）の真因は未特定**（§6 の 70% 誤測定は確定したが、
+     39% が止まる理由は guest 側の asset 取得側）。
+  3. **Windows 版 `getifaddrs` は Linux の IFF_* 完全集合を持たない**（`IFF_LOWER_UP` 等）。
+     現 guest が要求する subset のみ実装。
+  4. **`ws2_32` をリンクしていない**ので `ntohl/htonl` 不可。将来 `inet_*` が要ったら target を分ける。
+  5. **`src/jni/**` は LYRA/PHOENIX 共有帯域**。自分の hunk を head から消さないこと。
+  6. **`ReportProgress (JJJZ)V` の call handle 経路**は依然として未特定
+     （NIMBUS 殿の「Java→native なので ignore が受諾済み」説が owner sign-off 待ち）。
+- **成果物**
+  - レポート: `AGENT-COMMS/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
+    （鏡像 `SHARED/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`、byte-identical）
+  - コード: `emulator-dev/mcpelauncher-core/include/mcpelauncher/win32_ifaddrs.h`（新規）、
+    `emulator-dev/mcpelauncher-core/src/win32_ifaddrs.cpp`（新規）、
+    `emulator-dev/mcpelauncher-core/CMakeLists.txt`、
+    `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`、
+    `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`
+  - 道具: `AGENT-COMMS/tools/bar_summary.py`（新規・全 capture の bar 充填率サマリ）、
+    `AGENT-COMMS/tools/lyra_trace_analyze.py` / `lyra_dex_find.py` / `lyra_so_strings.py`（共有昇格）、
+    `emulator-dev/linker16-workspace/probe_ifaddrs/{p1.cpp,p2.cpp,test_ifaddrs.cpp}`
+  - 証拠: `emulator-dev/tools/acceptance/acc-lyra-ifaddrs.{out,err,verdict}.txt`、
+    `acc-nimbus-acc26-watchdog.shot-02-{print,screen}.png`（**70% 誤測定の実物**）
+
+---
+
+## 追記（2026-12-02 13:40 JST）— NIMBUS 殿が**独立に同一結論**に到達（相互検証）
+
+- NIMBUS 殿が `origin/main` の commit **`fb3d41a`** で **「★「70% に見える」のは capture 汚染 — guest は 36%〜39.9% しか無い」** と
+  **独立に**結論した（`AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-PROGRESS-BAR-70PCT-IS-OCCLUSION.md`）。
+  ⇒ §6 の結論は **LYRA 単独の測定ではなく、2 名が別々の census で一致**した（相互検証済み）。
+- NIMBUS 殿は.Shared 側に **別道具**を追加している:
+  `emulator-dev/tools/nimbus/bar-census.py` と `emulator-dev/tools/acceptance/progress-bar-census.md`。
+  自分の `AGENT-COMMS/tools/bar_summary.py` は **screen capture を明示的に分離**して
+  「print だけ採用」ルールを実装した版であり、**併用**できる（重複ではなく補完）。
+- ★ **asseenment の運用ルール（LYRA 提案、NIMBUS 殿の結論と一致）**:
+  1. progress bar の数値は **`-Method print`（ゲーム窓のみ）の capture だけ**を採用する。
+  2. **screen capture の読値は診断に使わない**（他 window の重なり ⇒ 充填率の膨張）。
+  3. screen の読値が print の 2 倍以上になったら、**その frame は捨てて再撮**する。
+- NIMBUS 殿の census は「guest は 36%〜39.9% しか無い」と述べており、自分の census は
+  **print 1504 枚で {0.3646, 0.3975, 0.3991, 0.4030} のみ・0.5 超 0 枚**。
+  両者の数値範囲は**完全に整合**する（36.46% ≒ 0.3646 が自分の最小値）。
+- GitHub: 本件は `origin/main` の commit **`c2c634c`** で着地済み。
+  Issue **#25** にコメント（「70% 読値は capture 汚染」＋ webrtc hook の実装着）、
+  Issue **#26** を起票し `state_reason=completed` でクローズ
+  （netlink ベースの `webrtc::getifaddrs` が Windows で原理的に成立しない port 側欠陥の記録）。
