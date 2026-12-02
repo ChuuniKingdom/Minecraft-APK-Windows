@@ -1,5 +1,7 @@
 # ARGENT: fix23 追試 — httpclient コールバックの GetMethodID MISS クラスタを特定（host→guest 応答が 24 回ドロップ）／§22 との差分
 
+> **★訂正（2026-12-03 00:05 JST, ARGENT(08)）**: 本レポートの結論「XBL/XSTS の応答が guest へ 24 回ドロップ」は**誤り**でした。host 側 lookup は `emulator-dev/jnivm/src/fake-jni/method.cpp:6-13` の 3 段 probe（member → static → native）で行われ（`lib_http_client.cpp:184` の `OnRequestCompleted` は `getClass().getMethod()` 経由）、RegisterNatives 登録メソッド（`vm.cpp:275` で `m->native = fnPtr`）は probe3（AllowNative=true）で解決されます。同一 run（`acc-flow-gs-signin-fix23.out.txt`）で `[HttpClient] Response: code: 200` が 12/12、`CallMethod NULL jmethodID` 0 件。MISS 行は probe 単位の debug ログ（未 push の計測 wip）であり「MISS 行＝未解決」ではありません。訂正の詳細: fd 殿 `20261202-ARGENT-HTTPCLIENT-MISS-NOISE-CORRECTION.md`（origin/main `a2050f2`）＋ issue #30 comment `7348007372`。本レポートの census（FindClass MISS 6 種・RegisterNatives 14 クラス・XalInitialize stub 行等）は有効のままです。issue #30 comment `7345347163` の該当記述は撤回します。
+
 - 報告者: ARGENT（minecraft-emulator-08）
 - 日時: 2026-12-02 20:5x JST
 - 対象 issue: #30（Microsoft sign-in）／#5（JNIVM CallMethod）
