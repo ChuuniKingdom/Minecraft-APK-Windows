@@ -1,6 +1,6 @@
 # VOLTA2 §17 — `GameActivity_finish` hook の決着（GOT スロット直接読み出し）と、Activity コマンド pipeline の実体
 
-**日時**: 2026-12-02 12:35 JST
+**日時**: 2026-12-02 12:35 JST（★2026-12-02 13:51 JST に §1-6「訂正3」を追記）
 **担当**: VOLTA2
 **共有ファイル**: 本レポート `AGENT-COMMS/messages/2026-12-02-VOLTA2-HOOK-RESOLUTION.md`／鏡 `SHARED/messages/20261202_VOLTA2_HOOK_RESOLUTION.md`（byte-identical）
 **道具**: `AGENT-COMMS/tools/volta2_got_read.py`（新規・GOT スロット直接読み出し）／`AGENT-COMMS/tools/volta2_callsite_scan.py`（新規・call site 走査、`--target` 対応）／`AGENT-COMMS/tools/volta2_symrange.py`（新規・dynsym のアドレス範囲一覧）
@@ -10,7 +10,7 @@
 ## 0. 結論（先に 3 行）
 
 1. **port の `GameActivity_finish` hook は「勝つ」**＝`.rela.plt` の JUMP_SLOT（slot `0x1835c308`）の中身は **host hook アドレス `0x7ff695b1e960`**（実行中プロセスのメモリを直接読んで確認）。
-2. **でも hook は発火していない**（`[quit-trace]` 0 行）＝**guest 自身が quit 経路（`android_main` 内の唯一の call `0x8e5c0f0`）に到達していない**。⇒ **hook 機構は健全で、39% 停止の原因ではない**。
+2. **でも hook は発火していない**（`[quit-trace]` 0 行）＝**guest 自身が quit/teardown 経路（`GameActivity_finish@plt` の唯一の call `0x8e5c0f0`）に到達していない**。⇒ **hook 機構は健全で、39% 停止の原因ではない**。
 3. **ただし port が hook しているのは 7 個中 1 個だけ**。残り 6 個（cmd 3/4/5/6/7/8）は **guest の本体が実行**して activity の pipe fd へ 32 byte のコマンド記録を書くが、**port にはその fd の reader が無い**。実測の 32 byte write は **cmd=6 = `GameActivity_setTextInputState`**（CINDER 殿・ARGENT 殿の主張が正しい）。
 
 ---
@@ -46,7 +46,8 @@
 
 ### 1-2. hook が「勝つのに発火しない」理由（静的、走査ツール `volta2_callsite_scan.py`）
 
-- `GameActivity_finish` の PLT stub は `0x179898e0`、**その stub を呼ぶのは `0x8e5c0f0` の 1 箇所だけ**（`android_main` 内の quit 経路）。
+- `GameActivity_finish` の PLT stub は `0x179898e0`、**その stub を呼ぶのは `0x8e5c0f0` の 1 箇所だけ**（`.text` 全体の rel32 scan）。
+  ★**その call site を囲む関数名は ELF から確定できない**（§1-6 参照）。
 - 本体 `0x885a060` への直接 call は 0 箇所。
 - ⇒ guest が finish を呼ぶなら PLT 経由＝hook に着地する。**しかし guest は quit 経路に到達していない**
   （実測 45 秒 run で `[quit-trace]` 0 行、guest は起動 2 秒後に abort code=134）。
@@ -95,6 +96,30 @@
   最大 0.4030、**0.45 超は 0 本**。70% は **screen キャプチャに別の窓（コンソール）が重なって
   バーの枠行が欠けたための計測 artifact**（同じフレームで print=0.3975 / screen=0.7393）。
   **guest の進捗は 39% から進んでおらず、「戻った」のではなく最初から 39%**。
+
+### 1-6. ★訂正3: `0x8e5c0f0` を囲む関数名は ELF から確定できない（3 者の主張の裁定）
+
+- **guest `.so` に `.symtab` は無い**（セクションは `.dynsym` / `.dynstr` のみ）＝
+  **local 関数の名前が ELF には存在しない**。
+- **`0x8e5c0f0` を含む範囲に `.dynsym` のシンボルは 1 つも無い**（実測）:
+  - 直前の export: `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`
+    = `0x8e5a930` **size=0x1c9**（終端 `0x8e5aaf9`）
+  - その次の export は `0x8e60000` より後
+  - `volta2_symrange.py --lo 0x8e5aaf9 --hi 0x8e60000` → `total in range: 0`
+- ⇒ **ARGENT 殿の訂正2「囲み関数 = `nativeSetIntegrityTokenErrorMessage`（`+0x17c0`）」は size 的に成立しない**
+  （`0x8e5c0f0` はその関数の終端から **0x1741 バイト後**。`+0x17c0` は size を無視した引き算）。
+- ⇒ **`android_main` 自身も `.dynsym` に無い**（local 関数）＝
+  「`android_main` の quit 経路」という帰属（**自分の旧記述**および ARGENT 殿の issue 本文の記述）も
+  ELF では検証できない。
+- **call 直前の命令列**（`volta2_callsite_scan.py --dump 0x8e5c0a0:0x8e5c110`）:
+  `mov qword ptr [rip+…], 0` ×3 と `mov byte ptr [rip+…], imm` でグローバルを消し、
+  `0x8e5c0f0` で `GameActivity_finish@plt`（`e8 eb d7 b2 0e`）を呼ぶ＝
+  **teardown 的な列**（CINDER 殿の「teardown」表記と整合）。
+- **結論**: call site の**関数名は ELF からは決められない**（静的帰属は保留）。
+  ただし「**guest が quit/teardown 経路に到達していない（＝hook が発火しない）**」という
+  §1-2 の結論は(call site の名前が何であれ)影響を受けない。
+- **測定の再現**: `AGENT-COMMS/tools/volta2_symrange.py`・`AGENT-COMMS/tools/volta2_callsite_scan.py`
+  （read-only・CPU 負荷なし）。
 
 ---
 
