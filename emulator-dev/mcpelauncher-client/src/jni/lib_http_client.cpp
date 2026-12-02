@@ -4,6 +4,49 @@
 #include <curl/curl.h>
 #include <thread>
 
+// ---------------------------------------------------------------------------
+// ARGENT 2026-12-03 (issue #30): opt-in HTTP response tracing.
+// The XBL sign-in chain answers 403 on the sisu endpoint and the payload is
+// the only thing that tells us *why* the chain stops. The guest owns the
+// response body, so the host has to peek at it before it is handed over.
+// Disabled unless MCPELAUNCHER_HTTP_TRACE=1 - the flag is read once and the
+// capture buffer is bounded, so a normal run pays nothing.
+// ---------------------------------------------------------------------------
+static const size_t HTTP_TRACE_CAPTURE_LIMIT = 4096;
+static const size_t HTTP_TRACE_PRINT_LIMIT = 2048;
+
+static bool HttpTraceEnabled() {
+    static const bool enabled = ReadEnvFlag("MCPELAUNCHER_HTTP_TRACE");
+    return enabled;
+}
+
+// One-line, printable rendering of a binary body (JSON error payloads are
+// ASCII, but a body may also be gzip/brotli - keep it safe).
+static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
+    std::string out;
+    out.reserve(std::min(buf.size(), limit) + 16);
+    size_t n = 0;
+    for (char c : buf) {
+        if (n >= limit) { out += "...(truncated)"; break; }
+        unsigned char u = (unsigned char) c;
+        switch (u) {
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (u >= 0x20 && u < 0x7f) {
+                    out += (char) u;
+                } else {
+                    char tmp[8];
+                    snprintf(tmp, sizeof(tmp), "\\x%02x", u);
+                    out += tmp;
+                }
+        }
+        n++;
+    }
+    return out;
+}
+
 using namespace std::placeholders;
 
 bool slist_contains(struct curl_slist *list, const char *str) {
@@ -173,6 +216,16 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             auto ret = curl_easy_perform(curl);
             long response_code;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+            if (HttpTraceEnabled()) {
+                Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
+                          response_code, method.c_str(), urlStr.c_str(), traceBody.size());
+                Log::info("HttpTrace", "body: %s", EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT).c_str());
+                size_t hdrShown = 0;
+                for (const auto &h : headers) {
+                    if (hdrShown++ >= 32) break;
+                    Log::info("HttpTrace", "hdr: %s: %s", h.name.c_str(), h.value.c_str());
+                }
+            }
             anotherme = nullptr; // Clear the shared pointer to avoid dangling reference
             if (me.expired()) {
                 Log::error("HttpClient", "doRequestAsync called, HttpClientRequest is already destroyed");
@@ -250,6 +303,11 @@ HttpClientResponse::HttpClientResponse(FakeJni::JLong call_handle, int response_
 
 size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
     try {
+        if (HttpTraceEnabled() && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
+            size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
+            size_t n = std::min(room, size * nmemb);
+            traceBody.insert(traceBody.end(), ptr, ptr + n);
+        }
         auto byteArray = std::make_shared<FakeJni::JByteArray>(nmemb);
         memcpy(byteArray->getArray(), ptr, nmemb);
         std::make_shared<NativeOutputStream>(call_handle)->WriteAll(byteArray);
@@ -266,6 +324,11 @@ size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
 // Unused in 1.18.30+, kept for compatibility with older versions
 size_t HttpClientRequest::write_callback_old(char *ptr, size_t size, size_t nmemb) {
     response.insert(response.end(), ptr, ptr + nmemb);
+    if (HttpTraceEnabled() && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
+        size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
+        size_t n = std::min(room, size * nmemb);
+        traceBody.insert(traceBody.end(), ptr, ptr + n);
+    }
     return size * nmemb;
 }
 
