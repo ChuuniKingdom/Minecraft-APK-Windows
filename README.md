@@ -33,13 +33,30 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 ### リリース（2026-12-02）
 
+#### 初めての方へ（3 ステップ起動）
+
+1. zip をすべて解凍（右クリック →「すべて展開」）
+2. 正規に入手した Android 版 Minecraft の **.apk を `apk/` フォルダに入れる**
+3. **`Minecraft-Windows.bat` をダブルクリック**
+
+- 初回だけ APK の展開で 1〜3 分かかります（`game/` に自動展開。2 回目以降は自動スキップ、
+  APK を入れ替えたら自動で展開し直します）。
+- データ（ワールド・設定）は `data/` フォルダに保存されます。
+- DLL はすべて同梱（llvm-objdump で依存閉包 19+ 個を自動収集・`dllclosure.py` で検証済み）なので、
+  追加インストールは不要です。
+- この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
+  （exe の strip と同梱物の検算込み）。
+
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
   - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so` / MSYS2 runtime DLL 一式 /
     `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha1
-- 起動: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
-  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細）
+- 起動（初学者向け）: 上記「初めての方へ」のとおり `Minecraft-Windows.bat`（APK を `apk/` フォルダに
+  入れてダブルクリック。`launch.ps1` が `game/` への展開と起動を自動化）
+- 起動（上級者向け）: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
+  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細。
+  `setup-game-data.ps1` が APK → game ツリーの生成を代行）
 - **Mojang / Xbox Game Studios の著作物（APK・展開済みゲームデータ）は本リポジトリにも asset にも含まれません。**
   `apks/` と `emulator-dev/android-root/` を自前で配置してください（README 冒頭の注意書きどおり）。
 - 検証: `emulator-dev/tools/acceptance/acceptance-run.ps1 -Method print`（A1-A6 PASS、main menu 描画、
@@ -127,6 +144,15 @@ A1（1 frame 描画）も PASS（上記の状態表参照）。
   - ⇒ (B) には sign-in を通らない入口があるため、**#30 だけでは (A) を説明できません**。
     次の一手は (A) と (B) の差（account / profile / token / local state / 到達画面）の切り分け
     （JNI lane が担当中）。
+  - **更新（2026-12-02 22:08 JST / ARGENT §20-§22, issue #32）**: (A) の真 blocker は **Xbox Live の
+    signed-in user 不在**（`XalInitialize` スタブ由来。Play Integrity とは無関係）と確定（commit `ed40ed6`）。
+    (A)/(B) の切替は `options.txt` の `has_dismissed_new_player_flow` のみ（#32 §1）。
+    sign-in は Windows 版 `XalWebView` を追加済み（`89c0728`、PR #33）＋ port 内 **native MSA** で
+    compact token を返す方針（task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`。
+    device-code は AADSTS700016、msa-daemon は Unix 専用のため不採用。`run-signin-compact-token-rst2.md` は superseded）。
+    既定 (B) ＋ (A) からの rescue がプレイ可能経路を守る第一優先（#32 §4-1）。
+    次回 release は beginner 3 ステップ zip 形式（`7da6bb8`/`439de1e`、`package-beginner-release.ps1` +
+    `dllclosure.py` 付き。実 APK 1.27 GB で「入力ゼロ」E2E 実測済み）。
   **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため

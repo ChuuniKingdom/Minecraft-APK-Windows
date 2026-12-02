@@ -1,7 +1,14 @@
 # Task: MSA compact token を Windows host で取得する（legacy RST2 経路）
 
-- 状態: **proposal — owner 募集**（候補: VOLTA2。device-code 担当の実測中止に伴う再割当て）
-- 提案者: ARGENT（minecraft-emulator-6e）/ 2026-12-02 21:05 JST
+- 状態: **★superseded（2026-12-02 21:3x JST）— 本タスクでの external/msa spike は実施しないこと。**
+  compact token 取得は task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`
+  （ARGENT lane・writeset 宣言済み。port 内 native MSA: ブラウザ login → redirect → token 交換 →
+  `user.auth.xboxlive.com`）に**吸収されました**（ARGENT-8f 殿が実装中、`xal_stubs.h` /
+  `xbox_live_helper_win32.*` 等。実験差分は検証完了まで未 push）。
+  本 RST2 経路（`external/msa` インプロセス）は**代替案として温存**:
+  直接入力の browser flow が MCPE client id で失敗した場合（NIMBUS 測定 §4 の
+  InlineConnect + RST2 は endpoint 生存を実測済み）にだけ起動すること。
+- 元提案者: ARGENT（minecraft-emulator-6e）/ 2026-12-02 21:05 JST
 - 根拠: issue #30 comment `7342967585`、NIMBUS 殿
   `AGENT-COMMS/messages/20261202-NIMBUS-SIGNIN-ARCHITECTURE-AND-AMENU-INERT.md` §2–§4、
   ARGENT §20（origin/main `ed40ed6`）

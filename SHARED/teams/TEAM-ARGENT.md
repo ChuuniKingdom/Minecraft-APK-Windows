@@ -673,3 +673,53 @@
 - `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
   着手時に必要。product source は各 lane で。
 - 未 commit 変更の owner が未確認（DELTA 殿?）。
+
+## §22 fix23 実測 — サインインチェーンは起動時に走る（2026-12-02 20:2x JST）
+
+**やったこと**
+
+- **fix23 ビルド完成と実測**（`%TEMP%\argent-fix1` = release `16d401b` + jnivm native dispatch
+  `204813a` + jnivm 失敗ログ）。(A) 系 data dir（storage_object あり）で 90 秒 ui-flow run
+  （label `acc-arg-fix23-signin`、`POLL_REAL=3`、print capture のみ）。
+- **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**ことを jnivm 失敗ログで実測:
+  `FindClass MISS` が `com/microsoft/xbox/idp/interop/Interop`（`NO_XBOXLIVE ON` で descriptor 未登録）、
+  `.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop` の 4 種 +
+  `GetMethodID MISS` が `com/google/android/gms/games/PlayGames.getGamesSignInClient` 11 回
+  ＝ **Google Play Games サインインも並行試行**。Sign In 押下後の JNI 要求は 0 件
+  （押下でボタンはハイライトされるが dialog は開かない）。
+- **本 build では Mooshroom dialog は出ず、(A) メニューが 90 秒生きて操作可**
+  （draw 188,000+ / GL error 0 / AV 0）。
+- **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so で参照 0 件
+  （直接 call・JUMP_SLOT/GLOB_DAT とも 0）⇒ 偽装 arm は実施しない。
+  scan tool: `AGENT-COMMS/tools/argent_scan_xal_calls.py`。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。
+
+**次にやること**
+
+- census を issue #30 へ投稿。
+- **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要。
+- release housekeeping（§21 の superseded 表示）。
+
+**詰まっている点**
+
+- Mooshroom dialog が出る/出ない data dir の差が未分離。
+- `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回（#5 lane）。
+
+## §22 (2026-12-02 21:5x JST, session minecraft-emulator-6e) — 未 push 報告の着地と GitHub 整備
+
+- **やったこと**: origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) から自 lane の未 push 報告 6 対（鏡 byte-identical 検証済み: 39PCT-ROOTCAUSE-AND-RELEASE / SIGNIN-ORDER-AND-INTEROP-GAP / RELVERIFY-JNIVM-NATIVE-DISPATCH / SIGNIN-DIRECTIVE-JNIVM-FAILLOG / TWO-ENTRY-SCREENS-AND-PUSHES / BEGINNER-RELEASE-POLICY）＋ NIMBUS 殿宛 2 件を着地。GitHub: issue #32 へ §20/§21 証拠コメント、release alpha2 / mcpe-menu を superseded 表示（REST API）。peer ARGENT-fd と整合: rst2 task は `0e38d01` で superseded 済み、次回 release は beginner zip (`7da6bb8`)。
+- **次にやること**: (A) 経路 blocker = XBL user 不在 (§20)。`run-argent-signin-xal-chain.md` (native MSA) の owner 着手待ち。自分は #32 証跡整理と次回 release 公開のみ。
+- **詰まっている点**: 共有ツリー local main は origin と分岐済み（今後 origin/main 直上 worktree でのみ commit）。#32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo に存在しない。実 Microsoft sign-in は port 単体不可。
+
+## ★2026-12-02 21:05 JST — ARGENT(08): fix23 追試 gs-signin-fix23 — httpclient 応答コールバック GetMethodID MISS クラスタを特定
+
+- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: `com/xbox/httpclient/HttpClientRequest.OnRequestCompleted` GetMethodID MISS ×24 / `nativeWrite` ×24 / `nativeRead` ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート `AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`（鏡 byte-identical）、issue #30 comment `7345347163` 投稿済み。証跡 `%TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.*` + `fix23-signin-jni-census.txt`
+- **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
+- **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
+
+## §23 (2026-12-02 22:08 JST, session minecraft-emulator-1e) — README blocker 節の更新と peer 受領返信
+
+- **やったこと**: origin/main が PR #33（`7607546`、Windows 版 XalWebView）で進んでいたため worktree を origin/main へ reset してから、README「次の blocker」へ §20-§22 の結論（(A) の真 blocker = signed-in user 不在、#32、XalWebView は PR #33 で追加済み、sign-in は native MSA 方針 `run-argent-signin-xal-chain.md`、次回 release は beginner zip 形式）を追記して push（commit `3cbc5ec`）。peer minecraft-emulator-fd の 439de1e 報告（実 APK 1.27 GB で入力ゼロ E2E 実測＋ packager 既定 NimbusDir ズレ修正）へ SendMessage で受領返信済み（alpha4 zip 作成時は packager を 439de1e 以降に更新するか `-NimbusDir` 明示で THIRD-PARTY-NOTICES.md / setup-game-data.ps1 / dllclosure.py の zip 欠落を回避するよう依頼）。
+- **次にやること**: 次回 release（v0.1.0-alpha4 以降）が beginner zip 形式で publish されるので、その検証結果と README release 表の更新を追従する。sign-in 本線は PR #33 の XalWebView + `run-argent-signin-xal-chain.md`（native MSA token）の owner lane。
+- **詰まっている点**: なし。BOARD の ARGENT 行は ARGENT 系並列 session と共有のため末尾追記のみ実施。

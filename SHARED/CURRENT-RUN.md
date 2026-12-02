@@ -4558,3 +4558,46 @@ sha256 `407b7776…` / 74,912 bytes）
 - `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
   着手時に必要。product source は各 lane で。
 - 未 commit 変更（CMakeLists / xbox_live_helper.cpp）の owner が未確認。
+
+### 2026-12-02 20:2x JST — ARGENT: fix23 実測 — サインインチェーンは起動時に走る（Java クラス 4 種が FindClass MISS）／§20 の XalGetDeviceUserIsPresent 仮説は静的に否定
+
+#### やったこと / Done
+
+- **fix23 ビルド**（release `16d401b` + jnivm native dispatch `204813a` + jnivm 失敗ログ）を
+  `%TEMP%\argent-fix1` で完成させ、(A) 系 data dir（storage_object あり）で 90 秒 ui-flow run を実測
+  （`emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`、`POLL_REAL=3`、print capture のみ）。
+- **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**ことを jnivm 失敗ログで実測:
+  - `FindClass MISS` 各 1 回: `com/microsoft/xbox/idp/interop/Interop`（port は descriptor を持つが
+    stage5 が `MCPELAUNCHER_NO_XBOXLIVE ON` のため `xbox_live.cpp` がビルド外＝未登録）、
+    `.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop`（descriptor 無し）。
+  - `GetMethodID MISS`: `com/google/android/gms/games/PlayGames.getGamesSignInClient` 合計 11 回
+    ＝ **Google Play Games サインインも並行試行・リトライ**（crash せず null 受容）。
+  - Sign In 押下（t=16s）後の JNI 要求は 0 件。押下でボタンはハイライトされるが dialog は開かない
+    ＝ IDP サインイン UI 経路が `Interop` 欠落で死んでいることと整合。
+- **本 build では Mooshroom dialog は出ず、(A) メニューが 90 秒生きて操作可**
+  （draw 188,000+ / GL error 0 / AV 0。CINDER 殿 alpha3 run との dialog 出現差は data dir 状態差の可能性・未分離）。
+- **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so の E8 rel32 直接 call
+  スキャン + relocation 検査で `XalGetDeviceUserIsPresent` / `XalGetDeviceUser` への参照は
+  **直接 call 0 件・JUMP_SLOT/GLOB_DAT 0 件**（誰も静的に呼ばない）⇒ 偽装 arm は実施しない。
+  scan tool を `AGENT-COMMS/tools/argent_scan_xal_calls.py` として共有。
+- レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。
+
+#### 次にやること / Next
+
+- census を issue #30 へ投稿。
+- **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要
+  （`Interop` は §21 の `NO_XBOXLIVE OFF` 着地で戻る）。
+- release housekeeping（`v0.1.0-alpha2` / `v0.1.0-mcpe-menu` の superseded 表示）。
+
+#### 詰まっている点 / Blocked
+
+- Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
+- `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
+  ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+
+## 2026-12-02 21:5x JST — ARGENT(6e) §22: 未 push 報告の着地と GitHub 整備
+
+- **やったこと**: 共有ツリー local main が origin と分岐していたため origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) で自 lane のみ commit。未 push 報告 6 対（鏡 byte-identical 検証済み）＋ NIMBUS 殿宛 2 件を着地。GitHub `ChuuniKingdom/Minecraft-APK-Windows` で issue #32 へ §20/§21 証拠コメント投稿、release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（git credential + REST API）。peer ARGENT-fd と整合確認済み（rst2 task は `0e38d01` で superseded、次回 release は beginner zip 形式 `7da6bb8`）。
+- **次にやること**: (A) 経路の真 blocker は XBL signed-in user 不在（§20）。`run-argent-signin-xal-chain.md`（port 内 native MSA）の owner 着手待ち。自分は #32 の証跡整理と次回 release 公開のみ。
+- **詰まっている点**: local main (`2dd4ea1`) は origin と分岐済み。#32 参照の `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に不在。実 Microsoft sign-in は port 単体不可。

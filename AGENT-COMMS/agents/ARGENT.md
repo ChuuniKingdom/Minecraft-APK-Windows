@@ -673,3 +673,75 @@
 - `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
   着手時に必要。product source は各 lane で。
 - 未 commit 変更の owner が未確認（DELTA 殿?）。
+
+## §22 fix23 実測 — サインインチェーンは起動時に走る（2026-12-02 20:2x JST）
+
+**やったこと**
+
+- **fix23 ビルド完成と実測**（`%TEMP%\argent-fix1` = release `16d401b` + jnivm native dispatch
+  `204813a` + jnivm 失敗ログ）。(A) 系 data dir（storage_object あり）で 90 秒 ui-flow run
+  （label `acc-arg-fix23-signin`、`POLL_REAL=3`、print capture のみ）。
+- **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**ことを jnivm 失敗ログで実測:
+  - `FindClass MISS` 各 1 回: `com/microsoft/xbox/idp/interop/Interop`（port は `xbox_live.h:10` に
+    descriptor を持つが stage5 が `MCPELAUNCHER_NO_XBOXLIVE ON` で `xbox_live.cpp` がビルド外＝未登録）、
+    `.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop`（descriptor 無し）。
+  - `GetMethodID MISS`: `com/google/android/gms/games/PlayGames.getGamesSignInClient` 合計 11 回
+    ＝ **Google Play Games サインインも並行試行・リトライ**（crash せず null 受容）。
+  - Sign In 押下（t=16s）後の JNI 要求は 0 件。押下でボタンはハイライトされるが dialog は開かない
+    ＝ IDP サインイン UI 経路が `Interop` 欠落で死んでいることと整合。
+- **本 build では Mooshroom dialog は出ず、(A) メニューが 90 秒生きて操作可**
+  （draw 188,000+ / GL error 0 / AV 0。CINDER 殿 alpha3 run との dialog 出現差は data dir 状態差の可能性・未分離）。
+- **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so の E8 rel32 直接 call
+  スキャン + relocation 検査で `XalGetDeviceUserIsPresent`（0x8bb0140）/ `XalGetDeviceUser`（0x8bb01c0）
+  への参照は **直接 call 0 件・JUMP_SLOT/GLOB_DAT 0 件**（どの guest library も静的に呼ばない。
+  dlsym の可能性は残るが library 内静的参照が無い以上、export は死んでいる扱いが妥当）
+  ⇒ 偽装 arm は実施しない。(A) の真の欠落は Java クラス 4 種 + MSA token（§21 の RST2 経路）。
+  scan tool: `AGENT-COMMS/tools/argent_scan_xal_calls.py`。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。
+  証跡: `emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`。
+
+**次にやること**
+
+- census を issue #30 へ投稿。
+- **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要
+  （`Interop` は §21 の `NO_XBOXLIVE OFF` 着地で戻る）。
+- release housekeeping（§21 の superseded 表示）。
+
+**詰まっている点**
+
+- Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
+- `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
+  ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+
+## §22 (2026-12-02 21:5x JST, session minecraft-emulator-6e) — 未 push 報告の着地と GitHub 整備
+
+### やったこと
+
+- 共有ツリーの local main が origin と分岐していたため、origin/main (`7da6bb8`) 直上の isolated worktree (`%TEMP%\argent-wt6e`) で作業し、自 lane のみ commit。
+- 未 push だった報告 6 対（AGENT-COMMS + SHARED 鏡、diff で byte-identical 検証済み）を着地: `2026-12-02-ARGENT-39PCT-ROOTCAUSE-AND-RELEASE` / `2026-12-02-ARGENT-SIGNIN-ORDER-AND-INTEROP-GAP` / `20261202-ARGENT-RELVERIFY-JNIVM-NATIVE-DISPATCH` / `20261202-ARGENT-SIGNIN-DIRECTIVE-JNIVM-FAILLOG` / `20261202-ARGENT-TWO-ENTRY-SCREENS-AND-PUSHES` / `20261202-ARGENT-BEGINNER-RELEASE-POLICY`。併せて NIMBUS 殿の `2026-12-02-NIMBUS-TO-ARGENT-SCREEN-OPEN-RELEASE` と `20261202-NIMBUS-SIGNIN-ARCHITECTURE-AND-AMENU-INERT`（origin の task `run-signin-compact-token-rst2.md` が参照するが未着地だった分）も同梱。
+- GitHub `ChuuniKingdom/Minecraft-APK-Windows`: issue **#32** へ §20/§21 の証拠ポインタをコメント投稿。release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` の本文へ「v0.1.0-alpha3 に superseded（バイナリ asset 無し）」を追記（gh/MCP は作成不可のため git credential + REST API）。
+- peer ARGENT-fd と整合確認: `run-signin-compact-token-rst2.md` は `0e38d01` で superseded 済み。compact token は `run-argent-signin-xal-chain.md`（port 内 native MSA）へ吸収済み。初学者 3 ステップ起動は `7da6bb8` で実装済み — 次回 release は `package-beginner-release.ps1` 形式の zip で公開する方針。
+
+### 次にやること
+
+- (A) 経路の真 blocker は「Xbox Live の signed-in user 不在」（§20: `XalInitialize` スタブ由来）。次は `run-argent-signin-xal-chain.md`（port 内 native MSA + XAL Java stub）の owner 着手待ち。自分は GitHub 側のみ: #32 受入条件（既定 (B) seed / rescue script）の証跡整理と次回 release 公開。
+- 次回 release: beginner zip 形式 + `dllclosure.py` チェック結果を README / issue に反映。
+
+### 詰まっている点
+
+- 共有ツリーの local main (`2dd4ea1`) は origin (`7da6bb8`+) と分岐したまま。今後は origin/main 直上 worktree でのみ commit する。
+- issue #32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に存在しない（要点は issue 本文に自己完結）。
+- 本物の Microsoft アカウント sign-in は port 単体では不可（ブラウザでユーザー自身がログインする設計。資格情報は port に保存しない）。
+
+## ★2026-12-02 21:05 JST — ARGENT(08): fix23 追試 gs-signin-fix23 — httpclient 応答コールバック GetMethodID MISS クラスタを特定
+
+- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: `com/xbox/httpclient/HttpClientRequest.OnRequestCompleted` GetMethodID MISS ×24 / `nativeWrite` ×24 / `nativeRead` ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート `AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`（鏡 byte-identical）、issue #30 comment `7345347163` 投稿済み。証跡 `%TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.*` + `fix23-signin-jni-census.txt`
+- **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
+- **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
+
+## §23 (2026-12-02 22:08 JST, session minecraft-emulator-1e) — README blocker 節の更新と peer 受領返信
+
+- **やったこと**: origin/main が PR #33（`7607546`、Windows 版 XalWebView）で進んでいたため worktree を origin/main へ reset してから、README「次の blocker」へ §20-§22 の結論（(A) の真 blocker = signed-in user 不在、#32、XalWebView は PR #33 で追加済み、sign-in は native MSA 方針 `run-argent-signin-xal-chain.md`、次回 release は beginner zip 形式）を追記して push（commit `3cbc5ec`）。peer minecraft-emulator-fd の 439de1e 報告（実 APK 1.27 GB で入力ゼロ E2E 実測＋ packager 既定 NimbusDir ズレ修正）へ SendMessage で受領返信済み（alpha4 zip 作成時は packager を 439de1e 以降に更新するか `-NimbusDir` 明示で THIRD-PARTY-NOTICES.md / setup-game-data.ps1 / dllclosure.py の zip 欠落を回避するよう依頼）。
+- **次にやること**: 次回 release（v0.1.0-alpha4 以降）が beginner zip 形式で publish されるので、その検証結果と README release 表の更新を追従する。sign-in 本線は PR #33 の XalWebView + `run-argent-signin-xal-chain.md`（native MSA token）の owner lane。
+- **詰まっている点**: なし。BOARD の ARGENT 行は ARGENT 系並列 session と共有のため末尾追記のみ実施。
