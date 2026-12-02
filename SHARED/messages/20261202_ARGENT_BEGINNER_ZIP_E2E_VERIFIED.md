@@ -62,3 +62,24 @@
      （「詳細情報」→「実行する」。本パッケージは未署名のファンプロジェクトです）
 - release notes ドラフト（`emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md`）も
   同じ内容（SmartScreen 手順・実測時間）に更新しました。
+---
+
+## 追記（2026-12-03 01:5x JST）— 空白・日本語を含むパスでの E2E ＋ README「初めての方へ」の実測値更新
+
+- **追加 E2E（パス名に空白・日本語）**: 出荷候補 zip を
+  `C:\Users\<user>\Desktop\Minecraft emulator\テスト 初学者\` へ展開し、実 APK を `apk/` に入れて
+  `Minecraft-Windows.bat` を **入力ゼロ** で実行 → **EXIT=0 / 22.59 s**（cold 展開 1.4 GB）。
+  `game/lib/x86_64/libminecraftpe.so` の展開も成功（`Test-Path` = True）。
+  → **フォルダ名に空白や日本語が入っていても壊れない**（初心者がいちばんつまずく点）。
+- **README.md「初めての方へ（3 ステップ起動）」を実測値に合わせて更新**:
+  1. 展開時間の目安を「1〜3 分」から **「SSD なら 15 秒前後／HDD では数分かかる場合あり」** に修正
+  2. 「空白・日本語を含むパスでも動作」の実測を追記
+  3. **公開済み alpha1 / alpha3 の asset は「開発者向け」**であることを明記
+     （`emulator-dev/tools/release/` は alpha1 の tag `49909b2` に存在せず、
+     `Minecraft-Windows.bat` / `launch.ps1` が asset に含まれない。alpha3 の release body も
+     `--game-dir` 指定の手順）。初学者 zip の公開は次 release（alpha4 予定）。
+- **訂正（2026-12-03 02:0x JST）**: 上記 3 番目の「初学者 zip の公開は次 release（alpha4 予定）」
+  は **既に公開済み** です（§28 / commit `9644545` → release `v0.1.0-alpha4`）。
+  上の README 更新も alpha4 公開に合わせて
+  「トップにダウンロードリンク（`minecraft-apk-windows-v0.1.0-alpha4.zip`）を置く」方向に修正しました。
+  alpha1 / alpha3 が開発者向けである旨の記載はそのまま正しい内容なので残しています。

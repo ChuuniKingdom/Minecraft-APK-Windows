@@ -35,17 +35,34 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 #### 初めての方へ（3 ステップ起動）
 
+> **⬇ ダウンロード**: **`v0.1.0-alpha4`**（下の「推奨」節に詳細）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha4
+> → asset **`minecraft-apk-windows-v0.1.0-alpha4.zip`** をダウンロード
+>
+> ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
+
 1. zip をすべて解凍（右クリック →「すべて展開」）
 2. 正規に入手した Android 版 Minecraft の **.apk を `apk/` フォルダに入れる**
 3. **`Minecraft-Windows.bat` をダブルクリック**
 
-- 初回だけ APK の展開で 1〜3 分かかります（`game/` に自動展開。2 回目以降は自動スキップ、
-  APK を入れ替えたら自動で展開し直します）。
+- 初回だけ APK の展開で時間がかかります（**SSD なら 15 秒前後**、HDD では数分かかる場合があります。
+  進捗バーが出ます）。`game/` に自動展開し、2 回目以降は自動スキップ、APK を入れ替えたら
+  自動で展開し直します。
 - データ（ワールド・設定）は `data/` フォルダに保存されます。
 - DLL はすべて同梱（llvm-objdump で依存閉包 19+ 個を自動収集・`dllclosure.py` で検証済み）なので、
   追加インストールは不要です。
+- 解凍先フォルダ名に **空白や日本語が入っていてもそのまま動きます**（実測済み:
+  `テスト 初学者` のようなパスで展開・起動ともに EXIT=0）。
 - この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
   （exe の strip と同梱物の検算込み）。
+
+> ⚠️ **公開済みの alpha1 / alpha3 の asset は「開発者向け」です。** 中身は
+> `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
+> 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
+> alpha1 の tag `49909b2` にはまだ存在しないためです）。
+> 上の 3 ステップは **`v0.1.0-alpha4` の初学者 zip** の使い方です（ZIP の中に
+> `README-はじめにお読みください.txt` が入っています）。
+> 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
