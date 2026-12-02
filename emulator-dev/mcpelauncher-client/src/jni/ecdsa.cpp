@@ -1,4 +1,5 @@
 #include "ecdsa.h"
+#include "uuid.h"
 
 // TODO migrate to OPENSSL 3 API
 
@@ -86,7 +87,21 @@ std::shared_ptr<FakeJni::JString> Ecdsa::getUniqueId() {
 }
 
 std::shared_ptr<Ecdsa> Ecdsa::restoreKeyAndId(std::shared_ptr<Context> ctx) {
-    return nullptr;
+    // 2026-12-02 measured (arms 7/8): once the descriptor carries the correct
+    // JMethodID::STATIC flag the guest really calls this during the XAL init
+    // chain, and returning null made the guest throw an uncaught Xal::Exception
+    // ~1 s after boot (exit code 134).
+    //
+    // The port has no Android key store to restore a device key from, so mint a
+    // fresh P-256 key pair (the curve the guest's XAL expects - see
+    // generateKey) and hand it a random UUID as the key id.  The key lives for
+    // the lifetime of the process, so the Xbox services see a new device key
+    // on every start; that is enough for the device authentication step
+    // (device.auth.xboxlive.com answered 200 with such a key, arm 10).
+    (void)ctx;
+    auto restored = std::make_shared<Ecdsa>();
+    restored->generateKey(UUID::randomUUID()->toString());
+    return restored;
 }
 
 EcdsaPublicKey::EcdsaPublicKey(EC_KEY *eckey, EC_GROUP *ecgroup) {
