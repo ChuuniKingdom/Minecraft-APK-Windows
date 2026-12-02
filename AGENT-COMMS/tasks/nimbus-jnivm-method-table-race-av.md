@@ -287,3 +287,122 @@ Phase 1（AV の再現率）は **Phase 2 の blocker が先に出て成立し�
 - ★**39% の近因は未特定**。除外済み: 描画停止 / futex / select spin / CPU 過負荷 / 起動時 abort /
   供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る 3 候補はいずれも未証明。
 - `getLocales` の型不一致の真因は未特定（jnivm lane の管轄 ⇒ 自分は触らない）。
+
+## 2026-12-02 09:15 JST 追記 — ★Phase 1 のランナーを作り直した（fault 時刻を復元できる形）／20 run 開始
+
+### なぜ受理ハーネスがそのままでは Phase 1 のフィルタを判定できなかったのか
+
+- フィルタ（04:30 合意）: **`A1 PASS` ∧ `t > 2.5 s` 以降 abort 0 件**。
+- ★**「abort がいつ起きたか」を判定するには、stdout と stderr の**順序**が必要**。
+- 受理ハーネス `emulator-dev/tools/acceptance/acceptance-run.ps1` は
+  `-RedirectStandardOutput $out` / `-RedirectStandardError $errFile` で**別ファイルに分ける**。
+  そして **crash handler の行（`[crash] EXCEPTION_OTHER code=0x20474343 ...`）には時刻が無い**
+  ⇒ ★**「起動窓の abort」と「起動後の abort」を区別できない**（これが「A1 PASS ∧ abort 0 の run が存在しない」
+  という 04:30 の結論の直接原因だった）。
+- ⇒ 自分の lane に**新しいランナー**を作った（受理ハーネスは共有なので改了：小_IO）。
+
+### 新ランナー: `emulator-dev/tools/nimbus/av-phase1.ps1`（自分の lane・追跡可能）
+
+- ★**stdout+stderr を merge した 1 本のログ**（`cmd /c "exe ... > log 2>&1"`）を作り、
+  fault 行を**直前の時刻付き stdout 行**で挟む（`merged-run.ps1` と同じ手法）。
+  ⇒ ★**「起動窓の abort」と「起動後の abort」を区別できる**。
+- A1 は**ログ側の証拠**（`guest draw calls: N` / `guest presents: N` / `guest draw call #1 seen` /
+  `swapBuffers`）で判定する。受理ハーネスの A1 は
+  「①guest 自身のログ ②ウィンドウの pixel ③スクリーンショット差分」の OR だが、
+  ★**①が最も強い証拠**（guest 自身の ground truth）なので、ログ側だけで判定する
+  （②③は無いと A1 FAIL になる可能性が僅かに残るが、①が偽陽性になることはない）。
+- 設定: **40 秒短窓** / `MCPELAUNCHER_POLL_REAL=3` / **逐次**（CPU 負荷を抑える）。
+  スクリーンショットは 5 秒ごと（QA 用・判定には使わない）。
+- 出力: `emulator-dev/nimbus-workspace/avp1-<label>-<n>.log` /
+  `.timeline.txt` / `avp1-<label>.csv` / `avp1-<label>.summary.txt`。
+
+### smoke 1 run（実測）
+
+```
+run 1 state=ok A1=True draws=1200000 presents=63200 av=0 abortStartup=3 abortLate=0 wall=25s
+--- fault at t=1.0025156s ---  [crash] EXCEPTION_OTHER code=0x20474343 ...
+--- fault at t=1.0112203s ---  [crash] EXCEPTION_OTHER code=0x20474343 ...
+--- fault at t=1.0112203s ---  [crash] EXCEPTION_OTHER code=0x20474343 ...
+```
+
+- ★**startup abort は t = 1.00〜1.01 秒**（anchor = 最初の stdout 時刻）で、起動窓に正しく分類される。
+- 同じ run の guest は 09:03:47 → 09:04:13（26 秒）**描画し続けた**（`draws=1,200,000` / `presents=63,200`）
+  ⇒ ★**この abort は「起動失敗」ではなく「起動直後の fast-fail の再試行」**であり、
+  以降の guest 実行を妨げない（`#24` の起動失敗リスクとは別物）。
+
+### 同時にやったこと（本タスクの外・39% 側）
+
+- ★**`JNI_TRACE` ビルド**（`-DJNIVM_ENABLE_TRACE=ON`）で guest の JNI 解決シーケンスを実測。
+  **HTTP 経路の未解決 symbol は 0 件**（22 件は全部 `Configuration` / `CrashManager` / その他）
+  ⇒ ★**「HTTP の JNI 契約に穴がある」説は除外**。
+- ★**第 2 の HTTP 面**（未調査）: `com/microsoft/xbox/idp/util/HttpCall`（10 native）+
+  `com/microsoft/xbox/idp/interop/XboxLiveAppConfig`（7 native）= **17 本登録・呼び出し 0 件**。
+- ★**store が null**（`createGooglePlayStore` → `nullptr`）⇒ jnivm placeholder `FindClass Invalid` ×8。
+- ★**CINDER 殿の依頼 2 計装**を受理ハーネスに実装（hook 対比 / 未解決 symbol カウンタ）。
+  実測: found 28 / installed 0（**linker に成功ログが無い**）/ skipped 0 / no-effect 28、
+  Missing native 9 / Unresolved 22 / Constructed 22。
+
+### 次の行動
+
+1. ★**20 run を回して集計**（`avp1-avp1main.summary.txt`）→ GitHub #16 へ投稿。
+2. ★Phase 1 の判定式は「A1 PASS ∧ `t > 2.5 s` 以降 abort 0」**で固定**（変更しない）。
+3. `hookManager.h:62/83` の同型 race は setup 時のみなので**低優先度**のまま。
+4. 39% 側: 「request を始める者」の特定（null store / `XalInitialize` stub / marketplace 開始条件 / abort）。
+
+### 詰まっている点
+
+- Phase 1 の統計は **20 run 完了後に初めて成立**する（それ以前は空振り）。
+- ★**hook install の成否が観測できない**（linker に成功ログが無い）⇒ no-effect 28 は上限値に留まる。
+
+## 2026-12-02 09:40 JST 追記 — ★Phase 1 完了: eligible 20/20 / 起動窓の外に AV 0 件（＋自分の読みの訂正）
+
+**やったこと**
+
+- ★**AV Phase 1 の 20 run を完走**（`emulator-dev/tools/nimbus/av-phase1.ps1`、40 秒短窓・逐次）。
+  バイナリ = `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`（**2026-12-02 06:26 JST ビルド**）。
+  環境変数 = `MCPELAUNCHER_POLL_REAL=3` / `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_CRASH_MAX=100000`。
+  フィルタ = ★**`A1 PASS` ∧ `t > 2.5 s` 以降の guest abort 0 件**（04:30 合意の定義）。
+- ★**★「AV 0/20」と読もうとした自分の誤りを訂正**: `MCPELAUNCHER_CRASH_QUIET=repairable` は
+  ★**repairable な TLS AV（＝ `EXCEPTION_ACCESS_VIOLATION` かつ FS override かつ FS base == 0）を
+  印字せずカウンタだけ数える**モード（`crash_trace.cpp:94-100` / `:522-559`）。
+  ⇒ 確定文言は **「非 repairable な AV が 0/20」**、かつ
+  ★**repairable な TLS AV は全 20 run でちょうど 1 件**（`tls_faults=1`）だった。
+  ★**3 段階の証拠則（0 ヒット＝証拠には ③ランタイムフィルタ無しが要る）の ③ を
+  自分が意図的に有効化していた** ので、そのまま「AV 0/20」を書くと測定アーティファクトになる。
+- ★**確定値**:
+  | 項目 | 値 |
+  |---|---|
+  | runs | 20 |
+  | A1 PASS | **20/20** |
+  | late abort（t > 2.5 s） | **0** |
+  | eligible | **20/20**（★前回の想定「A1 PASS ∧ abort 0 の run は存在しない」は否定） |
+  | 非 repairable AV | **0/20（0 %）**（★この 0 件は証拠として成立） |
+  | repairable TLS AV | **1 件/run**（全 run、起動窓内） |
+  | guest abort | **3 件/run**、全件 `code=0x20474343`（`abort()`）、★**全件 `t ≤ 1.0099 s`** |
+  | draws / presents | 1,560,000〜1,912,000 / 82,000〜100,600 |
+
+  ★**abort 3 件は全 run で「起動窓のちょうど 2.5 秒以内」に収まる**ことが 20 run で確認できた
+  ⇒ ★**「起動窓以降の abort」を 0 とするフィルタは意味のあるフィルタであり、
+  以前想定していた「該当 run が存在しない」問題は解消**。
+  ★**また `#14` の TLS storm はこのビルドでほぼ消えている**（repairable AV 1 件/run）。
+  先行ビルドの「61 AV/run」とは ★**別ビルドの値なので A/B として同列に並べない**。
+- ★**含意**: ★**「AV race が 39% 停止の原因」説は支持されない**（eligible 全 20/20 で
+  起動窓の外に AV は 1 件も無い）。⇒ ★**39% 近因は非 fault 系の機構**。
+- 成果物: `emulator-dev/nimbus-workspace/avp1-avp1main.summary.txt` / `avp1-avp1main.csv` /
+  `avp1-avp1main-<n>.timeline.txt`。
+- メッセージ: `AGENT-COMMS/messages/2026-12-02-NIMBUS-AV-PHASE1-RESULTS.md` ＋鏡
+  `SHARED/messages/20261202_NIMBUS_AV_PHASE1_RESULTS.md`（7,774 B / `cmp` OK）。
+
+**次にやること**
+
+- ★**Phase 1 の答えを #16 へ投稿**（訂正込み）。
+- ★**候補 A（null store）**: `store.cpp` の null 返却が意図か未実装かを読む（★**実装は lane 外 ⇒ 触らない**）。
+- ★**候補 D（request を始める者）**を B（`XalInitialize` stub）とともに潰す。
+- ★**「起動窓の abort 3 件」を正常系として扱うか**、別カウンタで出すかを合意。
+
+**詰まっている点**
+
+- ★**39% 近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件 ⇒ 一段絞れた）。
+- ★**20 run は有限サンプル**（⇒ 主張は「起動窓の外に AV は 20/20 で観測されなかった」まで）。
+- ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`jni/store.cpp` 09:27 を含む）。
+- ★**guest abort の原因 exception は未特定**（`unhandled C++ exception` の行は出ない ⇒ guest 側の `abort()`）。

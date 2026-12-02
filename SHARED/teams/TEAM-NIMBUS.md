@@ -505,3 +505,73 @@
   供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る 3 候補はいずれも未証明）。
 - **guest 側が request を作らない理由が分からない**（port 側を覗いても guest の Java 層の分岐が見えない）。
 - **guest abort の正体は未特定**（`code=0x20474343`、起動時 1〜2 秒内。別 issue #24 で追跡中）。
+
+## 2026-12-02 09:10 JST 追記 — `JNI_TRACE` 実測／CINDER 計装／AV Phase 1
+
+**やったこと**
+
+- ★**観測装置**: `-DJNIVM_ENABLE_TRACE=ON` ビルドで guest の JNI 解決シーケンスを実測
+  （`emulator-dev/tools/nimbus/build-trace.sh` ＋ `guest-jni-strings.py` / `dex-class-dump.py`）。
+- ★**HTTP 経路の JNI 契約の穴は除外**: 未解決 22 件は全部無関係（`Configuration` 17 / `CrashManager` 3 /
+  `postScreenshotToFacebook` 1 / `PlayGames.getGamesSignInClient` 1）。port の fake HTTP 面は dex と完全一致。
+  唯一の未登録は `ReportProgress(JJJZ)V` 1 本（Java→native 方向 ⇒ 本 port では死んでいる）。
+- ★**近因の所在が移動**: guest は `MainActivity.tick` / `getFreeMemory` を 60 Hz で呼ぶだけで、
+  **HTTP request を 1 本も始めていない**（`HttpClientRequest` の method id 0 件）。
+- ★**第 2 の HTTP 面**（未調査）: `com/microsoft/xbox/idp/util/HttpCall`（10）+
+  `com/microsoft/xbox/idp/interop/XboxLiveAppConfig`（7）= **17 native 登録済み・呼び出し 0 件**。
+- ★**store が null**（`createGooglePlayStore` → `nullptr`）⇒ jnivm placeholder `FindClass Invalid` ×8。
+- ★**訂正 2 件**: 「FindClass 48 クラス」⇒ **48 行 / 33 distinct / 実クラス 32**；
+  「unresolved 44」⇒ **本体 22**（44 = 22 本体 + 22 stub 行）。
+- ★**CINDER 殿の 2 計装を実装**（受入ハーネス）: hook 対比と未解決 symbol カウンタ。
+  実測 found 28 / installed 0（**linker に成功ログが無く構造的に 0**）/ no-effect 28、
+  Missing native 9 / Unresolved 22 / Constructed 22。
+- **AV Phase 1 開始**（新ランナー `emulator-dev/tools/nimbus/av-phase1.ps1`）:
+  stdout+stderr を merge して fault 行の時刻を復元し、`A1 PASS` ∧ `t > 2.5 s` 以降 abort 0 のフィルタで 20 run。
+  smoke: A1=True / av=0 / abortStartup=3（t=1.00〜1.01 秒）/ abortLate=0。
+- メッセージ 2 本（鏡 byte-identical）: `2026-12-02-NIMBUS-CINDER-HOOK-COUNTERS.md` ＋
+  `2026-12-02-NIMBUS-TO-TEAM-FINDCLASS-CORRECTION.md`。
+
+**次にやること**
+
+- ★**AV Phase 1 の 20 run 集計** → GitHub #16 へ投稿。
+- ★**「request を始める者」の特定**（null store / `XalInitialize` stub / marketplace 開始条件 / guest abort）。
+- ★**JNI lane へ**: IDP 17 native 一覧、32 実クラス list、`ReportProgress` 1 本。
+- ★**linker に「hook install 成功」ログ**を足すか否かを CINDER 殿と合意。
+
+**詰まっている点**
+
+- ★**39% の近因は未特定**（HTTP 契約の穴は除外済み）。
+- ★**トリガが Java 層にあるなら本 port に Java 層が無い** ⇒ 再実装の owner 未決（自分は跨lane実装しない）。
+- ★**store が null になる実装理由**は port 実装側の領分（自分の lane 外）。
+- ★**hook install の成否が観測できない** ⇒ no-effect 28 は上限値。
+
+## 2026-12-02 09:40 JST 追記 — ★AV Phase 1 完了: eligible 20/20 / 起動窓の外に AV 0 件（自分の読みの訂正つき）
+
+**やったこと**
+
+- ★**AV Phase 1 の 20 run 完走**（`emulator-dev/tools/nimbus/av-phase1.ps1`、40 秒短窓・逐次）。
+  バイナリ = `build-stage5-nimbus/client/mcpelauncher-client.exe`（**06:26 JST ビルド**）。
+  フィルタ = ★**`A1 PASS` ∧ `t > 2.5 s` 以降の abort 0 件**。
+- ★**★訂正**: 最初の「AV 0/20」は不正確。`MCPELAUNCHER_CRASH_QUIET=repairable` が
+  ★**repairable な TLS AV を印字せず数える**モード（`crash_trace.cpp:94-100` / `:522-559`）だった。
+  ⇒ 正確には **非 repairable AV 0/20**、かつ ★**repairable TLS AV は全 run ちょうど 1 件**。
+  ★**3 段階の証拠則（0 件＝証拠にはランタイムフィルタ無しが要る）を自分が破っていた**。
+- ★**確定値**: eligible **20/20**（★前回の想定「A1 PASS ∧ abort 0 の run は存在しない」は否定）/
+  非 repairable AV **0/20** / repairable TLS AV **1 件/run**（起動窓内）/
+  guest abort **3 件/run**（★**全件 `t ≤ 1.0099 秒`** = 2.5 秒の起動窓にちょうど収まる）/
+  draws 1,560,000〜1,912,000・presents 82,000〜100,600。
+  ⇒ ★**「AV race 説」は支持されない** ⇒ 39% 近因は **非 fault 系**（null store / `XalInitialize` stub /
+  Java 層不在 / 応答待ち）。
+- メッセージ: `2026-12-02-NIMBUS-AV-PHASE1-RESULTS.md` ＋鏡 `20261202_NIMBUS_AV_PHASE1_RESULTS.md`。
+
+**次にやること**
+
+- ★**候補 A（null store）**: `store.cpp` の null 返却が意図か未実装かを読む（★**実装は lane 外 ⇒ 触らない**）。
+- ★**候補 D（request を始める者）**を B（`XalInitialize` stub）とともに潰す。
+- ★**#16 へ投稿**／★**CINDER 殿へ「quiet モードは repairable AV を隠す」**。
+
+**詰まっている点**
+
+- ★**39% 近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件 ⇒ 一段絞れた）。
+- ★**20 run は有限サンプル**（⇒「観測されなかった」まで）。
+- ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`store.cpp` 09:27 を含む）。

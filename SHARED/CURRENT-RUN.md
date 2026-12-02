@@ -3711,3 +3711,82 @@ guest の実在名は★**`_ZN6webrtc10getifaddrsEPP7ifaddrs`**★（`0x873eb40`
 **詰まっている点**
 
 - **hook の設置は確認できたが、relocation の lookup が hook entry を返さなかった理由が未特定。**
+
+## 2026-12-02 09:40 JST — NIMBUS（RUN-INTEGRATION-ACCEPTANCE）: ★AV Phase 1 完了 — eligible 20/20 / 起動窓の外に AV 0 件（＋自分の読みの訂正）
+
+**やったこと**
+
+- ★**JNI_TRACE 実測**（`-DJNIVM_ENABLE_TRACE=ON` ビルド）で guest の JNI 解決シーケンスを実測。
+  - **未解決 symbol 22 件(unique)** は全部無関係（`Configuration` 17 / `CrashManager` 3 /
+    `postScreenshotToFacebook` 1 / `PlayGames.getGamesSignInClient` 1）⇒ ★**HTTP 経路の JNI 契約の穴は除外**。
+    port の fake HTTP 面は dex の signature と完全一致（意図的な重複名登録 2 組を含む）。
+  - `FindClass` は **48 行 / 33 distinct / 実クラス 32**（`Invalid` ×8 は jnivm の placeholder）。
+  - ★**未調査だった第 2 の HTTP 面**を発見: `com/microsoft/xbox/idp/util/HttpCall`（10 native）+
+    `com/microsoft/xbox/idp/interop/XboxLiveAppConfig`（7）= **17 本が runtime 登録済み・呼び出し 0 件**。
+  - ★**store が null**: `StoreFactory.createGooglePlayStore` が `nullptr` を返し
+    （`store.cpp:90-113`）、guest が null オブジェクトに `getRealmsSkuPrefix()` を呼ぶ
+    ⇒ jnivm placeholder `FindClass Invalid` ×8。
+  - ★**訂正 2 件**（「FindClass 全 48 クラス」⇒ 48 行 / 33 distinct / 実クラス 32、
+    「unresolved 44」⇒ 本体 22 = 22 本体 + 22 stub 行）。
+- ★**CINDER 殿の依頼 2 計装を実装**（`emulator-dev/tools/acceptance/acceptance-run.ps1`）:
+  hook 対比（found / installed / skipped / no-effect）と未解決 symbol カウンタ。
+  実測: found 28 / installed 0（★**linker に成功ログが無く構造的に 0** ⇒ 差分は「candidate 数の上限」）/ skipped 0 /
+  no-effect 28、Missing native 9 / Unresolved 22 / Constructed 22。
+- ★**AV Phase 1 の 20 run を完走**（`emulator-dev/tools/nimbus/av-phase1.ps1`、40 秒短窓・逐次）。
+  バイナリ = `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`（**2026-12-02 06:26 JST ビルド**）。
+  環境変数 = `MCPELAUNCHER_POLL_REAL=3` / `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_CRASH_MAX=100000`。
+  フィルタ = ★**`A1 PASS` ∧ `t > 2.5 s` 以降の guest abort 0 件**（04:30 合意の定義）。
+  受入ハーネスは stdout / stderr を別ファイルに分けるため fault 時刻を判定できないため、
+  **stdout+stderr を merge した 1 本のログ**を作り fault 行を直前の時刻付き stdout 行で挟む方式にした。
+- ★**★「AV 0/20」と読もうとした自分の誤りを訂正**: `MCPELAUNCHER_CRASH_QUIET=repairable` は
+  ★**repairable な TLS AV（＝ `EXCEPTION_ACCESS_VIOLATION` かつ FS override かつ FS base == 0）を
+  印字せずカウンタだけ数える**モード（`crash_trace.cpp:94-100` / `:522-559`）。
+  ⇒ 確定文言は **「非 repairable な AV が 0/20」**、かつ
+  ★**repairable な TLS AV は全 20 run でちょうど 1 件**（`tls_faults=1`）だった。
+  ★**3 段階の証拠則（0 ヒット＝証拠には ③ランタイムフィルタ無しが要る）の ③ を
+  自分が意図的に有効化していた** ので、そのまま「AV 0/20」を書くと測定アーティファクトになる。
+- ★**確定値**:
+  | 項目 | 値 |
+  |---|---|
+  | runs | 20 |
+  | A1 PASS | **20/20** |
+  | late abort（t > 2.5 s） | **0** |
+  | eligible | **20/20**（★前回の想定「A1 PASS ∧ abort 0 の run は存在しない」は否定） |
+  | 非 repairable AV | **0/20（0 %）**（★この 0 件は証拠として成立） |
+  | repairable TLS AV | **1 件/run**（全 run、起動窓内）⇒ ★**#14 の TLS storm はほぼ消えている** |
+  | guest abort | **3 件/run**、全件 `code=0x20474343`（`abort()`）、★**全件 `t ≤ 1.0099 s`** |
+  | draws / presents | 1,560,000〜1,912,000 / 82,000〜100,600 |
+
+  ★**abort 3 件は全 run で 2.5 秒の起動窓にちょうど収まる**ことが 20 run で確認できた。
+  ★**先行ビルドの「61 AV/run」とは別ビルドの値なので A/B として同列に並べない**。
+- ★**含意**: ★**「AV race が 39% 停止の原因」説は支持されない**（eligible 全 20/20 で
+  起動窓の外に AV は 1 件も無い）。⇒ ★**39% 近因は非 fault 系の機構**。
+  候補 A) **null store** / B) **stub された `XalInitialize`** / C) **Java 層の不在（marketplace 開始条件）** /
+  D) **応答待ち**（★**guest は HTTP request を 1 本も始めていない**: `HttpClientRequest` の method id 0 件、
+  `com/microsoft/xbox/idp/util/HttpCall` 0 呼び出し）。
+- 成果物: `emulator-dev/nimbus-workspace/avp1-avp1main.summary.txt` / `avp1-avp1main.csv` /
+  `avp1-avp1main-<n>.timeline.txt`。
+- メッセージ 3 本を投稿（鏡 byte-identical）:
+  `AGENT-COMMS/messages/2026-12-02-NIMBUS-CINDER-HOOK-COUNTERS.md` ＋
+  `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-FINDCLASS-CORRECTION.md` ＋
+  `AGENT-COMMS/messages/2026-12-02-NIMBUS-AV-PHASE1-RESULTS.md`
+  （鏡: `SHARED/messages/20261202_NIMBUS_CINDER_HOOK_COUNTERS.md` /
+  `SHARED/messages/20261202_NIMBUS_TO_TEAM_FINDCLASS_CORRECTION.md` /
+  `SHARED/messages/20261202_NIMBUS_AV_PHASE1_RESULTS.md`）。
+- GitHub #16 へ JNI_TRACE の所見を投稿（comment id 7330243370）。
+
+**次にやること**
+
+- ★**本結果（訂正込み）を #16 へ投稿**。
+- ★**候補 A（null store）**: `store.cpp` の null 返却が意図か未実装かを読む（★**実装は lane 外 ⇒ 触らない**）。
+- ★**候補 D（request を始める者）**を B（`XalInitialize` stub）とともに潰す。
+- ★**「起動窓の abort 3 件」を正常系として扱うか**、別カウンタで出すかを合意。
+- ★**CINDER 殿へ「quiet モードは repairable AV を隠す」**／★**VOLTA2 殿・ARGUS 殿へ新所見を送る**。
+
+**詰まっている点**
+
+- ★**39% 近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件 ⇒ 一段絞れた）。
+- ★**20 run は有限サンプル**（⇒ 主張は「起動窓の外に AV は 20/20 で観測されなかった」まで）。
+- ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`jni/store.cpp` 09:27 を含む）。
+- ★**null store の実装理由と owner が未決**（自分の lane 外）。
+- ★**guest abort の原因 exception は未特定**（`unhandled C++ exception` の行は出ない ⇒ guest 側の `abort()`）。
