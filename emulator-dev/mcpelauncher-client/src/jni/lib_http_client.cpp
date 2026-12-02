@@ -4,6 +4,8 @@
 #include <curl/curl.h>
 #include <thread>
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 
 // ---------------------------------------------------------------------------
 // ARGENT 2026-12-03 (issue #30): opt-in HTTP response tracing.
@@ -40,6 +42,28 @@ static bool HttpTraceMatches(const std::string &url) {
     if (f.empty()) return false;
     if (f == "*") return true;
     return url.find(f) != std::string::npos;
+}
+
+// Tracing is on as soon as the flag is set at all; the *print* side still
+// filters by URL. Capturing while the flag is set keeps the request body
+// even if the guest sets the URL after the body.
+static bool HttpTraceEnabled() {
+    return !HttpTraceFilter().empty();
+}
+
+// ARGENT 2026-12-03: the request headers are as much a part of the evidence
+// as the body - the sisu answer is a bare 403 and the contract/auth headers
+// decide whether it is accepted.  A user token must never be printed, so the
+// value of such a header is replaced by its length (empty vs. present stays
+// visible, which is what the 403 hunt needs).
+// (the redaction rule is the one the parallel fd session wrote in the shared
+// tree - same lane, so the behaviour is kept identical)
+static bool IsSensitiveRequestHeader(const std::string &name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char) tolower(c); });
+    return lower == "authorization" || lower == "x-xbl-auth" ||
+           lower.find("token") != std::string::npos;
 }
 
 // One-line, printable rendering of a binary body (JSON error payloads are
@@ -150,23 +174,19 @@ void HttpClientRequest::setHttpMethodAndBody(std::shared_ptr<FakeJni::JString> m
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, this->body.data());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, this->body.size());
     }
+    // ARGENT 2026-12-03 (peer 3f request): keep the request body (bounded)
+    // so a 403 answer can be attributed to a missing / malformed ticket -
+    // the response body alone does not say which one is wrong.
+    if (HttpTraceEnabled()) {
+        traceReqBodyTotal = this->body.size();
+        size_t n = std::min(this->body.size(), HTTP_TRACE_CAPTURE_LIMIT);
+        traceReqBody.assign(this->body.begin(), this->body.begin() + n);
+    }
     auto conttype = contentType ? contentType->asStdString() : std::string();
     if(conttype.length() && !slist_contains(header, ("Content-Type: " + conttype).c_str())) {
         header = curl_slist_append(header, ("Content-Type: " + conttype).c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
-    }
-}
-
-static size_t read_callback(char *ptr, size_t size, size_t nmemb, void *userdata) {
-    auto stream = (NativeInputStream *)userdata;
-    try {
-        return stream->Read(ptr, size * nmemb);
-    } catch(...) {
-#ifdef CURL_READFUNC_ABORT
-        return CURL_READFUNC_ABORT;
-#else
-        return 0;
-#endif
+        TraceReqHeader("Content-Type: " + conttype);
     }
 }
 
@@ -187,8 +207,11 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
 
     if(contentLength > 0) {
         this->inputStream = std::make_shared<NativeInputStream>(callHandle);
-        curl_easy_setopt(curl, CURLOPT_READFUNCTION, read_callback);
-        curl_easy_setopt(curl, CURLOPT_READDATA, this->inputStream.get());
+        // ARGENT 2026-12-03: the read data is the request itself now, so the
+        // streamed body can be captured for the trace (the old free callback
+        // only ever saw the stream).
+        curl_easy_setopt(curl, CURLOPT_READFUNCTION, HttpClientRequest::read_callback_wrapper);
+        curl_easy_setopt(curl, CURLOPT_READDATA, this);
         if (this->method == "POST") {
             curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) contentLength);
         } else if (this->method == "PUT") {
@@ -204,10 +227,12 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
     }
     header = curl_slist_append(header, ("Content-Length: " + std::to_string(contentLength)).c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
+    TraceReqHeader("Content-Length: " + std::to_string(contentLength));
     auto conttype = contentType ? contentType->asStdString() : std::string();
     if(conttype.length() && !slist_contains(header, ("Content-Type: " + conttype).c_str())) {
         header = curl_slist_append(header, ("Content-Type: " + conttype).c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
+        TraceReqHeader("Content-Type: " + conttype);
     }
 }
 
@@ -220,6 +245,7 @@ void HttpClientRequest::setHttpHeader(std::shared_ptr<FakeJni::JString> name, st
     std::string line = n + ": " + v;
     header = curl_slist_append(header, line.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
+    TraceReqHeader(line);
 }
 
 void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
@@ -241,6 +267,27 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             if (HttpTraceMatches(urlStr)) {
                 Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
                           response_code, method.c_str(), urlStr.c_str(), traceBody.size());
+                Log::info("HttpTrace", "req: method=%s reqbody=%zu bytes (captured %zu)",
+                          method.c_str(), traceReqBodyTotal, traceReqBody.size());
+                Log::info("HttpTrace", "reqbody: %s", EscapeForLog(traceReqBody, HTTP_TRACE_PRINT_LIMIT).c_str());
+                for (const auto &h : traceReqHeaders) {
+                    size_t sep = h.find(':');
+                    if (sep == std::string::npos) {
+                        Log::info("HttpTrace", "req hdr: %s", h.c_str());
+                        continue;
+                    }
+                    std::string name = h.substr(0, sep);
+                    std::string value = h.substr(sep + 1);
+                    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+                        value.erase(value.begin());
+                    }
+                    if (IsSensitiveRequestHeader(name)) {
+                        Log::info("HttpTrace", "req hdr: %s: <redacted, %zu chars>",
+                                  name.c_str(), value.size());
+                    } else {
+                        Log::info("HttpTrace", "req hdr: %s: %s", name.c_str(), value.c_str());
+                    }
+                }
                 Log::info("HttpTrace", "body: %s", EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT).c_str());
                 size_t hdrShown = 0;
                 for (const auto &h : headers) {
@@ -322,6 +369,39 @@ HttpClientResponse::HttpClientResponse(FakeJni::JLong call_handle, int response_
                                                                                                                                                             body(body),
                                                                                                                                                             headers(headers),
                                                                                                                                                             call_handle(call_handle) {}
+
+// ARGENT 2026-12-03: member read callback - it now receives the request
+// (instead of the bare stream) so the streamed request body can be captured
+// for the HTTP trace.
+size_t HttpClientRequest::read_callback(char *ptr, size_t size, size_t nmemb) {
+    size_t want = size * nmemb;
+    size_t got = 0;
+    try {
+        if (!this->inputStream) return 0;
+        got = this->inputStream->Read(ptr, want);
+    } catch(...) {
+#ifdef CURL_READFUNC_ABORT
+        return CURL_READFUNC_ABORT;
+#else
+        return 0;
+#endif
+    }
+    if (HttpTraceEnabled() && got > 0 && got <= want) {
+        traceReqBodyTotal += got;
+        if (traceReqBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
+            size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceReqBody.size();
+            size_t n = std::min(room, got);
+            traceReqBody.insert(traceReqBody.end(), ptr, ptr + n);
+        }
+    }
+    return got;
+}
+
+void HttpClientRequest::TraceReqHeader(const std::string &line) {
+    if (!HttpTraceEnabled()) return;
+    if (traceReqHeaders.size() >= 32) return;
+    traceReqHeaders.push_back(line);
+}
 
 size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
     try {

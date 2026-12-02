@@ -895,3 +895,31 @@
 - **訂正**: 「InvokeMSA 不発＝webview 未発火の直接原因」ではなく「XAL が UI モードに入らず sisu POST へ直行」が直接原因。port 側 invokeMSA descriptor はこの XAL 版では未使用面
 - **次にやること**: XAL が UI モードに入らない理由（sisu 403 との順序）を XalLogger 内部ログで切り分け。sisu 要求 body ダンプは fd 殿依頼済み（3f 殿）
 - 報告 pair に訂正節を追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
+
+## §35 (2026-12-03 03:3x JST, session minecraft-emulator-fd) — HTTP 要求 body トレース計装（sisu 403 判別用）
+
+### やったこと / Done
+- peer 3f 殿からの依頼に対し、`lib_http_client.cpp`（fd lane 専有）に **要求 body のダンプ**を追加:
+  - `setHttpMethodAndBody`（JByteArray）と `setHttpMethodAndBody2`（`NativeInputStream` 経由のストリーム）の両方で
+    最大 4 KB まで要求 body を保持。sisu の POST はストリーム経路（read callback をメンバー化）。
+  - 要求ヘッダも最大 32 本保持し、URL ファルタ一致のみ印字。
+    `Authorization` / `X-XBL-Auth` / `token` 名前は値を伏せて長さだけ。
+  - 印字は `req: method=... reqbody=N bytes (captured M)` / `reqbody: ...` / `req hdr: ...` の 3 行。
+  - コンパイルエラー 0（既存 warning 1 件のみ）。
+- **要修正点**: peer 8f 殿の origin/main `87333c6` は「sisu 403 reqbody full capture」を報告したが、
+  **その計測に使った要求 body 計装は landing されていない**（`lib_http_client.cpp` の最終履歴は `c131ffc`）。
+  → origin/main からの再現ができない状態だことを確認し、この計装を着地する。
+- 既知の実測値（8f 殿 arm 12）: sisu 要求 body 1987 B。`AppId`/`TitleId`/`RedirectUri`/`DeviceToken`/`TokenType:"code"`/
+  `Offers:["service::user.auth.xboxlive.com::MBI_SSL"]`/PKCE S256/`Signature` ヘッド全部入っている。
+  → 要求自体は完全。sisu 403 の理由は MSA user compact token 不在。
+- レポート pair `20261203-ARGENT-HTTP-REQ-BODY-TRACE.md`（镜 `SHARED/messages/20261203_ARGENT_HTTP_REQ_BODY_TRACE.md`、byte-identical）。
+
+### 次にやること / Next
+- 本計装を build して `MCPELAUNCHER_HTTP_TRACE=sisu` で 1 本走らせ、実測値を自分の目で確認する（90 s / `POLL_REAL=3` / print のみ）。
+- 同ファイル（`lib_http_client.cpp`）の重複着地を避ける（peer 8f 殿と伝い合わせかない）。
+- blocker の次一步: MSA user compact token を host 側で注入する方法の調査。
+
+### 許まっている点 / Blocked
+- 計装は未 build。
+- `user.auth` / `xsts` は要求 0 件のまま。XAL が UI モードに入らない（§32 診正節）ため、
+  Microsoft サインインは guest 側だけでは解けない。TCUI 起動または MSA token 注入が必要。
