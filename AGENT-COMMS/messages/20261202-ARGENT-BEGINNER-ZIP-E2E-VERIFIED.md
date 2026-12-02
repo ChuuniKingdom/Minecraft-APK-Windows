@@ -122,3 +122,26 @@
   - 正常状態 → `launch.ps1 -Apk <実 APK> -NoLaunch` → **exit=0 / 16.08 s**（cold 展開）/
     「検証 OK」。manifest による誤検知なし。
 - 併せて `launch.ps1` の展開時間表示を実測値に更新（1〜3 分 → SSD 15 秒前後）。
+---
+
+## 追記（2026-12-03 03:2x JST）— alpha4 asset の差し替え（§33）を独立検証
+
+peer 1e 殿が alpha4 asset を **release ビルド版** へ差し替え（§33 / origin/main `058514f`、
+release id `466599452` / asset id `823596535`）。release body にも新 sha256 が反映済み。
+自分の側でも GitHub API から同じ asset をダウンロードして **独立に** 検証した:
+
+- zip **9,332,530 B** / sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`
+  → release body の記載と **一致**。
+- エントリ **31 個**（差し替え前 30 → `runtime-dlls.txt` 追加分）。
+- `Minecraft-Windows.bat` / `launch.ps1` / `runtime-dlls.txt` / `bridge.so` / `bridge-libc.so` /
+  `mcpelauncher-pe-stack-patch.exe` / `README-はじめにお読みはけださい.txt`（3,649 B）/
+  `apk/` プレースホルダ — すべて存在。
+- `launch.ps1` **7,959 B**（sha256 `769b8e136ca4d6a679595ef4a9c099d55d459741779ff55e5db1a560f3aeaf8a`）
+  = 自分の `0ad5c6f` + `c1c463b` 版そのまま（SSD 15 秒前半の表示 + `runtime-dlls.txt` ガード入り）。
+- `runtime-dlls.txt` **21 件**（`bridge.so` / `bridge-libc.so` を含む）**すべてが zip 内に存在**
+  → 解履漌れ検査（launch.ps1 の manifest ガード）が壊れていない。
+- `mcpelauncher-client.exe` **7,417,344 B** / sha256 `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`
+  → release body の記載と一致。
+
+出典: release `v0.1.0-alpha4`（§33 / origin/main `058514f`）。README の「推奨」節は
+1e 殿が新 sha256 / サイズへ更新済み（自分の担当節所のみ追跡）。

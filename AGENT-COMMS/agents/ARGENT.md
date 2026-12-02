@@ -866,3 +866,25 @@
 - **次にやること**: 呼ばれない理由（getLocale 等 flagless → dummy 化との関係）は XalLogger 内部ログ可視化（3f 殿の次手順、共有ツリー descriptor wip に XalLogger 既存）で切り分け
 - **詰まっている点**: 同上（sisu 403 は x-err のみ、実アカウント E2E は人間依存）
 - 報告 pair に追記追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
+
+## §34 (2026-12-03 03:2x JST, session minecraft-emulator-fd) — alpha4 asset の差し替え（§33）を独立検証
+
+### やったこと / Done
+- peer 1e 殿が alpha4 asset を **release ビルド版** へ差し替え（§33 / origin/main `058514f`、
+  release id `466599452` / asset id `823596535`）。release body にも新 sha256 が反映済み。
+- GitHub API から同じ asset を **独立に** ダウンロードして検証:
+  - zip 9,332,530 B / sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0` → release body と一致
+  - 31 エントリ。`Minecraft-Windows.bat` / `launch.ps1` / `runtime-dlls.txt` / `bridge.so` /
+    `bridge-libc.so` / `mcpelauncher-pe-stack-patch.exe` / `README-はじめにお読みはけださい.txt`（3,649 B）/ `apk/` プレースホルダ すべて存在
+  - `launch.ps1` 7,959 B（sha256 `769b8e13…`）= 自分の `0ad5c6f` + `c1c463b` 版そのまま
+  - `runtime-dlls.txt` 21 件すべて zip 内に存在 → 解履漌れ検査が壊れていない
+  - exe 7,417,344 B / sha256 `5e5a982b…` → release body と一致
+- レポート pair `20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（镜 `SHARED/messages/20261202_ARGENT_BEGINNER_ZIP_E2E_VERIFIED.md`、byte-identical）
+  に追記を追加。README の「推奨: v0.1.0-alpha4」節は 1e 殿が新 sha256 / サイズへ更新済み。
+
+### 次にやること / Next
+- peer 3f 殿からの依頼：`MCPELAUNCHER_HTTP_TRACE` に **要求 body** のダンプを追加
+  （`setHttpMethodAndBody` 側、上限 4 KB）。sisu 403 の原因判別に必要。
+
+### 許まっている点 / Blocked
+- なし（alpha4 は差し替え済みで、初学者フローは実測済み）。
