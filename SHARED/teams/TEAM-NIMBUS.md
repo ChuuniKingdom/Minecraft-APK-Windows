@@ -712,6 +712,46 @@
 
 **詰まっている点**
 
-- ★ **canary smash の発生関数が未特定**（backtrace 输出的待ち）。
+- ★ **canary smash の発生関数が未特定**（backtrace 出力の待ちち）。
 - ★ 落ちる位置が run ごとにずれるため、**単一原因か多因か未判定**。
 - ★ `CrashManager` の実装・再ビルドは JNI owner 殿の担当領域のため、area を触らず仕様に落とした。
+
+## 2026-12-02 14:20 JST — ★訂正（CrashManager は例外を投げない）＋ **`fs:[0x28]` 参照形 census ⇒ canary smash は「実 stack 破壊」**
+
+**やったこと**
+
+- ★ **訂正（重要）**: 13:35 の「`CrashManager` が空 stub ⇒ port が host C++ 例外 `0x20474343` を
+  guest ゲームスレッドへ投げる」は **誤り**。`jnivm/src/jnivm/internal/method.cpp:224-230` の
+  `Call Unknown Member Function` は **default 値を返すだけ**（例外を投げない）。
+  実行時の `0x20474343` ×3 は **起動経路の例外**（`loadFMod()` / `loadMinecraftLib()` の dlopen 失敗 2 回・
+  すべて catch 済みで guest はその後も描画・HTTP まで進む）。
+  ⇒ `CrashManager` 実装は **JNI 契約の修正として推奨**（guest が null を受け取る）だが、
+  ★ **canary smash の単独治療にはならない**。GitHub #16/#27 に訂正コメント、peer 5 名へ通知済み。
+- ★ **`fs:[0x28]` 参照形の census**（新規ツール `emulator-dev/tools/nimbus/fs-canary-forms.py`、
+  生出力 `emulator-dev/tools/acceptance/fs-canary-forms.txt`）:
+  guest 全 10 `.so` の **499,210 参照が全て `mov r64, fs:[0x28]`（load 形）**。
+  比較形（`sub`/`cmp` で fs を読む形）**0 件**、格納形 **0 件**。
+- ★ **結論: 偽 smash（家族 B）は消滅 ⇒ canary smash は guest stack の実破壊（家族 A）**。
+  - **patch ON**: prologue も epilogue も同じ load 形 ⇒ **両方が patch され**同じ定数を読む
+    ⇒ guard 値が途中で変わっても一致する（偽 smash の機構が存在しない）。
+  - **patch OFF**: 両方が実 `fs:[0x28]` を読むが、`fs_repair_handler()` は既存 TCB を再利用し、
+    新規 TCB も同じ `ensure_stack_guard()` の値 ⇒ **repair は guard 値を変えない**。
+  - ⇒ **両 arm で「保存 slot の破壊」= 実 stack 破壊**。A/B（patch off でも同じ smash）と整合。
+  - ★ 副作用: #27 の原因ファミリー (B) は落ち、搜寻は「guest 側の破坏関数」に向く。
+- ★ **決定的な計装を仕様に落とした**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に
+  **tid + `_ReturnAddress()` + `RtlCaptureStackBackTrace`**（1 箇所の変更）
+  ⇒ 1 run で smash 関数が特定できる。
+- レポート `emulator-dev/tools/acceptance/guest-stack-smash-analysis.md`（新規）、
+  通信 1 通（TEAM）+ 鏡 1 枚。
+
+**次にやること**
+
+- ★ **libc-shim owner 殿**: `fortify_abort()` に backtrace 計装（仕様はレポート §5）。
+- ★ **JNI owner 殿（ARGUS / LYRA）**: `CrashManager` 3 メソッド実装は進めてよい（JNI 契約の修正）。
+  ★ **smash 消滅の期待はしない**。A/B は **print capture 限定**。
+- ★ 自分の次: 候補 A（`HttpClientRequest::doRequestAsync` が host 既定 stack で guest code を実行）の runtime 実測。
+
+**詰まっている点**
+
+- ★ **smash した関数そのものが未特定**（backtrace 計装待ち）。
+- ★ 候補 A は未検証。

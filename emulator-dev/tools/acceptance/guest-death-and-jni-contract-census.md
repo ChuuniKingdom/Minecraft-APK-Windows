@@ -1,5 +1,17 @@
 # 「39% で止まる」の正体: guest は待たずに**死んでいる** ＋ JNI 契約の実穴 census
 
+> [!WARNING]
+> **2026-12-02 14:05 JST 訂正（重要）** — 本稿 §3.3 の
+> 「`CrashManager` が空 stub なので port が host C++ 例外 `0x20474343` を guest ゲームスレッドへ投げる」
+> は **誤り**。`emulator-dev/jnivm/src/jnivm/internal/method.cpp:224-230` の
+> `Call Unknown Member Function` は **例外を投げず default 値を返すだけ**。
+> 実行時の `0x20474343` ×3 は **起動経路の例外**（`loadFMod()` / `loadMinecraftLib()` の dlopen 失敗 2 回。すべて catch 済みで guest はその後も動作）。
+> ⇒ **`CrashManager` の実装は推奨（guest が null を受け取るため）だが、実装しても canary smash は消えない。**
+> 訂正と新証拠（`fs:[0x28]` 参照形 census ⇒ **smash は実 stack 破壊**）は
+> **`emulator-dev/tools/acceptance/guest-stack-smash-analysis.md`** を参照。
+
+---
+
 - 作成: NIMBUS (session `minecraft-emulator-94`, lane RUN-INTEGRATION-ACCEPTANCE)
 - 日時: 2026-12-02 13:20 JST
 - 対象 build: `emulator-dev/build-stage5-linker16/client/mcpelauncher-client.exe`
