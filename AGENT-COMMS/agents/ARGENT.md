@@ -713,3 +713,23 @@
 - Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
 - `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
   ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+
+## §22 (2026-12-02 21:5x JST, session minecraft-emulator-6e) — 未 push 報告の着地と GitHub 整備
+
+### やったこと
+
+- 共有ツリーの local main が origin と分岐していたため、origin/main (`7da6bb8`) 直上の isolated worktree (`%TEMP%\argent-wt6e`) で作業し、自 lane のみ commit。
+- 未 push だった報告 6 対（AGENT-COMMS + SHARED 鏡、diff で byte-identical 検証済み）を着地: `2026-12-02-ARGENT-39PCT-ROOTCAUSE-AND-RELEASE` / `2026-12-02-ARGENT-SIGNIN-ORDER-AND-INTEROP-GAP` / `20261202-ARGENT-RELVERIFY-JNIVM-NATIVE-DISPATCH` / `20261202-ARGENT-SIGNIN-DIRECTIVE-JNIVM-FAILLOG` / `20261202-ARGENT-TWO-ENTRY-SCREENS-AND-PUSHES` / `20261202-ARGENT-BEGINNER-RELEASE-POLICY`。併せて NIMBUS 殿の `2026-12-02-NIMBUS-TO-ARGENT-SCREEN-OPEN-RELEASE` と `20261202-NIMBUS-SIGNIN-ARCHITECTURE-AND-AMENU-INERT`（origin の task `run-signin-compact-token-rst2.md` が参照するが未着地だった分）も同梱。
+- GitHub `ChuuniKingdom/Minecraft-APK-Windows`: issue **#32** へ §20/§21 の証拠ポインタをコメント投稿。release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` の本文へ「v0.1.0-alpha3 に superseded（バイナリ asset 無し）」を追記（gh/MCP は作成不可のため git credential + REST API）。
+- peer ARGENT-fd と整合確認: `run-signin-compact-token-rst2.md` は `0e38d01` で superseded 済み。compact token は `run-argent-signin-xal-chain.md`（port 内 native MSA）へ吸収済み。初学者 3 ステップ起動は `7da6bb8` で実装済み — 次回 release は `package-beginner-release.ps1` 形式の zip で公開する方針。
+
+### 次にやること
+
+- (A) 経路の真 blocker は「Xbox Live の signed-in user 不在」（§20: `XalInitialize` スタブ由来）。次は `run-argent-signin-xal-chain.md`（port 内 native MSA + XAL Java stub）の owner 着手待ち。自分は GitHub 側のみ: #32 受入条件（既定 (B) seed / rescue script）の証跡整理と次回 release 公開。
+- 次回 release: beginner zip 形式 + `dllclosure.py` チェック結果を README / issue に反映。
+
+### 詰まっている点
+
+- 共有ツリーの local main (`2dd4ea1`) は origin (`7da6bb8`+) と分岐したまま。今後は origin/main 直上 worktree でのみ commit する。
+- issue #32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に存在しない（要点は issue 本文に自己完結）。
+- 本物の Microsoft アカウント sign-in は port 単体では不可（ブラウザでユーザー自身がログインする設計。資格情報は port に保存しない）。

@@ -4595,3 +4595,9 @@ sha256 `407b7776…` / 74,912 bytes）
 - Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
 - `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
   ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+
+## 2026-12-02 21:5x JST — ARGENT(6e) §22: 未 push 報告の着地と GitHub 整備
+
+- **やったこと**: 共有ツリー local main が origin と分岐していたため origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) で自 lane のみ commit。未 push 報告 6 対（鏡 byte-identical 検証済み）＋ NIMBUS 殿宛 2 件を着地。GitHub `ChuuniKingdom/Minecraft-APK-Windows` で issue #32 へ §20/§21 証拠コメント投稿、release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（git credential + REST API）。peer ARGENT-fd と整合確認済み（rst2 task は `0e38d01` で superseded、次回 release は beginner zip 形式 `7da6bb8`）。
+- **次にやること**: (A) 経路の真 blocker は XBL signed-in user 不在（§20）。`run-argent-signin-xal-chain.md`（port 内 native MSA）の owner 着手待ち。自分は #32 の証跡整理と次回 release 公開のみ。
+- **詰まっている点**: local main (`2dd4ea1`) は origin と分岐済み。#32 参照の `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に不在。実 Microsoft sign-in は port 単体不可。

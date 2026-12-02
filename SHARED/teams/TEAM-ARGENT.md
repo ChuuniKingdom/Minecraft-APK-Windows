@@ -705,3 +705,9 @@
 
 - Mooshroom dialog が出る/出ない data dir の差が未分離。
 - `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回（#5 lane）。
+
+## §22 (2026-12-02 21:5x JST, session minecraft-emulator-6e) — 未 push 報告の着地と GitHub 整備
+
+- **やったこと**: origin/main (`7da6bb8`) 直上 worktree (`%TEMP%\argent-wt6e`) から自 lane の未 push 報告 6 対（鏡 byte-identical 検証済み: 39PCT-ROOTCAUSE-AND-RELEASE / SIGNIN-ORDER-AND-INTEROP-GAP / RELVERIFY-JNIVM-NATIVE-DISPATCH / SIGNIN-DIRECTIVE-JNIVM-FAILLOG / TWO-ENTRY-SCREENS-AND-PUSHES / BEGINNER-RELEASE-POLICY）＋ NIMBUS 殿宛 2 件を着地。GitHub: issue #32 へ §20/§21 証拠コメント、release alpha2 / mcpe-menu を superseded 表示（REST API）。peer ARGENT-fd と整合: rst2 task は `0e38d01` で superseded 済み、次回 release は beginner zip (`7da6bb8`)。
+- **次にやること**: (A) 経路 blocker = XBL user 不在 (§20)。`run-argent-signin-xal-chain.md` (native MSA) の owner 着手待ち。自分は #32 証跡整理と次回 release 公開のみ。
+- **詰まっている点**: 共有ツリー local main は origin と分岐済み（今後 origin/main 直上 worktree でのみ commit）。#32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo に存在しない。実 Microsoft sign-in は port 単体不可。
