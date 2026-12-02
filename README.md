@@ -26,7 +26,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL/GLES3 の SysV forwarder | ✅ **解決** — 欠落 75 個を型付き trampoline で実装。`No SysV forwarder` 警告 0 件 |
 | host GL context | ✅ desktop GL **4.6 core**（NVIDIA 621.40）— `window_glfw.cpp` の version ladder |
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
-| guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**（下記「リリース」節） |
+| guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
@@ -58,6 +58,22 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 既知の残課題: alpha1 と共通（Microsoft アカウント sign-in / 音声 /
     WebView・Play Integrity の完了コールバック）+ `Missing native symbol (JniSupport): 2`、
     hook 候補 30 件・導入 0 件（issue #25）、Play Integrity は issue #30。
+- **推奨: `v0.1.0-alpha3`**（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
+  **peer の delta を `origin/main` に着地した版**（`api_setjmp` の canary 修正 + store listener fallback +
+  JNI descriptor 59 件 + HTTP null ガード + varlist walker 修正 + fortify 診断）。
+  `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は巻き戻していません。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha3.zip`**（9,632,791 B /
+    sha256 `2c3c1ef21f6c2638b154758baa9efc259c9775d16f57ae0187c9a8a30026c13e`、
+    `mcpelauncher-client.exe` sha256 `b119576c8a3719a7c89bfcfd6b7eddec36b21718f5a1b4084e1a03cca6c32534`）
+    — exe + MSYS2 runtime DLL 一式 + `bridge.so` / `bridge-libc.so` /
+    `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha3
+  - 検証: **この zip を展開してから実行**して `acc-cinder-alpha3-asset.*`
+    （A1–A6 **PASS**、A4 post-input diff **88.9%**、draws 74000 / presents 2400、`fsFaults=0`、
+    AV 0 件 / canary smash 0 件、ウィンドウ `Minecraft` 736x519）
+  - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
+    `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
+  - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
 
 ### cmd 11 の解決について
 
@@ -81,9 +97,18 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 A1（1 frame 描画）も PASS（上記の状態表参照）。
 
 - ~~**現 blocker: loading が 39% で永久停止**~~ → **2026-12-02 解決**（上表「guest の進行」行と「リリース」節を参照。
-  release `v0.1.0-alpha1` として main menu まで到達する build を公開済み）。
+  release `v0.1.0-alpha1` として main menu まで到達する build を公開済み。
+  同じ内容が **`origin/main`（`03f9f34`）に着地**し、`v0.1.0-alpha3` として公開済み）。
   残課題は (a) Microsoft アカウント sign-in（Mooshroom）、(b) 音声（host FMOD 未同梱 → 無音）、
   (c) WebView / Play Integrity の完了コールバック。
+- **2026-12-02 ユーザー実測による到達点の切り分け**（issue #30）:
+  - **(A)**「`Play` / `Settings` / `Marketplace` / `Sign in` の文字が出ている画面」から開始 ⇒ プレイできない。
+    実測 capture: `acc-cinder-alpha3-asset.shot-09-print.png`（main menu）、
+    `acc-cinder-alpha3-asset.shot-05-print.png`（クリック後の「Microsoft account / Connecting...」）。
+  - **(B)**「`Get started` / `Open` / `main menu` の文字が出ている画面」から開始 ⇒ **実際にプレイできる**（ユーザー確認）。
+  - ⇒ (B) には sign-in を通らない入口があるため、**#30 だけでは (A) を説明できません**。
+    次の一手は (A) と (B) の差（account / profile / token / local state / 到達画面）の切り分け
+    （JNI lane が担当中）。
   **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
