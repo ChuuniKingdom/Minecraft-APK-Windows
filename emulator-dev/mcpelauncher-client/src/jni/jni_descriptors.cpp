@@ -121,6 +121,10 @@ BEGIN_NATIVE_DESCRIPTOR(NetworkMonitor)
 END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
+    // LYRA 2026-12-02: the guest reads this instance field ("Unresolved
+    // symbol, Class=`com/mojang/minecraftpe/MainActivity`,
+    // Field=`mBrazeManager`").  It is public in the DEX.
+    {Field<&MainActivity::mBrazeManager>{}, "mBrazeManager", JFieldID::PUBLIC},
     {Function<&MainActivity::getAndroidVersion>{}, "getAndroidVersion"},
     {Function<&MainActivity::getScreenHeight>{}, "getScreenHeight"},
     {Function<&MainActivity::getScreenWidth>{}, "getScreenWidth"},
@@ -381,12 +385,17 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
 
     BEGIN_NATIVE_DESCRIPTOR(HttpClientWebSocket){Constructor<HttpClientWebSocket, JLong>{}},
     {FakeJni::Field<&HttpClientWebSocket::owner>{}, "owner", FakeJni::JFieldID::PUBLIC},
+    // LYRA 2026-12-02: the guest sets and reads the websocket keep-alive
+    // interval ("Unresolved symbol, Class=`com/xbox/httpclient/
+    // HttpClientWebSocket`, Method=`setPingInterval`").
+    {FakeJni::Field<&HttpClientWebSocket::pingInterval>{}, "pingInterval", FakeJni::JFieldID::PUBLIC},
 
     {Function<&HttpClientWebSocket::connect>{}, "connect"},
     {Function<&HttpClientWebSocket::addHeader>{}, "addHeader"},
     {Function<&HttpClientWebSocket::sendMessage>{}, "sendMessage"},
     {Function<&HttpClientWebSocket::sendBinaryMessage>{}, "sendBinaryMessage"},
     {Function<&HttpClientWebSocket::disconnect>{}, "disconnect"},
+    {Function<&HttpClientWebSocket::setPingInterval>{}, "setPingInterval"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(HttpClientResponse){Function<&HttpClientResponse::getNumHeaders>{}, "getNumHeaders"},
@@ -613,11 +622,43 @@ BEGIN_NATIVE_DESCRIPTOR(LocaleList){Function<&LocaleList::size>{}, "size"},
     {Function<&LocaleList::getEmptyLocaleList>{}, "getEmptyLocaleList", JMethodID::PUBLIC | JMethodID::STATIC},
 END_NATIVE_DESCRIPTOR
 
-// Same instance-field caveat as AgsdkConfig (see note there): field entries
-// are omitted on purpose; only the ctor and the locale methods are hooked.
+// LYRA 2026-12-02: the guest reads the Configuration field set (uiMode,
+// touchscreen, smallestScreenWidthDp, screenWidthDp, screenLayout,
+// screenHeightDp, orientation, navigation, navigationHidden, mnc, mcc,
+// keyboard, keyboardHidden, hardKeyboardHidden, fontScale, densityDpi,
+// colorMode) through com/google/androidgamesdk/Config.  The fields were left
+// unregistered, so all 17 reads fell through to "Invoked Unknown Field
+// Getter" (0) and the guest saw an all-zero Configuration (densityDpi=0,
+// screenWidthDp=0, orientation=0, ... - none of which is a legal value).
+// Registering them resolves every one of those lookups.
+//
+// The cast is safe: the port hands the guest an object created by
+// NewObject("com/google/androidgamesdk/Config", "<init>"), and the
+// Constructor<AgsdkConfig> hook answers that with a real AgsdkConfig
+// instance.  AgsdkConfig derives from Configuration (activity_thread.h), so
+// the instance-property getter's dynamic_cast<Configuration*>(obj) succeeds.
+// (The AgsdkConfig note above is stale - it predates that derivation.)
 BEGIN_NATIVE_DESCRIPTOR(Configuration){Constructor<Configuration>{}},
     {Function<&Configuration::getLocales>{}, "getLocales"},
     {Function<&Configuration::setLocales>{}, "setLocales"},
+    {Field<&Configuration::colorMode>{}, "colorMode", JFieldID::PUBLIC},
+    {Field<&Configuration::densityDpi>{}, "densityDpi", JFieldID::PUBLIC},
+    {Field<&Configuration::fontScale>{}, "fontScale", JFieldID::PUBLIC},
+    {Field<&Configuration::fontWeightAdjustment>{}, "fontWeightAdjustment", JFieldID::PUBLIC},
+    {Field<&Configuration::hardKeyboardHidden>{}, "hardKeyboardHidden", JFieldID::PUBLIC},
+    {Field<&Configuration::keyboard>{}, "keyboard", JFieldID::PUBLIC},
+    {Field<&Configuration::keyboardHidden>{}, "keyboardHidden", JFieldID::PUBLIC},
+    {Field<&Configuration::mcc>{}, "mcc", JFieldID::PUBLIC},
+    {Field<&Configuration::mnc>{}, "mnc", JFieldID::PUBLIC},
+    {Field<&Configuration::navigation>{}, "navigation", JFieldID::PUBLIC},
+    {Field<&Configuration::navigationHidden>{}, "navigationHidden", JFieldID::PUBLIC},
+    {Field<&Configuration::orientation>{}, "orientation", JFieldID::PUBLIC},
+    {Field<&Configuration::screenHeightDp>{}, "screenHeightDp", JFieldID::PUBLIC},
+    {Field<&Configuration::screenLayout>{}, "screenLayout", JFieldID::PUBLIC},
+    {Field<&Configuration::screenWidthDp>{}, "screenWidthDp", JFieldID::PUBLIC},
+    {Field<&Configuration::smallestScreenWidthDp>{}, "smallestScreenWidthDp", JFieldID::PUBLIC},
+    {Field<&Configuration::touchscreen>{}, "touchscreen", JFieldID::PUBLIC},
+    {Field<&Configuration::uiMode>{}, "uiMode", JFieldID::PUBLIC},
 END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(MotionEvent){Function<&MotionEvent::getAction>{}, "getAction"},
@@ -664,7 +705,61 @@ END_NATIVE_DESCRIPTOR
 BEGIN_NATIVE_DESCRIPTOR(AchievementsClient)
 END_NATIVE_DESCRIPTOR
 
+// LYRA 2026-12-02: the class PlayGames.getGamesSignInClient() returns.
+BEGIN_NATIVE_DESCRIPTOR(GamesSignInClient)
+    // The DEX declares isAuthenticated() as an *instance* method returning a
+    // GMS Task ("Unresolved symbol, Class=`com/google/android/gms/games/
+    // GamesSignInClient`, Method=`isAuthenticated`").
+    {Function<&GamesSignInClient::isAuthenticated>{}, "isAuthenticated"},
+END_NATIVE_DESCRIPTOR
+
+// LYRA 2026-12-02: the GMS task API (classes.dex).
+BEGIN_NATIVE_DESCRIPTOR(Task){Function<&Task::isComplete>{}, "isComplete"},
+    {Function<&Task::isSuccessful>{}, "isSuccessful"},
+    {Function<&Task::isCanceled>{}, "isCanceled"},
+    {Function<&Task::getResult>{}, "getResult"},
+    {Function<&Task::getException>{}, "getException"},
+    {Function<&Task::addOnCompleteListener>{}, "addOnCompleteListener"},
+    {Function<&Task::addOnSuccessListener>{}, "addOnSuccessListener"},
+    {Function<&Task::addOnFailureListener>{}, "addOnFailureListener"},
+    {Function<&Task::addOnCanceledListener>{}, "addOnCanceledListener"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(OnCompleteListener){Function<&OnCompleteListener::onComplete>{}, "onComplete"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(OnSuccessListener){Function<&OnSuccessListener::onSuccess>{}, "onSuccess"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(OnFailureListener){Function<&OnFailureListener::onFailure>{}, "onFailure"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(OnCanceledListener){Function<&OnCanceledListener::onCanceled>{}, "onCanceled"},
+END_NATIVE_DESCRIPTOR
+
+// LYRA 2026-12-02: the GMS "native callback" helper (classes.dex).
+BEGIN_NATIVE_DESCRIPTOR(NativeOnCompleteListener){Constructor<NativeOnCompleteListener, JLong>{}},
+    {Field<&NativeOnCompleteListener::zza>{}, "zza", JFieldID::PUBLIC},
+    {Function<&NativeOnCompleteListener::onComplete>{}, "onComplete"},
+    // createAndAddCallback is a *static* method in the DEX.
+    {Function<&NativeOnCompleteListener::createAndAddCallback>{}, "createAndAddCallback", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+
+// LYRA 2026-12-02: java/lang/Exception - a boot-classpath class the port has
+// to provide for the GMS Task API's getException()/onFailure() signatures.
+BEGIN_NATIVE_DESCRIPTOR(JavaException){Function<&JavaException::getMessage>{}, "getMessage"},
+END_NATIVE_DESCRIPTOR
+
 BEGIN_NATIVE_DESCRIPTOR(PlayGames){Function<&PlayGames::getAchievementsClient>{}, "getAchievementsClient", JMethodID::PUBLIC | JMethodID::STATIC},
+    // LYRA 2026-12-02: the guest asks PlayGames for a Play Games sign-in
+    // client.  The port had no entry, so the lookup failed ("Unresolved
+    // symbol, Class=`com/google/android/gms/games/PlayGames`,
+    // StaticMethod=`getGamesSignInClient`") and the call degenerated into
+    // "Call Unknown Static Function" (returns null).  Play Games is a Google
+    // service and does not exist on the Windows port, so the stub only has to
+    // satisfy the JNI contract: a valid object whose methods answer with the
+    // default value.
+    {Function<&PlayGames::getGamesSignInClient>{}, "getGamesSignInClient", JMethodID::PUBLIC | JMethodID::STATIC},
 END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(HttpResponseMultiplayer){Function<&HttpResponseMultiplayer::getStatusCode>{}, "getStatusCode"},

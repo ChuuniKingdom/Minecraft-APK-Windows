@@ -182,6 +182,14 @@ public:
     // quitCallback moved to JGameActivity (see the comment there).
     GameWindow *window;
 
+    // LYRA 2026-12-02: the guest reads this instance field
+    // (MainActivity.mBrazeManager, type Lcom/mojang/minecraftpe/BrazeManager;
+    // - the field is public in the DEX).  The port did not register it, so the
+    // lookup failed ("Unresolved symbol, Class=`com/mojang/minecraftpe/
+    // MainActivity`, Field=`mBrazeManager`").  It is created eagerly so the
+    // guest never gets a null manager it would have to null-check.
+    std::shared_ptr<BrazeManager> mBrazeManager = std::make_shared<BrazeManager>();
+
     int getAndroidVersion() {
         return BuildVersion::SDK_INT;
     }

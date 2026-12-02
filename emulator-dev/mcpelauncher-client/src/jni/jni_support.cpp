@@ -98,6 +98,16 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<KeyEvent>();
     vm.registerClass<DateTimeHelper>();
     vm.registerClass<AchievementsClient>();
+    // LYRA 2026-12-02: PlayGames.getGamesSignInClient() returns one of these.
+    vm.registerClass<GamesSignInClient>();
+    // LYRA 2026-12-02: the GMS task API (classes.dex).
+    vm.registerClass<Task>();
+    vm.registerClass<OnCompleteListener>();
+    vm.registerClass<OnSuccessListener>();
+    vm.registerClass<OnFailureListener>();
+    vm.registerClass<OnCanceledListener>();
+    vm.registerClass<NativeOnCompleteListener>();
+    vm.registerClass<JavaException>();
     vm.registerClass<PlayGames>();
     vm.registerClass<HttpResponseMultiplayer>();
     vm.registerClass<BrazeManager>();
