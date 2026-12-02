@@ -102,3 +102,23 @@
 - exe は 1e 殿が「shared-tree 計測ビルド（`XAL_WEBVIEW_USE_CLI=ON`）由来」として、
   release ビルド（CLI=OFF / WIN32 webview=ON）で **差し替える**方針。
   現 asset の E2E（cold EXIT=0 / 14.8 s・warm EXIT=0 / 0.40 s）は §28 の測定記録による。
+---
+
+## 追記（2026-12-03 02:5x JST）— 「解凍漏れ」を日本語で検知する manifest ガード
+
+- **_dbg**: 途中まで解凍した zip で `mcpelauncher-client.exe` を起動すると、Windows が
+  「X.dll が見つからない」という英文ダイアログを出すだけで、初学者には
+  「zip を全部解凍し直す」-panel に直結しません。
+- **対策**: packager が同梱 DLL のリストを `runtime-dlls.txt` として zip に書き出し、
+  `launch.ps1` が起動前にその各ファイル（+ `bridge.so` / `bridge-libc.so`）が
+  隣にあるかを確認して、欠けていれば日本語で
+  「実行に必要なファイルが N 個見つかりません: <名前> … zip をすべて展開してから…」
+  と表示して終了します（manifest がない旧 zip では sidecar 2 個だけ確認）。
+- **実測**（手元で packager を実行して作った zip）:
+  - packager 出力: `DLL closure: 19 files` / `runtime manifest: 21 files` /
+    zip 9,358,735 B
+  - `libcurl-4.dll` だけ削除 → `.bat` 実行 → **exit=1**、
+    日本語エラー（不足ファイル名つき）
+  - 正常状態 → `launch.ps1 -Apk <実 APK> -NoLaunch` → **exit=0 / 16.08 s**（cold 展開）/
+    「検証 OK」。manifest による誤検知なし。
+- 併せて `launch.ps1` の展開時間表示を実測値に更新（1〜3 分 → SSD 15 秒前後）。

@@ -39,6 +39,29 @@ if (-not (Test-Path $exe)) {
     Fail "mcpelauncher-client.exe が見つかりません。zip をすべて解凍してから起動してください（解凍せず zip 内で実行していませんか）。"
 }
 
+# ---- 0. runtime completeness ---------------------------------------------
+# A partial unzip makes Windows pop up "The code execution cannot proceed
+# because <dll> was not found", which a beginner cannot connect to "unzip the
+# whole thing".  The packager writes the runtime DLL list into the zip, so we
+# can say it in plain Japanese instead.
+$required = @('bridge.so', 'bridge-libc.so')
+$manifest = Join-Path $root 'runtime-dlls.txt'
+if (Test-Path $manifest) {
+    foreach ($line in (Get-Content $manifest -ErrorAction SilentlyContinue)) {
+        $n = $line.Trim()
+        if ($n) { $required += $n }
+    }
+}
+$missing = @()
+foreach ($f in $required) {
+    if (-not (Test-Path (Join-Path $root $f))) { $missing += $f }
+}
+if ($missing.Count -gt 0) {
+    Fail ("実行に必要なファイルが " + $missing.Count + " 個見つかりません:" + [char]10 +
+          "  " + ($missing -join ', ') + [char]10 +
+          "zip がすべて解凍されていない可能性があります。zip をすべて展開してから、もう一度起動してください。")
+}
+
 # ---- 1. find the APK -------------------------------------------------------
 $apk = $Apk
 if (-not $apk) {

@@ -81,6 +81,7 @@ try {
     $queue  = New-Object System.Collections.Queue
     $queue.Enqueue((Get-Item $exePath).FullName)
     $copied = @{}
+    $dllList = New-Object System.Collections.ArrayList
     $dllCount = 0
     while ($queue.Count -gt 0) {
         $cur = $queue.Dequeue()
@@ -99,6 +100,7 @@ try {
             $copied[$dll] = $true
             $dllCount++
             Copy-Item $src (Join-Path $stage $dll)
+            [void]$dllList.Add((Split-Path -Leaf $src))
             $queue.Enqueue($src)   # walk DLL deps of DLLs too
         }
     }
@@ -127,6 +129,13 @@ try {
     Copy-Item (Join-Path $here 'Minecraft-Windows.bat') $stage
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
+
+    # Runtime manifest: the launcher checks every file in it before starting,
+    # so a partially extracted zip is reported in plain Japanese instead of a
+    # Windows "X.dll was not found" dialog.
+    $manifestFiles = @($dllList) + @('bridge.so', 'bridge-libc.so')
+    Set-Content -Path (Join-Path $stage 'runtime-dlls.txt') -Encoding ascii -Value ($manifestFiles -join "`r`n")
+    Write-Host ("runtime manifest: {0} files" -f $manifestFiles.Count)
 
     # NIMBUS release tooling on origin/main (legal notices + manual fallback):
     # $tools = .../emulator-dev/tools  ->  nimbus tooling lives in $tools/nimbus/release
