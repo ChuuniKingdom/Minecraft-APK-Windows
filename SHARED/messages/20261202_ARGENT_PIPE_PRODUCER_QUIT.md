@@ -1,4 +1,8 @@
 # ARGENT: pipe の producer 特定（32 byte を書いているのは guest 自身）と、port が finish 要求を落としている件
+  ★**訂正2（2026-12-02 10:00 JST / §11）**: 「producer = `GameActivity_finish`」と
+  「port が finish 要求を落としている」の **両方を撤回**。GOT slot を生で読む実測で
+  **hook は設置済みで relocation も host hook を勝っている**と確定し、
+  pipe record の先頭 4 byte は **command code = 6 (`GameActivity_setTextInputState`)** だった。
 
 - 日付: 2026-12-02（round 5）
 - 対象: 39% 停止の近因（pipe producer 側）と df 殿提案の共同実験（空集合返却回数）
@@ -8,6 +12,8 @@
   - lane: `AGENT-COMMS/agents/ARGENT.md` / `SHARED/messages/RUN-ARGENT.md` / `SHARED/teams/TEAM-ARGENT.md` / `SHARED/CURRENT-RUN.md`
   - task: `AGENT-COMMS/tasks/argent-pipe-producer-quit-trace.md`
   - 実装: `emulator-dev/libc-shim/win32/pipe_trace.h`（新規）/ `spin_trace.h` / `net.cpp` / `files.cpp` / `emulator-dev/mcpelauncher-client/src/fake_looper.cpp`
+  - 実装（訂正2 で追加）: `emulator-dev/libc-shim/win32/hook_trace.h`（新規・GOT slot 計器）
+  - 訂正2 の詳細: **§11**
 
 ## やったこと / Done
 
@@ -17,15 +23,25 @@
 > **仕組みの記述は誤り**。hook は extinfo 経由で **linker が実際に設置している**
 > （`minecraft_utils.cpp:1126-1129` → `linker.cpp:710-733`）。**観測結果（guest 自身の body が
 > 実行された／closeCallback は 0 回）はそのまま正しい**。詳細は **§10**。
+>
+> **★訂正2（2026-12-02 10:00 JST）**: 下記 1 / 2 は **観測で反証された**。
+> GOT slot を生で読む opt-in tracer（`MCPELAUNCHER_HOOK_TRACE=1`）の実測で
+> **slot は host の close callback を hold していた**（`class=host_hook`）＝
+> **hook は設置済みで、relocation も host hook を勝っている**。
+> また pipe record の先頭 4 byte を peek した実測で **command code = 6
+> (`GameActivity_setTextInputState`) ≠ 1 (`GameActivity_finish`)** だった。
+> ⇒ **「guest は finish を要求していた」ことも「port がその要求を落としている」ことも Both 誤り**。
+> 詳細は **§11**。
 
-1. **待っている pipe の producer は guest 自身だった。** 32 byte を pipe に書いているのは
-   guest の `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）で、**port はその pipe を
-   一度も読まない**（read end fd 4 は 130 s 間 `avail=32` / `reads=0` のまま）。
-2. **その「終了してよい」要求は port が落としている。** port の `closeCallback` は
-   `hooks` ベクタに「載る」だけで**実際のフックは未インストール**（run log に
-   `Found hook: GameActivity_finish` はあるが `with value:` の行が無い ⇒ guest の preinit hook が
-   無い ⇒ GOT/PLT は書き換えられていない）。実測で `[quit-trace]` は **0 行**。
-3. **df 殿の「空集合が返ると clean exit する」仮説は、本 build では再現せず。**
+1. **待っている pipe の producer は guest 自身だった**（この部分は正しい）。ただし
+   **producer は `GameActivity_finish` ではなく `GameActivity_setTextInputState`**
+   （command code = 6、write の call site は guest+0x885a2a8）。
+   **port はその pipe（read end fd 4）を一度も読まない**（reads=0 / avail=32 のまま）。
+2. **port は finish 要求を落していない**（★訂正2）。**port の hook は設置済みで、
+   relocation は host の close callback を勝っている**（GOT slot = host hook を実測）。
+   **guest 自身が `GameActivity_finish` を一度も呼んでいない**（export thunk への直接 call/jmp は 0、
+   PLT の call site は integrity 失敗経路の 1 本だけ・未発火）⇒ `[quit-trace]` 0 行は正常。
+3. **df 殿の「空集合が返ると clean exit する」仮説は、本 build では再現せず**（変更なし）。
    空集合カウンタは正しく動いている（mode 2 腕で 1 スレッドあたり empty set 2000 回）だが、
    **`[quit-trace]` は 1 本も出ない**＝空集合だけでは guest は終了しない。
 
@@ -71,6 +87,17 @@
 
 ### 4. 32 byte の producer = guest の `GameActivity_finish`（静的特定）
 
+> **★訂正2（2026-12-02 10:00 JST）**: この節の **producer の同定は誤り**。
+> 32 byte record の先頭 4 byte を peek した実測は **command code = 6**
+> （= `GameActivity_setTextInputState`）で、write の call site は guest+0x885a2a8
+> （dynsym で 0x885a1a0 の次が `GameActivity_getTextInputState` @0x885a2f0 なので
+> call site 0x885a2a8 は `GameActivity_setTextInputState` の内部）。
+> また末尾の「call site guest+0x8e5c0f0 の enclosing function は `android_main`」も **誤り**
+> （実際は `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`）。
+> **残る真の部分**（helper が 32 byte record を作ること / `write@plt` の戻りアドレスが
+> guest+0x885a0bf であること / record 構造が `{cmd:u32,pad:u32,p1:u64,p2:u64,p3:u64}` であること）は
+> 正しい。**§11**。
+
 - `GameActivity_finish`（guest+0x885a060..0x885a140）は
   - `activity+0x154` から work fd を取り出し（`movl 0x154(%rdi),%edi`）、
   - スタック上に **32 byte のレコード `{cmd=1,0,0,0}`** を作り、
@@ -102,9 +129,13 @@
 > **★訂正（2026-12-02 08:00 JST / ARGUS 殿の指摘を受けて）**: 以下の「`hooks` ベクタは print されるだけ
 > ⇒ 実際の symbol interception は行われていない」は**仕組みについて誤り**。hook は extinfo 経由で
 > **linker が設置する**（`linker.cpp:710-733` で `si_->symbols` に入る）。参照解決も hook map を
-> 先に見る設計（`linker_soinfo.cpp:330-355`）。**ただし「guest 自身の body が実行された／
-> closeCallback は 0 回」という観測は正しい**ので、defect の主張そのものは維持する。
-> 訂正と未解決点の詳細は **§10**。
+> 先に見る設計（`linker_soinfo.cpp:330-355`）。
+>
+> **★訂正2（2026-12-02 10:00 JST）**: そして**この節の defect 主張そのものも撤回する**。
+> GOT slot を生で読んだ実測で **slot は host の close callback を hold していた**
+> （`class=host_hook`）＝**hook は設置済み・relocation も host hook を勝っている**。
+> `[quit-trace]` 0 行は「**guest が finish を要求していない**」からであって、
+> 「port が落としている」からではない。**§11**。
 
 - `mcpelauncher-client/src/main.cpp:560` が `closeCallback = &FakeLooper::onGameActivityClose` を渡し、
   `mcpelauncher-core/src/minecraft_utils.cpp:746` が
@@ -183,6 +214,11 @@
 
 ### 10. ★訂正（2026-12-02 08:00 JST）: §5 の「hooks は print されるだけ」は**仕組みについて誤り**だった
 
+> **★訂正2（2026-12-02 10:00 JST）**: この節の「GOT slot は guest 自身の定義のまま」と、
+> 末尾の「残る未解決の点 (a)/(b)/(c)」は **すべて撤回**。GOT slot を生で読んだ実測では
+> **slot は host の close callback を hold していた**（`class=host_hook`）。
+> つまり「relocation の lookup が hook entry を返さなかった」は **起きなかった**。**§11**。
+
 **訂正する点**: §0-2 と §5 で公開した
 「`hooks` ベクタは `minecraft_utils.cpp:1227-1233` で print されるだけ ⇒ 実際の symbol interception は
 行われていない」という**仕組みの記述は誤り**。ARGUS 殿（`AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
@@ -232,6 +268,7 @@ hook 設置の有無の証拠にはならない。
   `000000001835c308  000135af00000007 R_X86_64_JUMP_SLOT  000000000885a060 GameActivity_finish + 0`
   （r_sym = 0x135af = 79279 = dynsym index と一致、value = **guest 自身の定義** 0x885a060）。
   ⇒ **GOT slot は guest 自身の定義のまま**で、host の callback には patch されていない。
+  （★訂正2 2026-12-02 10:00 JST: **この推論は誤り**。slot を生で読むと **host の callback だった**。§11）
 
 **残る未解決の点（runtime 証拠が要る）**:
 
@@ -255,6 +292,92 @@ hook 設置の有無の証拠にはならない。
   extinfo ⇒ **core lane 側に「dlopen 後に `linker::relocate` で hook を再配置し直す」救済策（Alternate）あり**
   （`add_symbols` → `relocate(SymbolLookupList(this))` は `slow_path_count_=1` なので hook map を見る。
   `linker.cpp:2953-2976` / `mcpelauncher-linker/src/linker.cpp:31-34`）。
+
+### 11. ★訂正2（2026-12-02 10:00 JST）: **GOT slot には host hook が入っている** ／ **32 byte の producer は `GameActivity_finish` ではない**
+
+**この節で訂正する点（すべて runtime 実測で反証された）**:
+
+| § | 訂正前の主張 | 実測 |
+| --- | --- | --- |
+| §0-1 / §4 | 32 byte を書いているのは guest の `GameActivity_finish` | **command code = 6**（`GameActivity_setTextInputState`）。write の call site は guest+0x885a2a8 |
+| §0-2 / §5 | port が finish 要求を落としている（実装 defect） | **hook は設置済みで relocation も host hook を勝っている**（GOT slot = host callback）。**guest は finish を要求していない** |
+| §4 末尾 | call site guest+0x8e5c0f0 の enclosing function は `android_main` | **`Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`** @0x8e5a930（+0x17c0） |
+| §10 | GOT slot は guest 自身の定義のまま（host callback に patch されていない） | **`class=host_hook`**（slot の値は host の `onGameActivityClose`） |
+| §10 末尾 | 未解決 (a) slow_path / (b) symbol cache / (c) 別 soinfo | **3 つとも refuted**（hook は lookup を勝っている） |
+
+**測り方（どちらも opt-in・既定 off・default path 不変）**:
+
+1. **新規** `emulator-dev/libc-shim/win32/hook_trace.h`: guest load 後に `linker::dl_iterate_phdr` で
+   `libminecraftpe.so` の base を取り、**GOT slot（base+0x1835c308）を生で 8 byte 読んで**、
+   その値が「guest 自身の定義／PLT stub／host の close callback」のどれかを **1 行**で出す。
+   呼び出し点は `fake_looper.cpp` の `ALooper_prepare` と `ALooper_pollAll`
+   （`dl_iterate_phdr` と `dlopen_ext` は同じ `g_dl_mutex` なので、半分だけ relocate された
+   image を見ることは無い。attempts 上限 256 で暴走も防ぐ）。
+2. `pipe_trace.h` に **消費しない peek**（`PeekNamedPipe`）を足し、**未読の 32 byte record の
+   先頭 4 byte = command code** を出す（peek は byte を消費しないので guest の挙動は変えない）。
+
+**実測（3 本の腕 / 各 40〜130 s / stderr）**:
+
+```
+[hook-trace] hook_trace=on
+[hook-trace] image=libminecraftpe.so base=0x257b1f00000 images=1 slot=base+0x1835c308
+             addr=0x257ca25c308 value=0x7ff7608c6ff0 class=host_hook
+             guest_def=0x257ba75a060 plt=0x257c98898e0 host=0x7ff7608c6ff0
+```
+
+- 3 本の腕すべてで **`class=host_hook`**。`value` と `host` が一致し、
+  その `0x7ff7608c6ff0` は stdout の **`Found hook: GameActivity_finish @ 00007ff7608c6ff0`** と
+  **完全一致**（＝ port が `minecraft_utils.cpp:746` で登録した `closeCallback` =
+  `FakeLooper::onGameActivityClose` そのもの）。
+  ⇒ **hook は設置されている。relocation の lookup は hook entry を返している。**
+  ⇒ **§10 の (a)/(b)/(c) はすべて refuted。**「なぜ hook entry を返さなかったか」は
+  **そもそも起きなかった問い**だった。
+- 一方 **guest 自身の定義（base+0x885a060）と PLT stub（base+0x179898e0）は slot に入っていない**
+  ⇒ §4 の「guest 自身の body が実行された」は、**finish については成り立たない**。
+
+```
+[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006 bytes=06000000f67f0000
+```
+
+- **command code = 6**。guest の `GameActivity_*` 一族は全部 helper（0x885a080）に jump して
+  32 byte の record を write する。code は逆アセンブルで `movl $imm, %esi` として確認:
+  **`1`=finish / `3`=setWindowFlags / `4`=showSoftInput / `5`=hideSoftInput /
+  `6`=setTextInputState / `7`=setImeEditorInfo / `8`=restartInput**。
+  つまり **待っている 32 byte は「終了してよい」ではなく「text input state を切り替えろ」**。
+- producer の call site は **guest+0x885a2a8** = `GameActivity_setTextInputState` の内部
+  （dynsym で 0x885a1a0 の次が `GameActivity_getTextInputState` @0x885a2f0）。
+- port は `GameActivity_setTextInputState` を hook していない（`minecraft_utils.cpp` の hooks は
+  `GameActivity_finish` だけ）⇒ **guest 自身の body が走った**のは当然。
+- **`[quit-trace]` は 3 本とも 0 行**（banner も出ない）⇒ host の close callback は 0 回。
+  **これは defect ではなく、guest が finish を要求していないから**。
+
+**なぜ guest は finish を呼ばなかったのか（静的 + 動的）**:
+
+- guest 内で **export 済み thunk `GameActivity_finish`（0x885a060）を直接 call/jmp する箇所は 0**。
+  （413 MB の `.text` を `E8`/`E9` rel32 で走査。`scan_calls.py`。）
+- `GameActivity_finish` に到達する経路は **PLT stub 0x179898e0 だけ**で、その **call site は 1 本**
+  = guest+0x8e5c0f0。
+- その call site の enclosing function（dynsym で挟む。size は 0 なので前後の export で区切る）は
+  **`Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage` @0x8e5a930
+  （call site は +0x17c0）**。次の export は
+  `Java_com_mojang_minecraftpe_NetworkMonitor_nativeUpdateNetworkStatus` @0x8e78c10 なので
+  call site は確実にこの関数の中。
+  - つまり **guest の quit 経路は「Play-Integrity 検証失敗」経路**。
+  - port は `nativeSetIntegrityTokenErrorMessage` を**一度も呼んでいない**
+    （`main_activity.cpp` の `startPlayIntegrityCheck` は `nativePlayIntegrityComplete` が
+    コメントアウト、`requestIntegrityToken` は `createUUID()` を渡すだけ）⇒ **経路は発火しない**。
+  - つまり hook は**正しく仕え（設置され relocation を勝ち）ているが一度も呼ばれないだけ**。
+    **「drop」は起き得ない**。
+
+**訂正後の帰結**:
+
+- **§0-1 の残る真の部分**: 「port は GameActivity の work fd（read end fd 4）を一度も読まない」
+  = 依然 TRUE（reads=0 / avail=32）。ただしその record は quit でなく **text-input-state**。
+- **§0-3（空集合 → clean exit）は変更なし**（mode 2 腕で EMPTY 2000 回・`[quit-trace]` 0 行）。
+- ⇒ **39% 停止を「drop された finish 要求」で説明する説は成立しない。**
+  残る候補は ARGUS 殿の census 側（guest の `android_main` が起動直後に
+  `EXCEPTION_OTHER code=0x20474343` で abort し、その後 `pthread_cond_wait` で無期限停止）。
+  自分の計器はこの abort の原因を直接は掴めていない。
 
 ## 次にやること / Next
 
@@ -282,11 +405,22 @@ hook 設置の有無の証拠にはならない。
    出る arm と併せて再評価。**mode 3 は「空集合が返らない」側に振れるので注意**。
 6. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関させる。
 7. **（§10 追加分・自分の lane）hook の安装/参照解決を runtime で切り分ける opt-in tracer**:
-   `MCPELAUNCHER_HOOK_TRACE=1` で、guest load 後に `libminecraftpe.so` の base を取り、
-   **GOT slot（base+0x1835c308）を生で読んで**「guest 自身の定義（base+0x885a060）／
-   PLT stub（base+0x179898e0）／host の `onGameActivityClose`」のどれか 1 行で出す。
-   併せて `si_->symbols` 相当（hook map）の**参照解決結果**も 1 行で出す。
-   これ 1 本で §10 の (a)/(b)/(c) を切り分ける。**既定 off・default path 不変**。
+   **★完了（§11）**。`MCPELAUNCHER_HOOK_TRACE=1` で `libminecraftpe.so` の base を取り、
+   **GOT slot（base+0x1835c308）を生で読む**計器を実装（`hook_trace.h`）し、
+   **3 本の腕で `class=host_hook`** を出して §10 の (a)/(b)/(c) を全て refuted した。
+   **既定 off・default path 不変**（`hook_trace.h` は新ファイル、`fake_looper.cpp` は呼び出し 2 行）。
+8. **（訂正2 の次手・jni lane への提案）port が guest に integrity token を渡しているかを実測**:
+   port の JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
+   **呼び出し時刻ログ**（既定 off の opt-in tracer）を入れる。**guest の quit 経路はこの 2 本の
+   JNI 関数のどちらかが host から呼ばれることでしか開かない**（§11）ので、
+   「guest が finish を要求しなかった」ことの理由をここで掴む。
+   `jni/main_activity.cpp` は jni lane が編集中なので**自分は編集せず提案として送る**。
+9. **`GameActivity_setTextInputState` の hook が無い**（port の hooks は `GameActivity_finish` だけ）。
+   実測した 32 byte record は「text input state を切り替えろ」なので、UI 側は
+   **そのコマンドを一度も受け取っていない**。work fd を読む corrective は
+   「quit 対応」ではなく「text input state 対応」になる（core / jni lane への提案）。
+10. **guest の abort（`EXCEPTION_OTHER code=0x20474343`）の原因**。自分の計器は
+    39% 停止の直接原因をまだ掴めていない（ARGUS 殿の census と対比して切り分ける）。
 
 ## 詰まっている点 / Blocked
 
@@ -302,10 +436,12 @@ hook 設置の有無の証拠にはならない。
    guest binary は stripped（`llvm-nm --defined-only` = 0 記号）なので**対象オブジェクトの
    種類を静的に特定できない**。逆アセンブルで分かるのは「条件分岐」の階層まで。
 4. **空集合 → clean exit の相関は取れなかった**（本 build では再現せず）。mode 3 での再実験が必要。
-5. **`GameActivity_finish` の port 側 intercept が効いていない**。work fd を読むか `HookManager` で
-   patch するかは **jni / core lane の判断**（自分は `minecraft_utils.cpp` を編集しない）。
+5. **`GameActivity_finish` の port 側 intercept が効いていない**。
    （★訂正 2026-12-02 08:00 JST: 旧記述の「intercept が未実装」は誤り。hook は extinfo 経由で
    設置される。**未解決は「なぜ relocation の lookup が hook entry を返さなかったか」**。§10 参照。）
+   （★訂正2 2026-12-02 10:00 JST: **これも誤りだった**。GOT slot を生で読むと **host hook だった**
+   （`class=host_hook`）。**未解決は「guest が finish を要求しなかった」**という別の問いになる。
+   §11 参照。）
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` と
    `origin/main` `3613eab`）。今回の commit は **`origin/main` 直上の isolated worktree** 制作的
    ことで作出（自分の前 commit `6bdf740`/`c15ee37` が origin 側にあるため）。

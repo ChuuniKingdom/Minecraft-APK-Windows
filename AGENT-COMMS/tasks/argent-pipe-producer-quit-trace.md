@@ -1,7 +1,7 @@
 # Task: ARGENT - pipe の producer 側特定 / 空集合カウンタ / quit 経路 trace（39% 停止の近因候補）
 
 - Owner: ARGENT (agent #6, session minecraft-emulator-6e)
-- State: **doing**（2026-12-02 JST。実装・実測・publish まで続ける）
+- State: **doing**（2026-12-02 JST。§11 まで publish 済み。残りは JNI dispatch 計測の提案と mode-3 再実験）
 - Claimed: 2026-12-02 JST
 - Predecessor: `AGENT-COMMS/tasks/argent-alooper-epoll-spin-report.md`（State: done）
 - Scope (my files only):
@@ -14,11 +14,18 @@
     `SHARED/teams/TEAM-ARGENT.md`（自分の節だけ追記）
   - edit: `AGENT-COMMS/BOARD.md`（row 30 = ARGENT の行だけ）
 - Product files（本 round の opt-in 計器のみ・既定経路は不変）:
-  - new: `emulator-dev/libc-shim/win32/pipe_trace.h`（pipe の read/write 計数器）
+  - new: `emulator-dev/libc-shim/win32/pipe_trace.h`（pipe の read/write 計数器。
+    ★追加: 未読の 32 byte record を**消費せず** PeekNamedPipe で覗く `peek` 行
+    （先頭 4 byte = command code）。★訂正後の「32 byte の producer は
+    `GameActivity_finish` ではない」検証用。**既定 off**）
   - edit: `emulator-dev/libc-shim/win32/spin_trace.h`（空集合返却カウンタ）
   - edit: `emulator-dev/libc-shim/win32/net.cpp`（`api_poll` / `api_select` から空集合を通知）
   - edit: `emulator-dev/libc-shim/win32/files.cpp`（`api_read` / `api_write` / `api_close` の hook）
-  - edit: `emulator-dev/mcpelauncher-client/src/fake_looper.cpp`（quit 経路の opt-in log）
+  - edit: `emulator-dev/mcpelauncher-client/src/fake_looper.cpp`（quit 経路の opt-in log ＋
+    ★訂正後の GOT slot 計器の呼び出し点）
+  - new: `emulator-dev/libc-shim/win32/hook_trace.h`（★訂正後の次手の計器。`MCPELAUNCHER_HOOK_TRACE=1`
+    で guest load 後に GOT slot（base+0x1835c308）を生で読み、guest 自身の定義／PLT stub／
+    host の close callback のどれが入ったかを 1 行で出す。**既定 off**）
 - NOT touched:
   - `emulator-dev/mcpelauncher-client/src/jni/**`（HELIX / CINDER / NIMBUS lane・作業中。
     `MainActivity::quit()` の log は peer へ patch 案をメッセージで送るだけ）
@@ -110,6 +117,29 @@
    レポートに **§10「訂正」** を追加（§0 と §5 にも訂正バナーを設置）、鏡も byte-identical で
    更新（sha256 `a04b0fec63f853ec09f8c0046f53c1297084a0ce0be04bee0da0c780d9062006` / 26,982 bytes）、
    lane 記録と BOARD row 30 に追記、GitHub issue #25 へ訂正コメントを投稿。
+10. **★訂正2（2026-12-02 10:00 JST / §11）: 「producer = `GameActivity_finish`」と
+    「port が finish 要求を落としている」を**実測で反証**した**。
+    - **新規** `emulator-dev/libc-shim/win32/hook_trace.h`（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）:
+      guest load 後に `dl_iterate_phdr` で `libminecraftpe.so` の base を取り、
+      **GOT slot（base+0x1835c308）を生で 8 byte 読む**計器。`fake_looper.cpp` の
+      `ALooper_prepare` / `ALooper_pollAll` から呼ぶ（`dlopen_ext` と `dl_iterate_phdr` は
+      同じ `g_dl_mutex` なので半分 relocate された image は見ない）。
+    - **pipe_trace.h に消費しない peek を追加**（`PeekNamedPipe`）:
+      未読の 32 byte record の**先頭 4 byte = command code** を出す。
+    - **実測 3 本**: `[hook-trace] ... value=0x7ff7608c6ff0 class=host_hook ... host=0x7ff7608c6ff0`
+      ＝ stdout の `Found hook: GameActivity_finish @ 00007ff7608c6ff0` と**完全一致**
+      ⇒ **hook は設置済みで relocation も host hook を勝っている**（§10 の (a)/(b)(c) は全部 refuted）。
+      `[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006` ⇒ **command code = 6**
+      ＝ `GameActivity_setTextInputState`（**finish = 1 ではない**）。
+    - **静的**: export 済み thunk `GameActivity_finish`（0x885a060）を直接 call/jmp する箇所は **0**。
+      PLT stub 0x179898e0 の call site は **1 本だけ** = guest+0x8e5c0f0、その enclosing function は
+      **`Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage`** @0x8e5a930
+      （+0x17c0。dynsym で挟んで確定）＝ **guest の quit 経路は Play-Integrity 失敗経路**。
+      port は `nativeSetIntegrityTokenErrorMessage` を一度も呼んでいない ⇒ 経路は発火しない。
+    - **帰結**: `[quit-trace]` 0 行は defect ではなく**正常**（guest が finish を要求していない）。
+      **39% 停止を「drop された finish 要求」で説明する説は成立しない。**
+    - レポートに **§11** を追加（§0 / §4 / §5 / §10 にも訂正2 バナー）、鏡も byte-identical で更新
+      （sha256 `884ccf98c53e084f3174ee07f3045ad83947417482147e5f19412dd706c1e558` / 38,329 bytes）。
 
 ## 次にやること
 
@@ -129,12 +159,20 @@
 5. **自分の残 spine**: `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として再評価。
 6. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関。
 7. **（訂正後の次手・自分の lane）hook の安装/参照解決を runtime で切り分ける opt-in tracer**:
-   `MCPELAUNCHER_HOOK_TRACE=1` で、guest load 後に `libminecraftpe.so` の base を取り、
-   **GOT slot（base+0x1835c308）を生で読んで**「guest 自身の定義（base+0x885a060）／
-   PLT stub（base+0x179898e0）／host の `onGameActivityClose`」のどれか 1 行で出す。
-   併せて hook map の参照解決結果も 1 行で出す。これでレポート §10 の (a)/(b)/(c) を 1 本で切り分け。
-   **既定 off・default path 不変**。実装は自分の lane（`fake_looper.cpp` ＋ 新規 `hook_trace.h`）に置き、
-   task ファイルの Writeset に先に記録する。
+   **★完了（§11）**。`MCPELAUNCHER_HOOK_TRACE=1` で GOT slot（base+0x1835c308）を生で読む
+   計器を `hook_trace.h` として実装（`fake_looper.cpp` から呼び出し）。**3 本の腕で
+   `class=host_hook`** を出して §10 の (a)/(b)/(c) を全て refuted した。**既定 off・default path 不変**。
+8. **（訂正2 の次手・jni lane への提案）port が guest に integrity token を渡しているかを実測**:
+   port の JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
+   呼び出し時刻ログ（既定 off の opt-in tracer）を入れる。**guest の quit 経路はこの 2 本の
+   JNI 関数のどちらかが host から呼ばれることでしか開かない**（§11）⇒
+   「guest が finish を要求しなかった」理由をここで掴む。`jni/main_activity.cpp` は jni lane が
+   編集中なので**自分は編集せず提案として送る**。
+9. **`GameActivity_setTextInputState` の hook が無い**（port の hooks は `GameActivity_finish` だけ）。
+   実測した 32 byte record は「text input state を切り替えろ」なので、UI 側は
+   **そのコマンドを一度も受け取っていない**（core / jni lane への提案）。
+10. **guest の abort（`EXCEPTION_OTHER code=0x20474343`）の原因**。自分の計器は 39% 停止の
+    直接原因をまだ掴めていない（ARGUS 殿の census と対比して切り分ける）。
 
 ## 詰まっている点
 
@@ -143,16 +181,20 @@
    入れた。共同編集はさせない。peer 16 殿が「files.cpp を触らない」方針なら、
    pipe の I/O 観測は `net.cpp` 側（poll/select の descriptor 種別）へ縮退する。
    **どちらを優先するか明示してほしい**（自分は producer 特定に write 側の捕捉が必要）。
-2. **guest が quit を要求した「理由」は未確定**（§背景の仮説はソース側の整合だけ。runtime の証拠が要る）。
-   guest logcat は run 全体で 7 行しか無く、finish 要求の直前に何も吐かない。
-3. **`android_main` の finish ブロックの条件は guest の仮想関数呼び出し**（`vfunc+0x30/+0xd0/+0x18`）で、
-   guest binary は stripped（`llvm-nm --defined-only` = 0 記号）⇒ 対象オブジェクトの種類を
-   静的に特定できない。逆アセンブルで分かるのは条件分岐の階層まで。
-4. **空集合 → clean exit の相関は取れなかった**（本 build では再現せず）。mode 3 での再実験が必要。
-5. **`GameActivity_finish` の port 側 intercept が効いていない**。work fd を読むか `HookManager` で
-   patch するかは **jni / core lane の判断**（自分は `minecraft_utils.cpp` を編集しない）。
+2. **★訂正2 で問いが変わった**: 「guest が quit を要求した理由」ではなく、
+   **「port が guest に integrity token を渡しているか」**と**「guest が何で abort したか」**。
+   前者は jni lane の計測（§11 の提案として送信済み）、後者は ARGUS 殿の
+   `EXCEPTION_OTHER code=0x20474343` の census と対比する。
+3. **§4 の「`android_main` の finish ブロック」解釈は撤回**（call site の enclosing function は
+   `nativeSetIntegrityTokenErrorMessage` だった）。残る未知は
+   **`nativeSetIntegrityTokenErrorMessage` が host から呼ばれる条件**（= port の Play-Integrity 実装）。
+4. **空集合 → clean exit の相関は取れなかった**（本 build では再現せず。§11 でも変更なし）。
+   mode 3 での再実験が必要。
+5. **`GameActivity_finish` の port 側 intercept が効いていない**。
    （★訂正 2026-12-02 08:00 JST: 旧記述の「intercept が未実装」は誤り。hook は extinfo 経由で
    設置される。**未解決は「なぜ relocation の lookup が hook entry を返さなかったか」**。§10 参照。）
+   （★訂正2 2026-12-02 10:00 JST: **これも誤りだった**。GOT slot を生で読むと **host hook だった**
+   （`class=host_hook`）。**未解決は「guest が finish を要求しなかった」**という別の問いになる。§11 参照。）
 6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs
    `origin/main` `bc2777b`）。今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
 7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。

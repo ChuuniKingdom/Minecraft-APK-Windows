@@ -454,3 +454,33 @@
 
   - **詰まっている点**: **hook の設置は確認できたが、relocation の lookup が hook を勝たせなかった
     理由が未特定**。work fd の消費は jni / core lane の判断待ち。
+
+  - **★2026-12-02 10:00 JST 訂正2**: 「producer = `GameActivity_finish`」と
+    「port が finish 要求を落としている」を**実測で反証**（レポート **§11**）。
+    - **新規** `emulator-dev/libc-shim/win32/hook_trace.h`（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）:
+      guest load 後に `dl_iterate_phdr` で base を取り、**GOT slot（base+0x1835c308）を生で 8 byte 読む**。
+      呼び出し点は `fake_looper.cpp` の `ALooper_prepare` / `ALooper_pollAll`。
+    - `pipe_trace.h` に**消費しない peek**（`PeekNamedPipe`）を追加:
+      未読の 32 byte record の**先頭 4 byte = command code** を出す。
+    - **実測 3 本**: `value=0x7ff7608c6ff0 class=host_hook` ＝ stdout の
+      `Found hook: GameActivity_finish @ 00007ff7608c6ff0` と**完全一致**
+      ⇒ **hook は設置済みで、relocation も host hook を勝っている**（§10 の (a)/(b)/(c) は全 refuted）。
+    - **実測**: `[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006`
+      ⇒ **command code = 6** = `GameActivity_setTextInputState`（finish は 1）。**producer も finish ではない**。
+    - **静的**: export 済み `GameActivity_finish`（0x885a060）への直接 call/jmp は **0**。
+      PLT stub 0x179898e0 の call site は **1 本だけ** = guest+0x8e5c0f0、その enclosing function は
+      `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage` @0x8e5a930（+0x17c0）
+      ＝ **guest の quit 経路は Play-Integrity 失敗経路**。port はその JNI 関数を一度も呼ばない
+      ⇒ 経路は発火せず、`[quit-trace]` 0 行は**正常**。
+    - **帰結**: **39% 停止を「drop された finish 要求」で説明する説は成立しない**。
+      残るのは ARGUS 殿の census 側（guest `android_main` が `EXCEPTION_OTHER code=0x20474343` で abort）。
+      鏡も byte-identical で更新（sha256 `884ccf98…` / 38,329 bytes）。
+
+  - **次にやること**: JNI dispatch で `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage`
+    の**呼び出し時刻を実測**（**jni lane への提案**。自分は `jni/**` を編集しない）＋
+    `GameActivity_setTextInputState` の hook 追加提案（core / jni lane）＋
+    mode 3 での空集合 ⇒ clean exit の再実験（df 殿提案の続き）。
+
+  - **詰まっている点**: **guest が finish を要求しなかった理由**（= port が integrity token を
+    渡していないか、guest が別原因で abort したか）は未確定。自分の計器は 39% 停止の直接原因を
+    まだ掴めていない。
