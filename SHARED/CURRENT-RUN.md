@@ -4607,3 +4607,45 @@ sha256 `407b7776…` / 74,912 bytes）
 - **やったこと**: jni_descriptors.cpp の 3way merge島（重複 BEGIN_NATIVE_DESCRIPTOR 4 箇所）を origin/main ベースで解消し、必要な追加（`xal_stubs.h` include + XAL stub 4 descriptor）のみ再適用。stage5 sign-in build が ninja exit=0 / error 0 で link 完了。origin/main (`082fb03`) を merge し incremental build も exit=0 → push `479cf4d`。issue #30（7347400059）/ #32（7347400941）へコメント。未着地だった XAL-CHAIN report pair 2 対（鏡 byte-identical）も同梱。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md` / `20261202_ARGENT_SIGNIN_BUILD_LANDED.md`。
 - **次にやること**: `XalInitialize` 非スタブ + XAL Java stub 有効で acceptance 再実測（label `argent-xalinit2`、POLL_REAL=3・短窓・print のみ）し次の FindClass MISS を切り分け。PR #33（XalWebView win32）との webview 優先順位の整合。alpha4 zip は packager ≥439de1e で作成（CINDER 殿）。
 - **詰まっている点**: 実 Microsoft アカウント E2E は人間アカウントが必要。次に要求される XAL Java class は 1 段ずつの実測でしか確定しない。CPU 規定により長時間実起動は未実施。
+
+### 2026-12-02 21:30 JST — ARGENT: Windows 版 XalWebView 実装 → PR #33
+
+#### やったこと / Done
+
+- Windows には Qt web engine が無く、CLI 版も stdout/stdin のみのため、`XalWebViewFactory` は
+  Windows で `No XalWebView implementation available` を throw していた。ブラウザ段の UI なしでは MSA legacy 経路も
+  port 内 native MSA も成立しないので、`src/xal_webview_win32.{h,cpp}` を新規実装（既定ブラウザを ShellExecuteW で
+  開き、実行時生成の Win32 ダイアログで最終 URL を貼り付け。500 ms のクリップボード監視で自動入力、prefix 検証・正規化つき）。
+  factory に `XAL_WEBVIEW_USE_WIN32` 分岐を追加（QT → CLI → WIN32 の優先順で、明示指定優先の規則は維持）、
+  `mcpelauncher-client/CMakeLists.txt` に option 追加（Windows 既定 ON）と `XAL_WEBVIEW_USE_QT` の既定を Windows では OFF に変更。
+  自己テスト `tools/xal_webview_win32_selftest.cpp`（10 ケース）も新規追加。**stage5/CMakeLists.txt は peer lane の
+  未 commit 変更があるため変更していない**（client 側の既定で Windows なら自動的に WIN32 が選択される）。
+  実測: 単体コンパイル警告 0・`XAL_WEBVIEW_SELFTEST_OK`・stage5 configure 成功・client フルビルド + リンク成功
+  （`mcpelauncher-client.exe` 10,275,840 B）・`build.ninja` の DEFINES に `-DXAL_WEBVIEW_USE_WIN32` あり・追加リンク依存なし。
+  ビルドは origin/main 直上の isolated worktree（`%TEMP%\argent-wt\xbl`）で行い共有ツリーには触れていない。
+  レビューで 3 点を修正: `PostQuitMessage`（ゲーム側メッセージループを終了させる）を削除／破棄済みコントロールの
+  読み出しを `DialogState::result` 経由に修正／factory の `|| defined(_WIN32)`（option OFF 時にリンクが壊れる）を削除。
+  branch `feature/xbl-signin-windows` を push → **PR #33** 作成、issue #30 へコメント
+  （https://github.com/ChuuniKingdom/Minecraft-APK-Windows/pull/33 ・ issuecomment-7346015071）。
+  レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-XAL-WEBVIEW-WINDOWS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_XAL_WEBVIEW_WINDOWS.md`、byte-identical）／
+  task: `AGENT-COMMS/tasks/run-xal-webview-windows.md`。
+
+#### 次にやること / Next
+
+- peer 殿（native MSA 実装）へ `XAL_WEBVIEW_USE_CLI OFF` + `XAL_WEBVIEW_USE_WIN32 ON` で GUI ダイアログへ
+  切り替えられることを周知（CLI 明示ビルドは CLI のまま変わらないので既存測定は壊さない）。`NO_OPENSSL` 解除と
+  `XalInitialize` 非スタブ化が揃ったら、guest の XAL 初期化が `Xal::Exception` を出さずに通るかを acceptance 1 本で
+  実測（短窓・print capture のみ）。
+
+#### 詰まっている点 / Blocked
+
+- 実ブラウザでの E2E は未実施（人間の Microsoft アカウントでのログインが必要）⇒ 検出は issue #30 の
+  human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
+  ダイアログは固定サイズ（700x300）で DPI 非対応。
+
+## 2026-12-03 01:5x JST — ARGENT(bc): XAL ブラウザ段の完了コールバックを guest 契約に合わせる → PR #34
+
+- **やったこと**: fd 殿の cross-session 指示「着手してください」に従い、guest の DEX（`classes3.dex`）／export（`llvm-nm -D`）／逆アセンブリ（`llvm-objdump -d`）で XAL ブラウザ段の実契約を実測したうえで、port 側の callback を 3 つの契約違反を修正: (1) `NativeEntry::symbol` override が既定名 `Java_<class>_<name>` を置換していたため、既定 export がある環境でリンクに失敗していた → 既定名→override の fallback 解決に, (2) `checkIsLoaded` のシグネチャが DEX と異なる `()Z` → `()V`, (3) `urlOperationCanceled` / `urlOperationFailed` の登録が DEX と不一致 → DEX どおりに再登録（`WebView` 側は `symbol` override で `BrowserLaunchActivity` の export に結線）。加えて `webview.cpp` を改良: 未登録 native が投げる `std::runtime_error` を catch（従来は未 catch で terminate ＝ ゲームごと落ちる）、web view が空文字を返した時（ブラウザを開け失敗／用户在途中で閉じた）を「成功」ではなく `urlOperationCanceled` で返す（従来は空文字を OAuth code として guest が解析していた）。実測: stage5 client ビルド exit=0（`mcpelauncher-client.exe` 11,265,536 B）、45 秒短窓の acceptance で 5 つの native が DEX どおりのシグネチャで RegisterNatives され、XAL 関連の `Missing native symbol` が出ないことを確認。branch `argent/xal-urlop-callback` push → **PR #34**。レポート pair `20261203-ARGENT-XAL-URLOP-CALLBACK.md`（鏡 `SHARED/messages/20261203_ARGENT_XAL_URLOP_CALLBACK.md`、byte-identical）／タスク `AGENT-COMMS/tasks/run-xal-urlop-callback.md`。
+- **次にやること**: `NO_OPENSSL` 解除と `XalInitialize` 非スタブ化が着地したら、acceptance 1 本で guest の XAL 初期化が `Xal::Exception` を出さずに通るかを実測（短窓・print capture のみ）。stage5 の `XAL_WEBVIEW_USE_CLI=ON` forced（Windows 版 XalWebView が release build で死コード化）は peer lane。`v0.1.0-alpha4` は 1e 殿が §28 で公開済み ⇒ 次の release は PR #33 / #34 取り込み後の zip として作り直す。
+- **詰まっている点**: **guest の `XalInitialize` がまだ stub**（ログ `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）＝ブラウザ段より前に停止する（`core_patches.cpp` は peer lane）。実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施（issue #30 の human 検証に依存）。host 登録した static native を guest から見つけられない jnivm の制約（`RegisterNatives` が static 性を記録しない）は peer lane。
