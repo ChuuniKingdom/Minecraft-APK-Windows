@@ -18,6 +18,8 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../jnivm jnivm-build)
 # (stage4 also builds from jnivm alone).
 target_include_directories(baron PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../jnivm/include)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/base64 base64)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/rapidxml rapidxml)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../file-util file-util)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-common mcpelauncher-common)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../minecraft-imported-symbols minecraft-imported-symbols)
@@ -47,22 +49,24 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/filepicker filepicker)
 set(USE_SDL3_AUDIO ON CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/sdl3 sdl3)
 
+# ---- MSA stack dependencies (for Xbox Live sign-in) ----
+# msa library only (no daemon - we'll implement Windows-compatible auth in client)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/nlohmann-json nlohmann-json)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/msa msa)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemetry)
+# simpleipc, daemon-utils, msa-daemon, msa-daemon-client are Unix-only - not built on Windows
+
 # ---- lite-build switches (BETA patch series; flip OFF when ports mature) ----
-set(MCPELAUNCHER_NO_XBOXLIVE ON CACHE BOOL "" FORCE)
+set(MCPELAUNCHER_NO_XBOXLIVE OFF CACHE BOOL "" FORCE)
 set(MCPELAUNCHER_NO_DAEMON  ON CACHE BOOL "" FORCE)
 set(XAL_WEBVIEW_USE_QT      OFF CACHE BOOL "" FORCE)
+set(XAL_WEBVIEW_USE_CLI     ON CACHE BOOL "" FORCE)
 set(ENABLE_ERROR_WINDOW     OFF CACHE BOOL "" FORCE)
-# avoid find_package(OpenSSL REQUIRED); jni_support.cpp guards Ecdsa/ShaHasher with
-# the same define (verified jni_support.cpp:81-109). Flip OFF once msys2 openssl is wired.
-set(NO_OPENSSL ON CACHE BOOL "" FORCE)
-if(NOT MCPELAUNCHER_NO_DAEMON)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/simpleipc simpleipc)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/daemon-server-utils daemon-server-utils)
-endif()
-if(NOT MCPELAUNCHER_NO_XBOXLIVE)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/msa-daemon-client msa-daemon-client)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemetry)
-endif()
+# OpenSSL is wired now (msys2 clang64 libssl.a/libcrypto.a; msa already links it).
+# jni_support.cpp guards Ecdsa/EcdsaPublicKey/ShaHasher with the same define -
+# with OFF they register the guest XAL crypto surface (com/microsoft/xal/crypto/*).
+set(NO_OPENSSL OFF CACHE BOOL "" FORCE)
 
 # mcpelauncher-client\CMakeLists.txt calls git_commit_hash() from the upstream
 # manifest's cmake modules; provide a minimal stand-in for this standalone build.

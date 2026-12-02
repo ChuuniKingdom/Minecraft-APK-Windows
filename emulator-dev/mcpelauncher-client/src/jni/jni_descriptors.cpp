@@ -33,6 +33,7 @@
 #endif
 #include "securerandom.h"
 #include "android_log.h"
+#include "xal_stubs.h"
 
 using namespace FakeJni;
 
@@ -521,6 +522,21 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
 
     BEGIN_NATIVE_DESCRIPTOR(BrowserLaunchActivity){Function<&BrowserLaunchActivity::showUrl>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},
     {Function<&BrowserLaunchActivity::showUrl2>{}, "showUrl", JMethodID::PUBLIC | JMethodID::STATIC},
+    END_NATIVE_DESCRIPTOR
+
+    // XAL Java surface - see xal_stubs.h. The two host stubs need STATIC flags
+    // (guest calls them via GetStaticMethodID); the guest-native shells stay
+    // empty (RegisterNatives binds their methods from the guest).
+    BEGIN_NATIVE_DESCRIPTOR(XalInitTelemetry){Function<&XalInitTelemetry::initOneDS>{}, "initOneDS", JMethodID::PUBLIC | JMethodID::STATIC},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(XalDeviceInfo){Function<&XalDeviceInfo::GetOsVersion>{}, "GetOsVersion", JMethodID::PUBLIC | JMethodID::STATIC},
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(XalPresenceManager)
+    END_NATIVE_DESCRIPTOR
+
+    BEGIN_NATIVE_DESCRIPTOR(XalLogger)
     END_NATIVE_DESCRIPTOR
 
     // The guest calls these statically (android.util.Base64.decode,

@@ -1,9 +1,10 @@
-#include <FileUtil.h>
+#include <EnvPathUtil.h>
 #include <mcpelauncher/path_helper.h>
 #include <log.h>
 #include "xbox_live.h"
 #include "../xbox_live_helper.h"
-#include <msa/client/error.h>
+#include <fstream>
+#include <sstream>
 
 std::shared_ptr<FakeJni::JString> XboxInterop::getLocalStoragePath(std::shared_ptr<Context> context) {
     return std::make_shared<FakeJni::JString>(PathHelper::getPrimaryDataDirectory());
@@ -11,8 +12,15 @@ std::shared_ptr<FakeJni::JString> XboxInterop::getLocalStoragePath(std::shared_p
 
 std::shared_ptr<FakeJni::JString> XboxInterop::readConfigFile(std::shared_ptr<Context> context) {
     std::string str;
-    if(!FileUtil::readFile(PathHelper::findGameFile("assets/xboxservices.config"), str))
+    std::string configPath = PathHelper::findGameFile("assets/xboxservices.config");
+    std::ifstream file(configPath);
+    if (file.is_open()) {
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        str = buffer.str();
+    } else {
         str = "{}";
+    }
     return std::make_shared<FakeJni::JString>(str);
 }
 
@@ -31,10 +39,10 @@ void XboxInterop::invokeMSA(std::shared_ptr<Context> context, FakeJni::JInt requ
             [vm, requestCode](std::string const &cid, std::string const &binaryToken) {
                 ticketCallback(*vm, binaryToken, requestCode, TICKET_OK, "");
             },
-            [vm, requestCode](simpleipc::rpc_error_code code, std::string const &err) {
-                if(code == msa::client::ErrorCodes::NoSuchAccount)
+            [vm, requestCode](int code, std::string const &err) {
+                if(code == msa::client::rpc_error_codes::connection_closed)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to acquire an account.");
-                else if(code == msa::client::ErrorCodes::MustShowUI)
+                else if(code == msa::client::rpc_error_codes::must_show_ui)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to update account information.");
                 else
                     ticketCallback(*vm, "", requestCode, TICKET_UNKNOWN_ERROR, err);
@@ -53,8 +61,8 @@ void XboxInterop::invokeAuthFlow(FakeJni::JLong userPtr, std::shared_ptr<Activit
 
     XboxLiveHelper::getInstance().invokeMsaAuthFlow([vm, userPtr](std::string const &cid, std::string const &binaryToken) {
         auto cb = std::make_shared<XboxLoginCallback>(*vm, userPtr, cid, binaryToken);
-        invokeXBLogin(*vm, userPtr, binaryToken, cb); }, [vm, userPtr](simpleipc::rpc_error_code c, std::string const &) {
-        if (c == msa::client::ErrorCodes::OperationCancelled)
+        invokeXBLogin(*vm, userPtr, binaryToken, cb); }, [vm, userPtr](int c, std::string const &) {
+        if (c == msa::client::rpc_error_codes::connection_closed)
             authFlowCallback(*vm, userPtr, AUTH_FLOW_CANCEL, "");
         else
             authFlowCallback(*vm, userPtr, AUTH_FLOW_ERROR, ""); });
@@ -71,11 +79,11 @@ void XboxInterop::logCLL(std::shared_ptr<FakeJni::JString> ticket, std::shared_p
 }
 
 void XboxInterop::ticketCallback(FakeJni::Jvm const &vm, std::string const &ticket, int requestCode, int errorCode,
-                                 std::string const &error) {
+                                 std::string const &errorStr) {
     FakeJni::LocalFrame env(vm);
     auto callback = getDescriptor()->getMethod("(Ljava/lang/String;IILjava/lang/String;)V", "ticket_callback");
     auto ticketRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(ticket));
-    auto errorStrRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(error));
+    auto errorStrRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(errorStr));
     callback->invoke(env.getJniEnv(), getDescriptor().get(), ticketRef, requestCode, errorCode, errorStrRef);
 }
 

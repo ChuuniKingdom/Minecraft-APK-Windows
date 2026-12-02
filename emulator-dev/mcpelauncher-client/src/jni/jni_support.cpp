@@ -40,6 +40,7 @@
 #endif
 #include "securerandom.h"
 #include "android_log.h"
+#include "xal_stubs.h"
 #include "../settings.h"
 #include "../main.h"
 #include <thread>
@@ -170,6 +171,11 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<WebView>();
     // Minecraft 1.16.220+
     vm.registerClass<BrowserLaunchActivity>();
+    // XAL Java surface - see xal_stubs.h (guest XAL init chain requires these)
+    vm.registerClass<XalInitTelemetry>();
+    vm.registerClass<XalDeviceInfo>();
+    vm.registerClass<XalPresenceManager>();
+    vm.registerClass<XalLogger>();
 
     vm.registerClass<JBase64>();
     vm.registerClass<Arrays>();

@@ -1,12 +1,48 @@
-#include <msa/client/compact_token.h>
 #include <log.h>
-#include <FileUtil.h>
+#include <EnvPathUtil.h>
 #include <mcpelauncher/path_helper.h>
 #include <mcpelauncher/minecraft_version.h>
 #include "xbox_live_helper.h"
 #include "jni/xbox_live.h"
 
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
+
+// Helper to create directory recursively
+static void mkdirRecursive(const std::string& path) {
+    std::string current;
+    for (size_t i = 0; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == '/' || path[i] == '\\') {
+            if (!current.empty() && i > 0) {
+#ifdef _WIN32
+                _mkdir(current.c_str());
+#else
+                mkdir(current.c_str(), 0755);
+#endif
+            }
+        }
+        if (i < path.size()) {
+            current += path[i];
+        }
+    }
+}
+
+#ifdef MCPELAUNCHER_NO_DAEMON
+#include <msa/login_manager.h>
+#include <msa/simple_storage_manager.h>
+#include <msa/account_manager.h>
+#include <msa/legacy_token.h>
+#include <msa/token.h>
+#include <msa/compact_token.h>
+#include "xal_webview_factory.h"
+#else
+#include <simpleipc/client/rpc_call.h>
+#include <simpleipc/client/rpc_result.h>
 using namespace simpleipc;
+#endif
 
 XboxLiveHelper XboxLiveHelper::instance;
 
@@ -24,7 +60,13 @@ std::string XboxLiveHelper::findMsa() {
     return std::string();
 }
 
-XboxLiveHelper::XboxLiveHelper() : launcher(findMsa()), triedToCreateClient(false) {
+XboxLiveHelper::XboxLiveHelper()
+#ifdef MCPELAUNCHER_NO_DAEMON
+    : triedToCreateClient(false)
+#else
+    : launcher(findMsa()), triedToCreateClient(false)
+#endif
+{
 }
 
 msa::client::ServiceClient* XboxLiveHelper::getMsaClientOrNull() {
@@ -33,9 +75,15 @@ msa::client::ServiceClient* XboxLiveHelper::getMsaClientOrNull() {
         return client.get();
     triedToCreateClient = true;
     try {
+#ifdef MCPELAUNCHER_NO_DAEMON
+        // Windows: create local ServiceClient with data path
+        std::string dataPath = EnvPathUtil::getDataHome() + "/msa";
+        client = std::unique_ptr<msa::client::ServiceClient>(new msa::client::ServiceClient(dataPath));
+#else
         client = std::unique_ptr<msa::client::ServiceClient>(new msa::client::ServiceClient(launcher));
+#endif
     } catch(std::exception& exception) {
-        Log::error("XboxLiveHelper", "Failed to connect to the daemon: %s", exception.what());
+        Log::error("XboxLiveHelper", "Failed to create MSA client: %s", exception.what());
     }
     return client.get();
 }
@@ -43,40 +91,72 @@ msa::client::ServiceClient* XboxLiveHelper::getMsaClientOrNull() {
 msa::client::ServiceClient& XboxLiveHelper::getMsaClient() {
     auto client = getMsaClientOrNull();
     if(!client)
-        throw std::runtime_error("Could not connect to the daemon");
+        throw std::runtime_error("Could not create MSA client");
     return *client;
 }
 
 void XboxLiveHelper::invokeMsaAuthFlow(
     std::function<void(std::string const& cid, std::string const& binaryToken)> success_cb,
-    std::function<void(simpleipc::rpc_error_code, std::string const&)> error_cb) {
+    std::function<void(int, std::string const&)> error_cb) {
     auto client = getMsaClientOrNull();
     if(!client) {
-        error_cb(simpleipc::rpc_error_codes::connection_closed, "Could not connect to the daemon");
+        error_cb(1, "Could not create MSA client");
         return;
     }
+
+#ifdef MCPELAUNCHER_NO_DAEMON
+    client->pickAccount(MSA_CLIENT_ID, MSA_COBRAND_ID).call([this, success_cb, error_cb](msa::client::rpc_result<std::string> res) {
+        if(!res.success()) {
+            error_cb(res.error_code(), res.error_text());
+            return;
+        }
+        requestXblToken(res.data(), false, success_cb, error_cb);
+    });
+#else
     client->pickAccount(MSA_CLIENT_ID, MSA_COBRAND_ID).call([this, success_cb, error_cb](rpc_result<std::string> res) {
         if(!res.success()) {
             error_cb(res.error_code(), res.error_text());
             return;
         }
-
         requestXblToken(res.data(), false, success_cb, error_cb);
     });
+#endif
 }
 
+#ifdef MCPELAUNCHER_NO_DAEMON
+XboxLiveHelper::TokenCall XboxLiveHelper::requestXblToken(std::string const& cid, bool silent) {
+    return getMsaClient().requestToken(cid,
+        msa::client::SecurityScope{"user.auth.xboxlive.com", "mbi_ssl"},
+        MSA_CLIENT_ID, silent);
+}
+#else
 simpleipc::client::rpc_call<std::shared_ptr<msa::client::Token>> XboxLiveHelper::requestXblToken(std::string const& cid,
                                                                                                  bool silent) {
     return getMsaClient().requestToken(cid, {"user.auth.xboxlive.com", "mbi_ssl"}, MSA_CLIENT_ID, silent);
 }
+#endif
 
 void XboxLiveHelper::requestXblToken(std::string const& cid, bool silent,
                                      std::function<void(std::string const& cid, std::string const& binaryToken)> success_cb,
-                                     std::function<void(simpleipc::rpc_error_code, std::string const&)> error_cb) {
+                                     std::function<void(int, std::string const&)> error_cb) {
     if(!getMsaClientOrNull()) {
-        error_cb(simpleipc::rpc_error_codes::connection_closed, "Could not connect to the daemon");
+        error_cb(1, "Could not create MSA client");
         return;
     }
+
+#ifdef MCPELAUNCHER_NO_DAEMON
+    requestXblToken(cid, silent).call([cid, success_cb, error_cb](msa::client::rpc_result<std::shared_ptr<msa::client::Token>> res) {
+        if(res.success() && res.data() && res.data()->getType() == msa::client::TokenType::Compact) {
+            auto token = msa::client::token_pointer_cast<msa::client::CompactToken>(res.data());
+            success_cb(cid, token->getBinaryToken());
+        } else {
+            if(res.success())
+                error_cb(2, "Invalid token received from MSA service");
+            else
+                error_cb(res.error_code(), res.error_text());
+        }
+    });
+#else
     requestXblToken(cid, silent).call([cid, success_cb, error_cb](rpc_result<std::shared_ptr<msa::client::Token>> res) {
         if(res.success() && res.data() && res.data()->getType() == msa::client::TokenType::Compact) {
             auto token = msa::client::token_pointer_cast<msa::client::CompactToken>(res.data());
@@ -88,6 +168,7 @@ void XboxLiveHelper::requestXblToken(std::string const& cid, bool silent,
                 error_cb(res.error_code(), res.error_text());
         }
     });
+#endif
 }
 
 void XboxLiveHelper::initCll(std::string const& cid) {
@@ -99,8 +180,8 @@ void XboxLiveHelper::initCll(std::string const& cid) {
     std::string iKey = "P-XBL-T" + std::to_string(0);  // TODO: Get tid properly
     auto cllEvents = PathHelper::getPrimaryDataDirectory() + "cll_events";
     auto cacheDir = PathHelper::getCacheDirectory() + "cll";
-    FileUtil::mkdirRecursive(cllEvents);
-    FileUtil::mkdirRecursive(cacheDir);
+    mkdirRecursive(cllEvents);
+    mkdirRecursive(cacheDir);
     cll = std::unique_ptr<cll::EventManager>(new cll::EventManager(iKey, cllEvents, cacheDir));
     cll->addUploadStep(cllAuthStep);
     cll->setApp("A:com.mojang.minecraftpe", MinecraftVersion::getString());
@@ -111,10 +192,20 @@ std::string XboxLiveHelper::getCllMsaToken(std::string const& cid) {
     auto client = getMsaClientOrNull();
     if(!client)
         return std::string();
+
+#ifdef MCPELAUNCHER_NO_DAEMON
+    auto token = client->requestToken(cid,
+        msa::client::SecurityScope{"vortex.data.microsoft.com", "mbi_ssl"},
+        MSA_CLIENT_ID, true).call();
+    if(!token.success() || !token.data() || token.data()->getType() != msa::client::TokenType::Compact)
+        return std::string();
+    return msa::client::token_pointer_cast<msa::client::CompactToken>(token.data())->getBinaryToken();
+#else
     auto token = client->requestToken(cid, {"vortex.data.microsoft.com", "mbi_ssl"}, MSA_CLIENT_ID, true).call();
     if(!token.success() || !token.data() || token.data()->getType() != msa::client::TokenType::Compact)
         return std::string();
     return msa::client::token_pointer_cast<msa::client::CompactToken>(token.data())->getBinaryToken();
+#endif
 }
 
 void XboxLiveHelper::setJvm(FakeJni::Jvm* vm) {

@@ -57,8 +57,15 @@ void CorePatches::install(void* handle) {
     // See the comment above.
     void* xalInitialize = linker::dlsym(handle, "XalInitialize");
     if(xalInitialize != nullptr) {
-        PatchUtils::patchReturnZero(xalInitialize);
-        Log::info("CorePatches", "Stubbed guest XalInitialize - Xbox Live is unavailable on this port");
+        // Opt-in measurement arm (ARGENT, 2026-12-02): let the guest initialise
+        // its own XAL stack. Requires the XAL Java surface (xal_stubs.h) and
+        // NO_OPENSSL=OFF (com/microsoft/xal/crypto/* registration).
+        if(getenv("MCPELAUNCHER_XBL_GUEST_XAL") != nullptr) {
+            Log::info("CorePatches", "Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack");
+        } else {
+            PatchUtils::patchReturnZero(xalInitialize);
+            Log::info("CorePatches", "Stubbed guest XalInitialize - Xbox Live is unavailable on this port");
+        }
     } else {
         Log::warn("CorePatches", "XalInitialize not found - the guest will abort during Xbox Live init");
     }
