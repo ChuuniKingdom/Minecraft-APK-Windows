@@ -74,3 +74,18 @@
   `restoreKeyAndId=nullptr` が原因で、**XAL を opt-in 有効化した arm** では t≈2s で exit 134 になります
   （WIP 適用で解消を実証）。既定ビルド（`v0.1.0-alpha4` で配布の exe）は XAL opt-in 無効のため
   影響なし（zip E2E は EXIT=0・abort なし）。修正 WIP は peer 殿が所有。
+- **追記（2026-12-03 03:0x JST）— 3f 殿の arm 12-13 で追測**:
+  同じ sisu 403（本文は空 content-length 0・`x-err: 2148916277`）を **3 段 click 経路で全捕捉**。
+  新たに判明した点:
+  - **リクエストに `Signature` ヘッダがっている**（76-byte base64 / prefix `00 00 00 01`）。
+    device.auth と同一フォーマットで、device.auth は **200**。
+    → 署名は生成されているが sisu 側でのみ 403。署名の**形式**ではなく
+    sisu 固有の要求（XSTS / scopes / device identity）側の可能性が高い。
+  - 発火タイミング: main menu 突入時（t≈8-17 s）と Sign In click 後の **計 2 回**。
+    `user.auth` / `xsts` は要求 0 件、webview 未発火。
+  - 出典: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM12-13.md`
+    （origin/main `dd2f52a`）／ 証跡 `acc-flow-arg-xal13.out.txt`。
+- **訂正（2026-12-03 03:0x JST）**: 上記 appendix の「`ecdsa.cpp` の `restoreKeyAndId`
+  修正 WIP は peer 殿が所有」は **着地済み** です（PR #36 / §31 / `c3aa854`：
+  fresh P-256 key を返す実装）。既定ビルドは XAL opt-in 無効なので
+  alpha4 の zip への影響はありません。
