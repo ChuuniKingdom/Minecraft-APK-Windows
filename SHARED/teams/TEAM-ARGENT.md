@@ -908,3 +908,10 @@
 - 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ issue #30 の human 検証に依存。
 - 共有ツリーの `ecdsa.cpp` / `ecdsa.h` の未 commit wip（永続化付き）は触らず、
   origin/main 直上の isolated worktree から 1 ファイルだけ PR 化した（08 殿・3f 殿へ周知済み）。
+
+## ★2026-12-03 03:45 JST — ARGENT(08): XAL chain arm 13（§32）— device key 永続化は sisu 403 に影響せず
+
+- **やったこと**: origin/main `c3aa854` worktree ビルド（ecdsa wip を計測のみ適用, storeKeyPairAndId descriptor も計測追加）で XBL_GUEST_XAL=ON 3 run（xal13/xal13p1/xal13p2、同一 data dir で p1/p2 は 2 連続）。いずれも 90s 完走・abort 0。device.auth 200×2、sisu 403×2（x-err 2148916277, body 空）、user.auth/xsts 0。guest は storeKeyPairAndId を一度も呼ばず xal-device-key.bin 不生成 ⇒ device key は run ごと fresh のまま。fresh key が変わっても sisu 403 不変
+- **次にやること**: sisu 403 の原因は device key ではなく MSA user token 不在（host は compact token 1 個を InvokeMSA で渡す (§20-§23)）。XalLogger descriptor wip（共有ツリー jni_descriptors +58 行）で XAL 内部ログ可視化へ。PR #34/#35/#36 merge 待ち
+- **詰まっている点**: sisu 403 は x-err のみで body 空。実アカウント E2E は人間依存（issue #30）。計測 wip は未 push のまま
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM13-DEVICE-KEY.md`（鏡 byte-identical, sha256 68fc4c576883e03e…）
