@@ -1,4 +1,6 @@
 #include "main_activity.h"
+#include "activity_thread.h"
+#include "android_stubs.h"
 #include "store.h"
 #include "xbox_live.h"
 #include "lib_http_client.h"
@@ -34,8 +36,8 @@
 
 using namespace FakeJni;
 
-BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT"},
-    {Field<&BuildVersion::RELEASE>{}, "RELEASE"},
+BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT", JFieldID::PUBLIC | JFieldID::STATIC},
+    {Field<&BuildVersion::RELEASE>{}, "RELEASE", JFieldID::PUBLIC | JFieldID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(PackageInfo){Field<&PackageInfo::versionName>{}, "versionName"},
@@ -53,6 +55,10 @@ BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT"
 
     BEGIN_NATIVE_DESCRIPTOR(Locale){Function<&Locale::getDefault>{}, "getDefault"},
     {Function<&Locale::toString>{}, "toString"},
+    {Function<&Locale::getLanguage>{}, "getLanguage"},
+    {Function<&Locale::getCountry>{}, "getCountry"},
+    {Function<&Locale::getVariant>{}, "getVariant"},
+    {Function<&Locale::getScript>{}, "getScript"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(UUID){Function<&UUID::randomUUID>{}, "randomUUID"},
@@ -65,14 +71,30 @@ BEGIN_NATIVE_DESCRIPTOR(BuildVersion){Field<&BuildVersion::SDK_INT>{}, "SDK_INT"
     {Function<&Context::getApplicationContext>{}, "getApplicationContext"},
     {Function<&Context::getPackageName>{}, "getPackageName"},
     {Function<&Context::getPackageManager>{}, "getPackageManager"},
+    {Function<&Context::startActivity>{}, "startActivity"},
+    {Field<&Context::INPUT_METHOD_SERVICE>{}, "INPUT_METHOD_SERVICE", JFieldID::PUBLIC | JFieldID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(ContextWrapper){Function<&ContextWrapper::getFilesDir>{}, "getFilesDir"},
     {Function<&ContextWrapper::getCacheDir>{}, "getCacheDir"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(HardwareInfo){Function<&HardwareInfo::getAndroidVersion>{}, "getAndroidVersion"},
+    BEGIN_NATIVE_DESCRIPTOR(HardwareInfo){Function<&HardwareInfo::getAndroidVersion>{}, "getAndroidVersion", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getAndroidVersionInstance>{}, "getAndroidVersion"},
     {Function<&HardwareInfo::getInstallerPackageName>{}, "getInstallerPackageName"},
+    {Function<&HardwareInfo::getSoCName>{}, "getSoCName", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getSerialNumber>{}, "getSerialNumber", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getPerformanceCoreCount>{}, "getPerformanceCoreCount", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getNumCores>{}, "getNumCores", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getNumClusters>{}, "getNumClusters", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getDeviceModelName>{}, "getDeviceModelName", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getCPUType>{}, "getCPUType", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getCPUName>{}, "getCPUName", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getCPUFeatures>{}, "getCPUFeatures", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getBoard>{}, "getBoard", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&HardwareInfo::getSignaturesHashCode>{}, "getSignaturesHashCode"},
+    {Function<&HardwareInfo::getSecureId>{}, "getSecureId"},
+    {Function<&HardwareInfo::getIsRooted>{}, "getIsRooted"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(Activity)
@@ -80,6 +102,16 @@ END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(NativeActivity)
 END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(Application){Function<&Application::getFilesDir>{}, "getFilesDir"},
+    {Function<&Application::getCacheDir>{}, "getCacheDir"},
+    END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(ActivityThread){Function<&ActivityThread::currentActivityThread>{}, "currentActivityThread", FakeJni::JMethodID::Modifiers::STATIC},
+    {Function<&ActivityThread::currentApplication>{}, "currentApplication", FakeJni::JMethodID::Modifiers::STATIC},
+    {Function<&ActivityThread::getApplication>{}, "getApplication"},
+    {Function<&ActivityThread::getSystemContext>{}, "getSystemContext"},
+    END_NATIVE_DESCRIPTOR
 
 BEGIN_NATIVE_DESCRIPTOR(NetworkMonitor)
 END_NATIVE_DESCRIPTOR
@@ -143,6 +175,62 @@ BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
     {Function<&MainActivity::getAllocatableBytes>{}, "getAllocatableBytes"},
     {Function<&MainActivity::calculateAvailableDiskFreeSpace>{}, "calculateAvailableDiskFreeSpace"},
     {Function<&MainActivity::getUsableSpace>{}, "getUsableSpace"},
+    {Function<&MainActivity::checkLicense>{}, "checkLicense"},
+    {Function<&MainActivity::vibrate>{}, "vibrate"},
+    {Function<&MainActivity::setVolume>{}, "setVolume"},
+    {Function<&MainActivity::quit>{}, "quit"},
+    {Function<&MainActivity::setKeepScreenOnFlag>{}, "setKeepScreenOnFlag"},
+    {Function<&MainActivity::setIsPowerVR>{}, "setIsPowerVR"},
+    {Function<&MainActivity::setMulticastReferenceCounting>{}, "setMulticastReferenceCounting"},
+    {Function<&MainActivity::acquireMulticast>{}, "acquireMulticast"},
+    {Function<&MainActivity::releaseMulticast>{}, "releaseMulticast"},
+    {Function<&MainActivity::initializeMulticast>{}, "initializeMulticast"},
+    {Function<&MainActivity::isMulticastHeld>{}, "isMulticastHeld"},
+    {Function<&MainActivity::setFileDialogCallback>{}, "setFileDialogCallback"},
+    {Function<&MainActivity::setSecureStorageKey>{}, "setSecureStorageKey"},
+    {Function<&MainActivity::getSecureStorageKey>{}, "getSecureStorageKey"},
+    {Function<&MainActivity::requestStoragePermission>{}, "requestStoragePermission"},
+    {Function<&MainActivity::initiateUserInput>{}, "initiateUserInput"},
+    {Function<&MainActivity::openAndroidAppSettings>{}, "openAndroidAppSettings"},
+    {Function<&MainActivity::buyGame>{}, "buyGame"},
+    {Function<&MainActivity::displayDialog>{}, "displayDialog"},
+    {Function<&MainActivity::deviceIdCorrelationStart>{}, "deviceIdCorrelationStart"},
+    {Function<&MainActivity::copyToPickedFile>{}, "copyToPickedFile"},
+    {Function<&MainActivity::updateLocalization>{}, "updateLocalization"},
+    {Function<&MainActivity::supportsTTSLanguage>{}, "supportsTTSLanguage"},
+    {Function<&MainActivity::startTextToSpeech>{}, "startTextToSpeech"},
+    {Function<&MainActivity::stopTextToSpeech>{}, "stopTextToSpeech"},
+    {Function<&MainActivity::setTTSLanguage>{}, "setTTSLanguage"},
+    {Function<&MainActivity::isTextToSpeechInProgress>{}, "isTextToSpeechInProgress"},
+    {Function<&MainActivity::isTTSInstalled>{}, "isTTSInstalled"},
+    {Function<&MainActivity::isTTSEnabled>{}, "isTTSEnabled"},
+    {Function<&MainActivity::setCachedDeviceId>{}, "setCachedDeviceId"},
+    {Function<&MainActivity::saveScreenshot>{}, "saveScreenshot", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&MainActivity::postScreenshotToFacebook>{}, "postScreenshotToFacebook", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&MainActivity::getAccessToken>{}, "getAccessToken"},
+    {Function<&MainActivity::getProfileName>{}, "getProfileName"},
+    {Function<&MainActivity::getProfileId>{}, "getProfileId"},
+    {Function<&MainActivity::getClientId>{}, "getClientId"},
+    {Function<&MainActivity::getLegacyDeviceID>{}, "getLegacyDeviceID"},
+    {Function<&MainActivity::getClipboardText>{}, "getClipboardText"},
+    {Function<&MainActivity::getPlatformStringVar>{}, "getPlatformStringVar"},
+    {Function<&MainActivity::getAPIVersion>{}, "getAPIVersion"},
+    {Function<&MainActivity::getSystemService>{}, "getSystemService"},
+    {Function<&MainActivity::getWindow>{}, "getWindow"},
+    {Function<&MainActivity::getUserInputString>{}, "getUserInputString"},
+    {Function<&MainActivity::getUserInputStatus>{}, "getUserInputStatus"},
+    {Function<&MainActivity::getTotalSpace>{}, "getTotalSpace"},
+    {Function<&MainActivity::getDebugMemoryInfo>{}, "getDebugMemoryInfo"},
+    {Function<&MainActivity::getTimeFromProcessStart>{}, "getTimeFromProcessStart"},
+    {Function<&MainActivity::getLowMemoryThreshold>{}, "getLowMemoryThreshold"},
+    {Function<&MainActivity::getKeyboardHeight>{}, "getKeyboardHeight"},
+    {Function<&MainActivity::getIsRunningInBrowserStack>{}, "getIsRunningInBrowserStack"},
+    {Function<&MainActivity::isTablet>{}, "isTablet"},
+    {Function<&MainActivity::hasBuyButtonWhenInvalidLicense>{}, "hasBuyButtonWhenInvalidLicense"},
+    {Function<&MainActivity::initializeCrashManager>{}, "initializeCrashManager"},
+    {Function<&MainActivity::initializeAppExitInfoHelper>{}, "initializeAppExitInfoHelper"},
+    {Function<&MainActivity::getThermalMonitor>{}, "getThermalMonitor"},
+    {Function<&MainActivity::getBatteryMonitor>{}, "getBatteryMonitor"},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(TextInputState)
@@ -154,6 +242,7 @@ BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
     {FakeJni::Field<&TextInputState::composingRegionEnd>{}, "composingRegionEnd", FakeJni::JFieldID::PUBLIC },
     END_NATIVE_DESCRIPTOR
     BEGIN_NATIVE_DESCRIPTOR(TextInputConnection)
+    {FakeJni::Constructor<TextInputConnection>{}},
     {FakeJni::Function<&TextInputConnection::setState>{}, "setState", FakeJni::JMethodID::PUBLIC },
     {FakeJni::Function<&TextInputConnection::setSoftKeyboardActive>{}, "setSoftKeyboardActive", FakeJni::JMethodID::PUBLIC },
     {FakeJni::Function<&TextInputConnection::restartInput>{}, "restartInput", FakeJni::JMethodID::PUBLIC },
@@ -163,6 +252,8 @@ BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
     {FakeJni::Function<&JGameActivity::finish>{}, "finish", FakeJni::JMethodID::PUBLIC },
     {FakeJni::Function<&JGameActivity::setWindowFlags>{}, "setWindowFlags", FakeJni::JMethodID::PUBLIC },
     {FakeJni::Function<&JGameActivity::setImeEditorInfoFields>{}, "setImeEditorInfoFields", FakeJni::JMethodID::PUBLIC },
+    {FakeJni::Function<&JGameActivity::getWindowInsets>{}, "getWindowInsets", FakeJni::JMethodID::PUBLIC },
+    {FakeJni::Function<&JGameActivity::getWaterfallInsets>{}, "getWaterfallInsets", FakeJni::JMethodID::PUBLIC },
     END_NATIVE_DESCRIPTOR
     
     BEGIN_NATIVE_DESCRIPTOR(CharBuffer)
@@ -190,15 +281,23 @@ END_NATIVE_DESCRIPTOR
 BEGIN_NATIVE_DESCRIPTOR(StoreListener)
 END_NATIVE_DESCRIPTOR
 
-BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JLong>{}},
+BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){NativeStoreListenerCtor{}}, // ARGENT atfix11: records lastCreated
+    {FakeJni::Function<&NativeStoreListener::onStoreInitialized>{}, "onStoreInitialized", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onPurchaseCanceled>{}, "onPurchaseCanceled", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&NativeStoreListener::onPurchaseFailed>{}, "onPurchaseFailed", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onPurchasePending>{}, "onPurchasePending", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onPurchasePlatformStoreFailed>{}, "onPurchasePlatformStoreFailed", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onPurchaseSuccessful>{}, "onPurchaseSuccessful", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onQueryProductsFail>{}, "onQueryProductsFail", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&NativeStoreListener::onQueryProductsSuccess>{}, "onQueryProductsSuccess", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&NativeStoreListener::onQueryPurchasesFail>{}, "onQueryPurchasesFail", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&NativeStoreListener::onQueryPurchasesSuccess>{}, "onQueryPurchasesSuccess", FakeJni::JMethodID::PUBLIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(Purchase){FakeJni::Field<&Purchase::mProductId>{}, "mProductId", FakeJni::JFieldID::PUBLIC},
     {FakeJni::Field<&Purchase::mReceipt>{}, "mReceipt", FakeJni::JFieldID::PUBLIC},
     {FakeJni::Field<&Purchase::mPurchaseActive>{}, "mPurchaseActive", FakeJni::JFieldID::PUBLIC},
+    {FakeJni::Field<&Purchase::mPlatformPurchaseId>{}, "mPlatformPurchaseId", FakeJni::JFieldID::PUBLIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(Product){FakeJni::Field<&Product::mId>{}, "mId", FakeJni::JFieldID::PUBLIC},
@@ -218,6 +317,7 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
     {FakeJni::Function<&Store::getExtraLicenseData>{}, "getExtraLicenseData", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&Store::queryProducts>{}, "queryProducts", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&Store::purchase>{}, "purchase", FakeJni::JMethodID::PUBLIC},
+    {FakeJni::Function<&Store::purchaseGame>{}, "purchaseGame", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&Store::acknowledgePurchase>{}, "acknowledgePurchase", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&Store::queryPurchases>{}, "queryPurchases", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&Store::destructor>{}, "destructor", FakeJni::JMethodID::PUBLIC},
@@ -228,8 +328,9 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
     {FakeJni::Function<&ExtraLicenseResponseData::getRetryAttempts>{}, "getRetryAttempts", FakeJni::JMethodID::PUBLIC},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(StoreFactory){Function<&StoreFactory::createGooglePlayStore>{}, "createGooglePlayStore"},
-    {Function<&StoreFactory::createAmazonAppStore>{}, "createAmazonAppStore"},
+    BEGIN_NATIVE_DESCRIPTOR(StoreFactory){Constructor<StoreFactory>{}},
+    {Function<&StoreFactory::createGooglePlayStore>{}, "createGooglePlayStore", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&StoreFactory::createAmazonAppStore>{}, "createAmazonAppStore", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
 // T81bd 2026-11-29: XboxInterop/XboxLocalStorage definitions live in xbox_live.cpp,
@@ -244,7 +345,7 @@ BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JL
     {Function<&XboxInterop::logCLL>{}, "LogCLL"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(XboxLocalStorage){Function<&XboxLocalStorage::getPath>{}, "getPath"},
+    BEGIN_NATIVE_DESCRIPTOR(XboxLocalStorage){Function<&XboxLocalStorage::getPath>{}, "getPath", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 #endif
 
@@ -415,6 +516,7 @@ BEGIN_NATIVE_DESCRIPTOR(HTTPResponse){Function<&HTTPResponse::getStatus>{}, "get
     // methods, GetStaticMethodID then cannot resolve them and the call
     // silently returns null.
     BEGIN_NATIVE_DESCRIPTOR(JBase64){Function<&JBase64::decode>{}, "decode", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Field<&JBase64::DEFAULT>{}, "DEFAULT", JFieldID::PUBLIC | JFieldID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(Arrays){Function<&Arrays::copyOfRange>{}, "copyOfRange", JMethodID::PUBLIC | JMethodID::STATIC},
@@ -439,17 +541,154 @@ BEGIN_NATIVE_DESCRIPTOR(Signature){Function<&Signature::initVerify>{}, "initVeri
     {Function<&KeyFactory::generatePublic>{}, "generatePublic"},
     END_NATIVE_DESCRIPTOR
 
-    BEGIN_NATIVE_DESCRIPTOR(FMOD){Function<&FMOD::checkInit>{}, "checkInit"},
-    {Function<&FMOD::supportsAAudio>{}, "supportsAAudio"},
-    {Function<&FMOD::supportsLowLatency>{}, "supportsLowLatency"},
-    {Function<&FMOD::getAssetManager>{}, "getAssetManager"},
+    BEGIN_NATIVE_DESCRIPTOR(FMOD){Function<&FMOD::checkInit>{}, "checkInit", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&FMOD::supportsAAudio>{}, "supportsAAudio", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&FMOD::supportsLowLatency>{}, "supportsLowLatency", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&FMOD::getAssetManager>{}, "getAssetManager", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&FMOD::getAudioDevices>{}, "getAudioDevices", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
     BEGIN_NATIVE_DESCRIPTOR(AssetManager)
 END_NATIVE_DESCRIPTOR
 
-BEGIN_NATIVE_DESCRIPTOR(AndroidJniHelperMultiplayer){Function<&AndroidJniHelperMultiplayer::createUUID>{}, "createUUID"},
+BEGIN_NATIVE_DESCRIPTOR(AndroidJniHelperMultiplayer){Function<&AndroidJniHelperMultiplayer::createUUID>{}, "createUUID", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidJniHelperMultiplayer::getDefaultLanguage>{}, "getDefaultLanguage", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidJniHelperMultiplayer::executeWebRequest>{}, "executeWebRequest", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&AndroidJniHelperMultiplayer::getBufferFromFile>{}, "getBufferFromFile", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
 
-BEGIN_NATIVE_DESCRIPTOR(EventTracerHelperMultiplayer){Function<&EventTracerHelperMultiplayer::getPlayFabEventCommonFields>{}, "getPlayFabEventCommonFields"},
+BEGIN_NATIVE_DESCRIPTOR(EventTracerHelperMultiplayer){Function<&EventTracerHelperMultiplayer::getPlayFabEventCommonFields>{}, "getPlayFabEventCommonFields", JMethodID::PUBLIC | JMethodID::STATIC},
     END_NATIVE_DESCRIPTOR
+
+// NOTE: instance fields are deliberately NOT registered on AgsdkConfig.
+// The port creates the Config object via NewObject, which yields a plain
+// jnivm::Object, and the instance-property getter does
+// dynamic_cast<AgsdkConfig*>(obj) -> throws "Invalid Reference, Unexpected
+// Type" -> unhandled C++ exception (0xC0000409). An unregistered field
+// lookup safely degrades to "Invoked Unknown Field Getter" (returns 0).
+BEGIN_NATIVE_DESCRIPTOR(AgsdkConfig){Constructor<AgsdkConfig>{}},
+    END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(HashMap)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(Intent)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(IBinder)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(View){Function<&View::getWindowToken>{}, "getWindowToken"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(Window){Function<&Window::getDecorView>{}, "getDecorView"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(Insets){Constructor<Insets>{}},
+    {Field<&Insets::left>{}, "left", JFieldID::PUBLIC},
+    {Field<&Insets::right>{}, "right", JFieldID::PUBLIC},
+    {Field<&Insets::top>{}, "top", JFieldID::PUBLIC},
+    {Field<&Insets::bottom>{}, "bottom", JFieldID::PUBLIC},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(WindowInsetsCompatType){Function<&WindowInsetsCompatType::statusBars>{}, "statusBars", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::navigationBars>{}, "navigationBars", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::captionBar>{}, "captionBar", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::ime>{}, "ime", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::systemBars>{}, "systemBars", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::systemGestures>{}, "systemGestures", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::mandatorySystemGestures>{}, "mandatorySystemGestures", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::tappableElement>{}, "tappableElement", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&WindowInsetsCompatType::displayCutout>{}, "displayCutout", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(LocaleList){Function<&LocaleList::size>{}, "size"},
+    {Function<&LocaleList::isEmpty>{}, "isEmpty"},
+    {Function<&LocaleList::get>{}, "get"},
+    {Function<&LocaleList::getDefault>{}, "getDefault", JMethodID::PUBLIC | JMethodID::STATIC},
+    {Function<&LocaleList::getEmptyLocaleList>{}, "getEmptyLocaleList", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+
+// Same instance-field caveat as AgsdkConfig (see note there): field entries
+// are omitted on purpose; only the ctor and the locale methods are hooked.
+BEGIN_NATIVE_DESCRIPTOR(Configuration){Constructor<Configuration>{}},
+    {Function<&Configuration::getLocales>{}, "getLocales"},
+    {Function<&Configuration::setLocales>{}, "setLocales"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(MotionEvent){Function<&MotionEvent::getAction>{}, "getAction"},
+    {Function<&MotionEvent::getActionButton>{}, "getActionButton"},
+    {Function<&MotionEvent::getAxisValue>{}, "getAxisValue"},
+    {Function<&MotionEvent::getButtonState>{}, "getButtonState"},
+    {Function<&MotionEvent::getClassification>{}, "getClassification"},
+    {Function<&MotionEvent::getDeviceId>{}, "getDeviceId"},
+    {Function<&MotionEvent::getDownTime>{}, "getDownTime"},
+    {Function<&MotionEvent::getEdgeFlags>{}, "getEdgeFlags"},
+    {Function<&MotionEvent::getEventTime>{}, "getEventTime"},
+    {Function<&MotionEvent::getFlags>{}, "getFlags"},
+    {Function<&MotionEvent::getHistorySize>{}, "getHistorySize"},
+    {Function<&MotionEvent::getHistoricalEventTime>{}, "getHistoricalEventTime"},
+    {Function<&MotionEvent::getHistoricalAxisValue>{}, "getHistoricalAxisValue"},
+    {Function<&MotionEvent::getMetaState>{}, "getMetaState"},
+    {Function<&MotionEvent::getPointerCount>{}, "getPointerCount"},
+    {Function<&MotionEvent::getPointerId>{}, "getPointerId"},
+    {Function<&MotionEvent::getRawX>{}, "getRawX"},
+    {Function<&MotionEvent::getRawY>{}, "getRawY"},
+    {Function<&MotionEvent::getSource>{}, "getSource"},
+    {Function<&MotionEvent::getToolType>{}, "getToolType"},
+    {Function<&MotionEvent::getXPrecision>{}, "getXPrecision"},
+    {Function<&MotionEvent::getYPrecision>{}, "getYPrecision"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(KeyEvent){Function<&KeyEvent::getAction>{}, "getAction"},
+    {Function<&KeyEvent::getDeviceId>{}, "getDeviceId"},
+    {Function<&KeyEvent::getDownTime>{}, "getDownTime"},
+    {Function<&KeyEvent::getEventTime>{}, "getEventTime"},
+    {Function<&KeyEvent::getFlags>{}, "getFlags"},
+    {Function<&KeyEvent::getKeyCode>{}, "getKeyCode"},
+    {Function<&KeyEvent::getMetaState>{}, "getMetaState"},
+    {Function<&KeyEvent::getModifiers>{}, "getModifiers"},
+    {Function<&KeyEvent::getRepeatCount>{}, "getRepeatCount"},
+    {Function<&KeyEvent::getScanCode>{}, "getScanCode"},
+    {Function<&KeyEvent::getSource>{}, "getSource"},
+    {Function<&KeyEvent::getUnicodeChar>{}, "getUnicodeChar"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(DateTimeHelper){Function<&DateTimeHelper::Is24HourTimeFormat>{}, "Is24HourTimeFormat", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(AchievementsClient)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(PlayGames){Function<&PlayGames::getAchievementsClient>{}, "getAchievementsClient", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(HttpResponseMultiplayer){Function<&HttpResponseMultiplayer::getStatusCode>{}, "getStatusCode"},
+    {Function<&HttpResponseMultiplayer::getResponseBody>{}, "getResponseBody"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(BrazeManager){Function<&BrazeManager::setBrazeID>{}, "setBrazeID"},
+    {Function<&BrazeManager::isBrazeSDKDisabled>{}, "isBrazeSDKDisabled"},
+    {Function<&BrazeManager::enableBrazeSDK>{}, "enableBrazeSDK"},
+    {Function<&BrazeManager::disableBrazeSDK>{}, "disableBrazeSDK"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(AppExitInfoHelper){Function<&AppExitInfoHelper::readyForAppExitInfo>{}, "readyForAppExitInfo"},
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(CrashManager)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(ThermalMonitor)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(BatteryMonitor)
+END_NATIVE_DESCRIPTOR
+
+BEGIN_NATIVE_DESCRIPTOR(AudioDeviceInfo)
+END_NATIVE_DESCRIPTOR
+
+#ifdef MCPELAUNCHER_NO_XBOXLIVE
+BEGIN_NATIVE_DESCRIPTOR(LocalStorageStub){Function<&LocalStorageStub::getPath>{}, "getPath", JMethodID::PUBLIC | JMethodID::STATIC},
+END_NATIVE_DESCRIPTOR
+#endif

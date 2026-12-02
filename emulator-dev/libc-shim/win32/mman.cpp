@@ -46,8 +46,38 @@ SHIM_SYSV void* api_mmap(void* addr, uint64_t length, int prot, int flags, int f
     DWORD protection = protection_of(prot);
 
     if (flags & kMapAnonymous) {
-        DWORD type = MEM_RESERVE | MEM_COMMIT;
+        // Linux semantics: a PROT_NONE anonymous mapping only reserves address
+        // space and costs no commit charge. V8's process-wide pointer
+        // compression cage is exactly such a multi-GB PROT_NONE reservation
+        // (later mprotect'ed to RW as it is used); committing it up front
+        // makes VirtualAlloc hit the system commit limit and V8 aborts with
+        // "Failed to reserve virtual memory for process-wide V8 pointer
+        // compression cage".
+        const bool reserve_only = (protection == PAGE_NOACCESS);
+        const DWORD type = reserve_only ? DWORD(MEM_RESERVE) : DWORD(MEM_RESERVE | MEM_COMMIT);
+        // V8 wants the cage base 4GB-aligned. For large reservations with no
+        // hint, walk a 4GB grid so the returned base satisfies the alignment.
+        if (size >= (size_t(4) << 30) && !addr) {
+            const uint64_t align = uint64_t(4) << 30;
+            for (uint64_t cand = align; cand < (uint64_t(1) << 47); cand += align) {
+                void* r = VirtualAlloc(reinterpret_cast<void*>(cand), size, type, protection);
+                if (r) return r;
+            }
+            errno = ENOMEM;
+            return reinterpret_cast<void*>(-1);
+        }
         void* result = VirtualAlloc(addr, size, type, protection);
+        if (!result && addr) {
+            if (flags & kMapFixed) {
+                // MAP_FIXED over an already-reserved range (e.g. the guest
+                // committing inside its own PROT_NONE reservation): commit
+                // the existing reservation in place instead of failing.
+                if (VirtualAlloc(addr, size, MEM_COMMIT, protection)) return addr;
+            } else {
+                // Without MAP_FIXED, addr is only a hint.
+                result = VirtualAlloc(nullptr, size, type, protection);
+            }
+        }
         if (!result) { errno = ENOMEM; return reinterpret_cast<void*>(-1); }
         return result;
     }
@@ -85,7 +115,11 @@ SHIM_SYSV int api_mprotect(void* addr, uint64_t length, int prot) {
     DWORD old = 0;
     size_t size;
     round_up(static_cast<size_t>(length), size);
-    if (!VirtualProtect(addr, size, protection_of(prot), &old)) { errno = ENOMEM; return -1; }
+    DWORD want = protection_of(prot);
+    if (!VirtualProtect(addr, size, want, &old)) {
+        // Range may be reserved-but-not-committed (see api_mmap): commit it.
+        if (!VirtualAlloc(addr, size, MEM_COMMIT, want)) { errno = ENOMEM; return -1; }
+    }
     return 0;
 }
 

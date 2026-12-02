@@ -59,14 +59,17 @@ void HttpClientRequest::setHttpUrl(std::shared_ptr<FakeJni::JString> url) {
     // NOTE: kept unconditional on purpose - release builds are built with NDEBUG, which used to
     // silence the whole fake HTTP client and make it impossible to tell whether the guest
     // ever enters the HTTP path.
-    Log::trace("HttpClient", "URL: %s", url->asStdString().c_str());
-    curl_easy_setopt(curl, CURLOPT_URL, url->asStdString().c_str());
+    // ARGENT atfix13: the guest may pass a null url, and CURLOPT_URL does not copy
+    // the string - keep it in a member so the pointer stays valid until perform.
+    urlStr = url ? url->asStdString() : std::string();
+    Log::trace("HttpClient", "URL: %s", urlStr.c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, urlStr.c_str());
 }
 
 void HttpClientRequest::setHttpMethodAndBody(std::shared_ptr<FakeJni::JString> method,
                                              std::shared_ptr<FakeJni::JString> contentType,
                                              std::shared_ptr<FakeJni::JByteArray> body) {
-    this->method = method->asStdString();
+    this->method = method ? method->asStdString() : std::string();
     if (this->method == "GET") {
         curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     } else if (this->method == "POST") {
@@ -82,7 +85,7 @@ void HttpClientRequest::setHttpMethodAndBody(std::shared_ptr<FakeJni::JString> m
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, this->body.data());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, this->body.size());
     }
-    auto conttype = contentType->asStdString();
+    auto conttype = contentType ? contentType->asStdString() : std::string();
     if(conttype.length() && !slist_contains(header, ("Content-Type: " + conttype).c_str())) {
         header = curl_slist_append(header, ("Content-Type: " + conttype).c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
@@ -103,7 +106,7 @@ static size_t read_callback(char *ptr, size_t size, size_t nmemb, void *userdata
 }
 
 void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> method, FakeJni::JLong callHandle, std::shared_ptr<FakeJni::JString> contentType, FakeJni::JLong contentLength) {
-    this->method = method->asStdString();
+    this->method = method ? method->asStdString() : std::string();
     if (this->method == "GET") {
         curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     } else if (this->method == "POST") {
@@ -136,7 +139,7 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
     }
     header = curl_slist_append(header, ("Content-Length: " + std::to_string(contentLength)).c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
-    auto conttype = contentType->asStdString();
+    auto conttype = contentType ? contentType->asStdString() : std::string();
     if(conttype.length() && !slist_contains(header, ("Content-Type: " + conttype).c_str())) {
         header = curl_slist_append(header, ("Content-Type: " + conttype).c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
@@ -144,8 +147,13 @@ void HttpClientRequest::setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString> 
 }
 
 void HttpClientRequest::setHttpHeader(std::shared_ptr<FakeJni::JString> name, std::shared_ptr<FakeJni::JString> value) {
-    Log::trace("HttpClient", "setHttpHeader called, name: %s, value: %s", name->asStdString().c_str(), value->asStdString().c_str());
-    header = curl_slist_append(header, (name->asStdString() + ": " + value->asStdString()).c_str());
+    // ARGENT atfix13: the guest's libHttpClient.Android.so passes a null value
+    // for some headers (observed as AV at setHttpHeader+0x3f reading [null+0x50]).
+    std::string n = name ? name->asStdString() : std::string();
+    std::string v = value ? value->asStdString() : std::string();
+    Log::trace("HttpClient", "setHttpHeader called, name: %s, value: %s", n.c_str(), v.c_str());
+    std::string line = n + ": " + v;
+    header = curl_slist_append(header, line.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
 }
 
