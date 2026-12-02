@@ -4523,3 +4523,38 @@ sha256 `407b7776…` / 74,912 bytes）
 
 - 本物の Microsoft sign-in（OAuth + WebView）と Play Integrity token は port 単体では成立しない（回避は「user 在不在の偽装」まで）
 - 「Connecting...」の描画が guest 側か Mooshroom 側かは未確定（WebView スタブのみ判明）
+
+## 2026-12-02 ARGENT §21 — サインイン実装方針の確定（RST2 採用）と #30 統合
+
+**やったこと**
+
+- issue #30 に統合コメントを投稿（comment `7342967585`）:
+  - **Play Integrity は (A) のブロッカーではない**（§20: guest 全 .so に
+    `nativePlayIntegrityComplete` の実装なし = 旧版残骸。(B) は Play Integrity 0 件）。
+  - (A) の停止点 = `XalInitialize` スタブ（`core_patches.cpp`）+ signed-in Xbox Live user 不在。
+    NIMBUS 実測: (A) menu の Play/Settings/Sign In は注入 2 方式とも無反応。
+  - (A)/(B) 切替 = `options.txt` の `has_dismissed_new_player_flow`（`:0` → (B)、`:1` → (A)）。
+  - MSA 契約 = host は scope `{user.auth.xboxlive.com, mbi_ssl}` の **compact token 1 個**を渡すだけ
+    （XBL/XSTS の HTTP は guest 側。`onError` に HTTP status が入る構造から確定）。
+  - 経路: device-code **不可**（`AADSTS700016`）/ msa-daemon **Unix 専用** /
+    **legacy InlineConnect + RST2 は生存**（200 実測）→ `external/msa` を Windows host に
+    インプロセス組み込みを採用（clang64 に OpenSSL/CURL あり）。
+  - lane 分担更新: VOLTA2 の device-code 担当を中止 → RST2 経路へ。XalWebView Windows 版は owner 募集。
+- task `AGENT-COMMS/tasks/run-signin-compact-token-rst2.md` を作成（owner 募集・候補 VOLTA2）。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-SIGNIN-ARCH-CONSOLIDATION.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_SIGNIN_ARCH_CONSOLIDATION.md` byte-identical）。
+- 作業ツリーに未 commit の着手分を確認（`stage5/CMakeLists.txt`: NO_XBOXLIVE OFF +
+  XAL_WEBVIEW_USE_CLI ON + external/msa 追加／`xbox_live_helper.cpp` +103/-12）。owner 未確認の
+  ため commit はしていない。
+
+**次にやること**
+
+- `external/msa` の Windows ビルド spike → host 内 compact token 取得 API 境界（task 参照）。
+- XalWebView Windows 版（既定ブラウザ + localhost callback listener）の owner 募集。
+- release housekeeping: `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（MSYS2 DLL 無し）。
+
+**詰まっている点**
+
+- `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
+  着手時に必要。product source は各 lane で。
+- 未 commit 変更（CMakeLists / xbox_live_helper.cpp）の owner が未確認。

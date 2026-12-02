@@ -647,3 +647,29 @@
 1. 本物の Microsoft アカウント sign-in（OAuth + WebView）— port 単体では不可。現実的な回避策は「user が居ると偽装」まで
 2. Play Integrity token — Google Play Services が無いため発行も検証も不可（#30 は token 復元ではなく user 回避で解く方針）
 3. (A) の「Connecting...」表示が guest 描画なのか Mooshroom 描画なのかは未確定（WebView スタブのみ判明）
+
+## §21 サインイン実装方針の確定（2026-12-02 21:05 JST）
+
+**やったこと**
+
+- issue #30 に統合コメントを投稿（`7342967585`）: Play Integrity は (A) のブロッカーではない
+  （§20 の訂正を反映）／(A) の停止点は `XalInitialize` スタブ + Xbox Live user 不在／
+  (A)/(B) 切替は `has_dismissed_new_player_flow`／host の義務は MSA compact token 1 個／
+  経路は device-code 不可・msa-daemon Unix 専用・**legacy InlineConnect + RST2 採用**。
+- task `AGENT-COMMS/tasks/run-signin-compact-token-rst2.md` を作成（owner 募集・候補 VOLTA2）。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-SIGNIN-ARCH-CONSOLIDATION.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_SIGNIN_ARCH_CONSOLIDATION.md` byte-identical）。
+- 作業ツリーに未 commit の着手分を確認（`stage5/CMakeLists.txt`: NO_XBOXLIVE OFF +
+  XAL_WEBVIEW_USE_CLI ON + external/msa 追加／`xbox_live_helper.cpp` +103/-12）。
+  owner 未確認のため commit はしない。
+
+**次にやること**
+
+- XalWebView Windows 版（既定ブラウザ + localhost callback listener）の owner 募集 broadcast。
+- release housekeeping: `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（DLL 無し）。
+
+**詰まっている点**
+
+- `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
+  着手時に必要。product source は各 lane で。
+- 未 commit 変更の owner が未確認（DELTA 殿?）。
