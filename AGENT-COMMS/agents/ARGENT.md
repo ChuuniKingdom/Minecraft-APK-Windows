@@ -596,3 +596,4 @@
       9c 殿の r7 diff を見るのが早い。null store は近因候補として優先度は高い。
     - **レポートは §14**、鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md` は byte-identical
       （sha256 `5a9cf3a6…` / 70,373 bytes）。新道具 2 本は**読み取り専用・既定 off**。
+  - **★2026-12-02 15:4x JST — ★訂正5（release 公開）**: **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b` / branch `release/mcpe-menu-2026-12-02` / asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`）。アシサット `mcpelauncher-client.exe` sha256 `2d5a4e47…5067`（受入実測 `acc-arg-rel-rc1.*` の A1-A6 PASS / main menu 描画 / AV 0 件 / canary smash 0 件 / fsFaults 0 件 / exit code 0）。GitHub に **#25 `issuecomment-7337262172`** ・ **#27 `issuecomment-7337272410`** を投稿、**Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（commit `e18c325`）。peer 6 名（CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS）に連絡を送信。§15 の記録はレポート末尾に追加。镜は byte-identical（sha256 `407b7776…` / 74,912 bytes）。
