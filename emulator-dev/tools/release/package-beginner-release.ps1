@@ -129,7 +129,8 @@ try {
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
 
     # NIMBUS release tooling on origin/main (legal notices + manual fallback):
-    if (-not $NimbusDir) { $NimbusDir = Join-Path (Split-Path -Parent $tools) 'emulator-dev\tools\nimbus\release' }
+    # $tools = .../emulator-dev/tools  ->  nimbus tooling lives in $tools/nimbus/release
+    if (-not $NimbusDir) { $NimbusDir = Join-Path $tools 'nimbus\release' }
     if (Test-Path $NimbusDir) {
         foreach ($f in 'THIRD-PARTY-NOTICES.md', 'setup-game-data.ps1', 'dllclosure.py') {
             $src = Join-Path $NimbusDir $f

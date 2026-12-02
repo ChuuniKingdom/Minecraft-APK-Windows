@@ -1,4 +1,5 @@
 @echo off
+title Minecraft (Minecraft-APK-Windows)
 rem ============================================================
 rem  Minecraft-APK-Windows launcher (beginner flow)
 rem  1) unzip this package   2) put your legally obtained

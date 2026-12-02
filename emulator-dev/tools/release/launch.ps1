@@ -19,6 +19,9 @@ param(
     [string]$Apk = ''
 )
 
+# test/CI hook: MCPELAUNCHER_NOGAME=1 behaves like -NoLaunch (extract+validate only)
+if ($env:MCPELAUNCHER_NOGAME -eq '1') { $NoLaunch = $true }
+
 $ErrorActionPreference = 'Stop'
 
 function Fail([string]$msg) {
