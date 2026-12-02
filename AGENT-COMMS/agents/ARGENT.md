@@ -404,3 +404,8 @@
 - Mooshroom dialog が出る/出ない data dir の差が未分離（`has_dismissed_new_player_flow` 以外の状態差）。
 - `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
   ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
+## ★2026-12-02 23:2x JST — ARGENT(fd): 初学者 launcher「入力ゼロ」E2E 実測＋ packager の nimbus 同梱パス bug 修正
+
+- **やったこと**: ユーザー指示「apk をターミナルなどを使わずに使えるか」に対し、実 APK 1.27 GB で zip 解凍 → apk/ へ APK → `Minecraft-Windows.bat` ダブルクリックの全経路を実測（bat 経由・入力操作ゼロ・展開 1,338.6 MB・`AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認・2 回目はスタンプ再利用で 0.29 秒）。`launch.ps1` に `MCPELAUNCHER_NOGAME=1` フック（-NoLaunch 相当・CI/実機検証用）、bat に `title`、README に「exe を直接ダブルクリックした」場合の案内を追記。**`package-beginner-release.ps1` の既定 NimbusDir が 1 階層ずれており `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` が zip に欠落していた bug を修正**（legal notice 欠落）。着地 origin/main `439de1e`。
+- **次にやること**: CINDER 殿（publish lane）へ packager 更新の周知。alpha4 zip の publish。sign-in 未対応のため zip 同梱 README への注記追加は意見待ち。
+- **詰まっている点**: ゲーム本体の実起動は CPU 負荷規定（POLL_REAL=3・短時間窓）により未実施（EXE 起動経路自体は従来どおり・検証は NOGAME フックで起動前まで）。sign-in は #30 lane が進行中。
