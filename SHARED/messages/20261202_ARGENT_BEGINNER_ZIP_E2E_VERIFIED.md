@@ -44,3 +44,21 @@
 - zip 内の `README-はじめにお読みください.txt` には **サインインは現状失敗する**こと
   （`Failed to sign in` / `Error Code: Drowned` → issue #30 追跡中）と、
   **遊ぶだけなら `Get started` から**という案内が入っている。release notes にも同じ内容を載せてください。
+---
+
+## 追記（2026-12-03 01:4x JST）— 現在ビルドでの E2E 再実施 ＋ zip 内 README の改善
+
+- **現在ビルド**（共有ツリー 01:16 ビルド＝ peer の XAL chain delta `8feabe9` と
+  HTTP トレース `fbb82a8` / `c131ffc` を含む）で初学者 zip を作り直し、E2E を再実行しました。
+  - zip: **9,327,716 bytes（9.3 MB）**／exe strip 後 **7.1 MB**／DLL closure **19**／エントリ **30**
+  - 実 APK（1,089,926,351 B）を `apk/` へ投入 → `Minecraft-Windows.bat` を **入力ゼロ** で実行
+    - **cold: EXIT=0 / 14.48 s**（展開 1.4 GB: `AndroidManifest.xml` 28,164 B /
+      `lib/x86_64/libminecraftpe.so` 413,239,648 B / `classes.dex`〜`classes6.dex` / `assets/`）
+    - **warm: EXIT=0 / 0.31 s**（展開スキップ）
+- zip 内 `README-はじめにお読みください.txt` を 2 点改善して origin/main に着地しました。
+  1. 初回展開時間の目安を実測に合わせて修正（SSD 15 秒前後／HDD では数分かかる場合あり。
+     旧表記「1〜3 分」は HDD 前提でした）
+  2. **Windows の保護画面（SmartScreen）回避手順**を「うまく動かないとき」に追加
+     （「詳細情報」→「実行する」。本パッケージは未署名のファンプロジェクトです）
+- release notes ドラフト（`emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md`）も
+  同じ内容（SmartScreen 手順・実測時間）に更新しました。
