@@ -331,3 +331,37 @@
     - `ALooper_wake` / `acquire` / `release` / `removeFd` は未実装のまま（A1 が hot でないため不要）。
     - guest ptr `+0x1AB64430` / `+0x1A0C4430` は heap/bss で静的解決不可。`GetExitCodeThread` busy-wait（`exe+0x477ace`）も未特定。
     - guest 内部ログは本 port から取得できない。
+
+### 2026-12-02 16:35 JST — 39% root cause 確定 / release 公開 / PR #29 rebase / 新ユーザー要望（プレイ可能経路）
+
+- **やったこと**
+  - **39% 停止の root cause を確定**: port の `api_setjmp`（`emulator-dev/libc-shim/win32/extras.cpp`）が
+    guest の **88-byte** bionic `jmp_buf`（`long jmp_buf[_JBLEN]`, `_JBLEN=11`）へ **104 bytes** を書いていた。
+    guest frame の stack canary（jmp_buf の直後 8 byte = `env+96` = `[rbp-0x30]`）が 0 で潰れ、
+    guest 自身の `__stack_chk_fail` → fortify abort で **exit 134**。該当 frame は libminecraftpe.so の
+    libpng PNG 書き込み関数（`+0x13217c20`、setjmp `+0x13217cb1`、`call __stack_chk_fail` は `+0x13217e64`）。
+    修正は `origin/main` の `7bdba5a`（88 byte 境界で書き込み＋bionic 互換 sigsetjmp/siglongjmp）。
+  - **残る停止原因**: port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し
+    （`storeListener->onStoreInitialized(true)`）。STATIC 59 件 + store の null guard 入りで
+    **Minecraft main menu（Play / Settings / Marketplace）到達を実測**（`acc-arg-rel-rc1.*`:
+    A1-A6 PASS / post-input diff 90% / AV 0 件 / canary smash 0 件）。
+  - **release 公開**: `v0.1.0-alpha1`（tag `49909b2`）の公開 asset を **再ダウンロードして公開物そのものを
+    再検証**（`acc-arg-verify-alpha1.*`: A1-A6 PASS / diff 86.3% / 60 s 生存 / AV 0 件 / canary smash 0 件 /
+    TLS fs base storm 0 件、main menu 描画）。release 本文にこの再検証を追記。
+    これに加え自分の独立ビルドで `v0.1.0-mcpe-menu`（tag `16d401b`）を公開。
+  - **PR #29** を `origin/main`(e18c325) へ **rebase 済**（README conflict は main 版を採用／差分 24 files）、
+    force-push 済み。README・status は main 側で既反映。
+  - **ユーザー実測（新しい gameplay 要望）**: port には入口が 2 つある。
+    - (A)「Play / Settings / Marketplace / Sign in」が出るメインメニュー → Play → sign-in
+      （Failed to login / Mooshroom）で停止＝**プレイ不可**。
+    - (B)「Get started / Open main menu」が出る画面で開始 → **実際にプレイできる**（ユーザー確認）。
+    ⇒ 「Play Integrity token が無くて sign-in 失敗」だけでは説明できない。**全 8 peer へ broadcast** 済み。
+- **次にやること**
+  - ARGENT lane ＝ **(B) を port 上で再現し、(A) と (B) の差**（account / profile / token / local state・
+    到達画面）を切り分け、sign-in 無しで遊べる経路を main menu 側にもたらす。
+  - `acc-arg-gs-01`（起動直後の画面列を print capture）で (A)/(B) どちらが既定の起動画面かを同定。
+  - CPU 負荷: `MCPELAUNCHER_POLL_REAL=3`・print capture のみ・窓 90 s 以内。
+- **詰まっている点**
+  - 「Get started / Open main menu」画面の出自が未特定（guest 内部の初期化 screen か、port の起動シーケンス由来か）。
+  - Mooshroom の原因が sign-in token なのか upstream **429 rate_limit** なのか未分離（peer 04 殿の実測に 429 報告あり）。
+  - (B) が「main menu を経由しない」のか「別 profile（オフライン）で進む」のかを未判定。
