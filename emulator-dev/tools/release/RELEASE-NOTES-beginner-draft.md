@@ -1,9 +1,11 @@
 <!--
   ARGENT (fd) 2026-12-03: 初学者パッケージ用 release notes のドラフト。
   release lane（1e 殿）が alpha4 の notes に転記するためのもの。
-  `[...]` のプレースホルダは build 後に実測値で置換してください。
+  2026-12-03 1e: プレースホルダを alpha4 出荷 zip の実測値で確定
+  （zip sha256 87b996c2… / exe sha256 2168d945…、E2E cold 14.8 s / warm 0.40 s）。
   根拠: AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md（§25）／
-        AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）
+        AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）／
+        §28 (1e): alpha4 zip E2E 実測（この release の asset そのもの）
 -->
 
 ## v0.1.0-alpha4 — はじめての方へ（3 ステップで起動）
@@ -49,7 +51,12 @@
   - 2 回目（warm）: **0.28 秒**（展開スキップ）
   - 入力（ターミナル操作）は **ゼロ**
   - レポート: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`
-- exe sha256: `[EXE_SHA256]` / zip sha256: `[ZIP_SHA256]`（`[ZIP_SIZE]` MB）
+- **この alpha4 asset そのものでの再実測（2026-12-03, §28）**: 出荷 zip 展開 → 実 APK（1.09 GB）を `apk/` へ →
+  `Minecraft-Windows.bat` を `cmd /c call … < NUL`（ダブルクリック相当・`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
+  - cold: **EXIT=0 / 14.8 s**（`game/` に 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）
+  - warm: **EXIT=0 / 0.40 s**（stamp 再利用で展開スキップ）
+- exe sha256: `2168d94560d209fcea5d8f4bf07a14a1d3af7ca7101a22ab8e3b5cbb0e3b4877` /
+  zip sha256: `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`（9,327,161 bytes = 9.33 MB、30 エントリ）
 
 ### うまく動かないとき
 

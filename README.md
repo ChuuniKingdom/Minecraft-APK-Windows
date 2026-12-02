@@ -93,7 +93,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     **t=6.3s で Minecraft タイトル画面 → t=57.4s で GAME MODE（Survival / Creative）画面**、
     AV 0 件 / canary smash 0 件、HTTP 200（discovery・openid-configuration・keys）、
     進捗バーは読み込み完遂で画面から消滅 = 39% 固定は解消）
-- **推奨: `v0.1.0-alpha3`**（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
+- `v0.1.0-alpha3`（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
   **peer の delta を `origin/main` に着地した版**（`api_setjmp` の canary 修正 + store listener fallback +
   JNI descriptor 59 件 + HTTP null ガード + varlist walker 修正 + fortify 診断）。
   `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は巻き戻していません。
@@ -109,6 +109,19 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
+- **推奨: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、origin/main 直近 product codeの stage5 ビルド 2026-12-03 00:27 JST から `package-beginner-release.ps1` で作成）—
+  初学者向け beginner zip（exe strip 済み 7.4 MB + MSYS2 runtime DLL closure 19 + `bridge.so` / `bridge-libc.so` +
+  `mcpelauncher-pe-stack-patch.exe` + `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt` /
+  `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `apk/` プレースホルダ = 計 30 エントリ）。
+  （v0.1.0-mcpe-menu の「DLL 欠落で起動不可」問題は §26 で同じく完全版 zip に差し替え済み）
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha4.zip`**（9,327,161 B /
+    sha256 `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`、
+    `mcpelauncher-client.exe` sha256 `2168d94560d209fcea5d8f4bf07a14a1d3af7ca7101a22ab8e3b5cbb0e3b4877`）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha4
+  - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
+    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§28）: cold **EXIT=0 / 14.8 s**（`game/` へ 1.4 GB 展開、
+    `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認）、warm **EXIT=0 / 0.40 s**（stamp スキップ）
+  - 既知の残課題: alpha3 と同じ。サインインは現状失敗（issue #30）だが、遊ぶだけなら `Get started` からサインイン不要。
 
 ### cmd 11 の解決について
 
