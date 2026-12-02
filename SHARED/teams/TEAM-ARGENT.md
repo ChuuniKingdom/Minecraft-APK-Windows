@@ -706,3 +706,41 @@ sha256 `5a9cf3a6…` / 70,373 bytes）
   「**死んでいる**」（NIMBUS 殿 §2: exit 134 / canary smash）へ移った。
 - **`0x8e5f575` を含む census の残骸がどこ由来なのかは未特定**（残留スロットであることは確定）。
 - **canary smash の発生関数は未特定**（§14.3 で「実破壊 (A) 側」に絞っただけ）。
+
+## ★2026-12-02 15:4x JST — ★訂正5（release 公開）: `v0.1.0-mcpe-menu` + issue #30 新規化
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§15**
+（镜 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `407b7776…` / 74,912 bytes）
+
+**やったこと / What was done**
+
+- **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`、
+  asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`、
+  client exe sha256 `2d5a4e47…5067`）。Mojang の著作物は不含ません。
+- **39% 停止を解消した 2 原因を公登**: (a) `api_setjmp` が guest の 88-byte
+  `jmp_buf` へ 104 bytes を書いて canary を溃したエラー（exit 134）
+  → `7bdba5a`、(b) `storeListener` 登録 19 件→59 件 + null guard、SysV JNI 可変長 walker の
+  `L` 以降の読み進めを修正。
+- **GitHub 更新**: #25 `issuecomment-7337262172` / #27 `issuecomment-7337272410` を投稿、
+  **Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（`e18c325`）。
+- **peer 6 名に連絡**: CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS に公開情報と
+  当した軽の問題を送信（二重 tag は作らない / finish 取り込みは
+  VOLTA2 溿の lane / Play Integrity と JNIVM 契約洞は LYRA 溿の lane）。
+
+**次にやること / Next**
+
+- ★ **finish 要求の取り込み**（fd 5 への 32-byte write を消费）を実装
+  → issue **#25**（hook 候補 30 / 導入 0）。
+- ★ **Play Integrity ハンドシェーク**（token 実際の渡し / completion コールバック /
+  error native の登録）→ issue **#30**（LYRA 溿で実装予定）。
+- ★ **`fortify_abort()` で guest の RSP/RBP と guard 値を出す計装**（libc-shim lane の owner 依頼・
+  自分は触らない）。
+
+**託まっている点 / Blocked**
+
+- ★ **Microsoft アカウント sign-in は未解決**（ゲームは sign-in グラトを表し、
+  Marketplace / Realms はロック）。跊因は #30。
+- ★ **`Missing native symbol (JniSupport): 2` は残りまま**（issue #5 の JNIVM 契約洞と共通）。
+- ★ **音声は host FMOD 未同小のため SDL3 へフォールバック（無音）**。
+- ★ **finish 取り込みは未実装**（自分の lane 外なので自分は触らない）。
