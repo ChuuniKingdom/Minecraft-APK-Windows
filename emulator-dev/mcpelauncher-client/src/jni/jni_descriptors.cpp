@@ -281,7 +281,7 @@ END_NATIVE_DESCRIPTOR
 BEGIN_NATIVE_DESCRIPTOR(StoreListener)
 END_NATIVE_DESCRIPTOR
 
-BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){Constructor<NativeStoreListener, JLong>{}},
+BEGIN_NATIVE_DESCRIPTOR(NativeStoreListener){NativeStoreListenerCtor{}}, // ARGENT atfix11: records lastCreated
     {FakeJni::Function<&NativeStoreListener::onStoreInitialized>{}, "onStoreInitialized", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&NativeStoreListener::onPurchaseCanceled>{}, "onPurchaseCanceled", FakeJni::JMethodID::PUBLIC},
     {FakeJni::Function<&NativeStoreListener::onPurchaseFailed>{}, "onPurchaseFailed", FakeJni::JMethodID::PUBLIC},

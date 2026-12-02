@@ -1,6 +1,8 @@
 #include "store.h"
 #include <log.h>
 
+std::shared_ptr<NativeStoreListener> NativeStoreListener::lastCreated;
+
 NativeStoreListener::NativeStoreListener(FakeJni::JLong nativePtr) : nativePtr(nativePtr) {
     Log::info("Store", "NativeStoreListener ctor nativePtr=%lld", (long long)nativePtr);
 }
@@ -86,7 +88,17 @@ Store::Store(std::shared_ptr<StoreListener> storeListener, bool _hasVerifiedLice
 }
 
 std::shared_ptr<NativeStoreListener> Store::nativeListener() const {
-    return std::dynamic_pointer_cast<NativeStoreListener>(storeListener);
+    auto listener = std::dynamic_pointer_cast<NativeStoreListener>(storeListener);
+    if (!listener) {
+        // ARGENT atfix11: the guest passes a null StoreListener to
+        // StoreFactory.createGooglePlayStore, so the downcast fails and
+        // onStoreInitialized was never delivered (the 39% loading stall).
+        // Fall back to the most recently constructed NativeStoreListener.
+        listener = NativeStoreListener::lastCreated;
+        Log::info("Store", "atfix11: downcast failed (storeListener=%p), using lastCreated=%p",
+                  (void*)storeListener.get(), (void*)listener.get());
+    }
+    return listener;
 }
 
 FakeJni::JBoolean Store::receivedLicenseResponse() {

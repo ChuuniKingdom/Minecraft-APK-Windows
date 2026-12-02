@@ -68,6 +68,13 @@ public:
 
     FakeJni::JLong nativePtr;
 
+    // ARGENT atfix11: the guest constructs this via <init>(J) but passes a
+    // null StoreListener to StoreFactory.createGooglePlayStore, so the
+    // dynamic_pointer_cast<NativeStoreListener> there fails and
+    // onStoreInitialized is never delivered. Remember the most recent
+    // instance so the store can still reach the guest through it.
+    static std::shared_ptr<NativeStoreListener> lastCreated;
+
     NativeStoreListener(FakeJni::JLong nativePtr);
 
     void onStoreInitialized(bool available);
@@ -89,6 +96,17 @@ public:
     void onQueryPurchasesFail();
 
     void onQueryPurchasesSuccess(std::shared_ptr<FakeJni::JArray<Purchase>> purchases);
+};
+
+// ARGENT atfix11: replacement for Constructor<NativeStoreListener, JLong> that
+// also records the new instance in NativeStoreListener::lastCreated. Registered
+// as the "<init>" hook, same shape as Constructor<U, Args...>::ctr.
+struct NativeStoreListenerCtor {
+    static std::shared_ptr<NativeStoreListener> ctr(FakeJni::JLong nativePtr) {
+        auto self = std::make_shared<NativeStoreListener>(nativePtr);
+        NativeStoreListener::lastCreated = self;
+        return self;
+    }
 };
 
 class Store : public FakeJni::JObject {
