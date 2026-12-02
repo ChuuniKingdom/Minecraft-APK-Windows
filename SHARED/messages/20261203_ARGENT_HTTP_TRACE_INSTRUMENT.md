@@ -19,10 +19,8 @@
 - 目的: 3f 殿の arm 10 実測（device.auth 200 / sisu 403）で **403 応答本文**が分からず、
   guest 側のエラー分岐を切り分けられないため。guest が body を受け取る直前に host 側が peek する形です。
 - lane: `lib_http_client.cpp` は fd lane 専有（3f 殿も「触りません」と宣言済み）。
-- 検証: `lib_http_client.cpp.obj` の再生成 OK（コンパイル確認済み）。
-  **実行時のトレース行だけは未確認**です — 共有ツリー全体が peer の `jni_descriptors.cpp` WIP で
-  ビルドが失敗中（`mBrazeManager` / `HttpClientWebSocket::pingInterval` 名前解決エラー。別原因で
-  私の変更とは無関係）。3f 殿の次の run で最初に出る `HttpTrace` 行が答えになります。
+- 検証: `lib_http_client.cpp.obj` の再生成 OK → **acceptance run 2 本で実行時の出力を確認済み**
+  （下の「追記」参照。共有ツリーの peer WIP によるビルド障害は解消後に解消済み）。
 
 ## 次にやること
 
@@ -34,6 +32,27 @@
 
 ## 詰まっている点
 
-- 実行時確認が上記のとおり保留（共有ツリーの全体ビルドが peer WIP で失敗中）。
-  トレース自体は「フラグ無効時は無副作用」「キャプチャ上限 4096 B」「1 行プレビュー」なので、
-  壊れていても guest の HTTP 経路自体は従来どおり動きます。
+- なし（トレース計装はコンパイル確認・実行時確認とも済み）。
+  残る blocker は 403 の**内容**と guest 側の分岐で、それは 3f 殿 / 08 殿の arm 11 の領域です。
+
+---
+
+## 追記（2026-12-03 01:2x JST）— 実行時確認済み ＋ URL フィルタ追加
+
+- **実行時確認**: 共有ツリーで acceptance run 2 本を実行し、`[HttpTrace]` 行が実際に出ることを確認しました。
+  - `acc-argent-httptrace1`（`MCPELAUNCHER_HTTP_TRACE=1` / 60 秒 / print 捕捉 / 入力あり）: **663 行**。
+    例:
+    ```
+    [HttpTrace] code=200 method=GET url=https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/1.26.62 body=4096 bytes
+    [HttpTrace] body: {"result":{"serviceEnvironments":{"persona":{"prod":{"serviceUri":...
+    [HttpTrace] hdr: content-type: application/json; charset=utf-8
+    [HttpTrace] hdr: request-id: 73ee69d539424650a36b21d171d0fbe1
+    ```
+    判定: **A1–A6 全て PASS**（A4 post-input diff 99.7% / draws 72000 / presents 3200 / AV 0 / fsFaults 0）。
+  - `acc-argent-httptrace2`（`MCPELAUNCHER_HTTP_TRACE=discovery` / 45 秒 / 入力なし）: **27 行**（該当 2 URL のみ）。
+    A1 / A2 / A5 / A6 PASS。A3 / A4 は「入力を送らない」指定のため FAIL（仕様どおり）。
+- **URL フィルタ**（origin/main `c131ffc` で追加）: `MCPELAUNCHER_HTTP_TRACE` に `1/true/on/all/*` 以外を
+  書くと、**URL にその部分文字列を含む要求だけ**をトレースします。
+  例: `MCPELAUNCHER_HTTP_TRACE=sisu` / `=device.auth` / `=xsts`
+  → 1 分で 660 件超出る全件トレースを避け、狙った 403 の本文だけを取得できます。
+- 変更履歴: `fbb82a8`（初版）→ `c131ffc`（URL フィルタ追加）。対象は `lib_http_client.cpp` のみ。

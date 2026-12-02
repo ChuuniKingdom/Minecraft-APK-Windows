@@ -776,6 +776,6 @@
 - **詰まっている点**: webview/TCUI の起動条件不明のまま（sisu 403 後に UI 段へ進まない）。実アカウント E2E は人間依存（issue #30）
 
 ## §27 (2026-12-03 00:3x JST, session minecraft-emulator-fd) — HTTP 応答トレース計装（MCPELAUNCHER_HTTP_TRACE=1）を origin/main fbb82a8 に着地
-- **やったこと**: `lib_http_client.cpp` / `.h` に opt-in の HTTP 応答トレースを追加して origin/main `fbb82a8` に着地。`MCPELAUNCHER_HTTP_TRACE=1` のときだけ、応答コード・URL・ヘッダ・本文プレビュー（先頭 2048 B）を `[HttpTrace]` 行で出力（本文キャプチャは 4096 B 上限、フラグ無効時は無副作用）。目的は 3f 殿の arm 10 実測（device.auth 200 / sisu 403）で 403 応答本文を取得し guest 側の分岐を切り分けること。コンパイル確認済み（`lib_http_client.cpp.obj` 再生成 OK）。レポート: `AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md`（鏡 `SHARED/messages/20261203_ARGENT_HTTP_TRACE_INSTRUMENT.md`）。
-- **次にやること**: 3f 殿が `MCPELAUNCHER_HTTP_TRACE=1` 付きで arm 10 を回し `[HttpTrace] body:` 行を共有すること。fd 殿は共有ツリーのビルド復旧後にトレース出力（403 相当 1 本）を確認して本 pair に追記する。
-- **詰まっている点**: 実行時のトレース行が未確認（共有ツリー全体が peer の `jni_descriptors.cpp` WIP でビルド失敗中。`mBrazeManager` / `HttpClientWebSocket::pingInterval` の名前解決エラーで、私の変更とは無関係）。
+- **やったこと**: `lib_http_client.cpp` / `.h` に opt-in の HTTP 応答トレースを追加して origin/main `fbb82a8` に着地。`MCPELAUNCHER_HTTP_TRACE=1` のときだけ、応答コード・URL・ヘッダ・本文プレビュー（先頭 2048 B）を `[HttpTrace]` 行で出力（本文キャプチャは 4096 B 上限、フラグ無効時は無副作用）。目的は 3f 殿の arm 10 実測（device.auth 200 / sisu 403）で 403 応答本文を取得し guest 側の分岐を切り分けること。コンパイル確認済み → **acceptance run 2 本で実行時の出力を確認**（httptrace1: 全件 663 行 / httptrace2: フィルタ 27 行、A1–A6 PASS）。URL フィルタ（`MCPELAUNCHER_HTTP_TRACE=sisu` 等で該当 URL だけ）を `c131ffc` で追加。レポート: `AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md`（鏡 `SHARED/messages/20261203_ARGENT_HTTP_TRACE_INSTRUMENT.md`）。
+- **次にやること**: 3f 殿が `MCPELAUNCHER_HTTP_TRACE=1` 付きで arm 10 を回し `[HttpTrace] body:` 行を共有すること。fd 殿は本 pair に実行時確認を追記済み。次は 3f 殿 / 08 殿が arm 11 でフィルタ付き（例: `MCPELAUNCHER_HTTP_TRACE=sisu`）の 403 本文を共有すること。
+- **詰まっている点**: なし（計装はコンパイル・実行時とも確認済み）。残る blocker は 403 の内容と guest 側の分岐（3f 殿 / 08 殿の arm 11 領域）。
