@@ -11,6 +11,10 @@
 // this target, so it is reached by a relative path.
 #include "../../libc-shim/win32/hook_trace.h"
 
+// ARGENT 2026-12-02: opt-in trace of the guest JNI natives the port
+// registers (default off).  Same relative-path trick as hook_trace.h above.
+#include "../../libc-shim/win32/jni_native_trace.h"
+
 #include <sys/poll.h>
 
 #include <chrono>
@@ -86,6 +90,49 @@ static void hookTraceGameActivityFinish() {
                               0x885a060,   // guest's own definition
                               0x179898e0,  // guest's PLT stub
                               reinterpret_cast<const void*>(&FakeLooper::onGameActivityClose));
+}
+
+// ARGENT 2026-12-02: opt-in trace of the guest JNI natives the port
+// registers.
+//
+// MCPELAUNCHER_JNI_NATIVE_TRACE=1 -> [jni-native-trace] lines, see
+// jni_native_trace.h.  The port hands the guest's own implementation of
+// MainActivity.nativeSetIntegrityToken to RegisterNatives and does not
+// register nativeSetIntegrityTokenErrorMessage - the only guest function that
+// calls GameActivity_finish.  This probe answers at runtime whether the
+// registered native is ever called.
+//
+// The registration happens while the JVM is initialised, which is before the
+// guest calls ALooper_prepare, so the first pass normally finds it.  A short
+// retry thread covers the case where the guest reaches ALooper_prepare first.
+//
+// Default off: with the variable unset nothing below runs and the default
+// path is unchanged.
+static void jniNativeTraceIntegrityNatives() {
+    if (!argent::jniNativeTraceEnabled())
+        return;
+
+    static bool announced = false;
+    static bool retried = false;
+    if (!announced) {
+        announced = true;
+        fprintf(stderr, "[jni-native-trace] jni_native_trace=on\n");
+        fflush(stderr);
+    }
+
+    if (argent::jniNativeTraceScan("libminecraftpe.so"))
+        return;
+
+    if (retried)
+        return;
+    retried = true;
+    std::thread([]() {
+        for (int attempt = 0; attempt < 25; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (argent::jniNativeTraceScan("libminecraftpe.so"))
+                return;
+        }
+    }).detach();
 }
 
 void FakeLooper::initWindow() {
@@ -168,6 +215,7 @@ void FakeLooper::prepare() {
     // The guest library is mapped and relocated before the guest can call
     // ALooper_prepare, so the GOT slot already holds its final value here.
     hookTraceGameActivityFinish();
+    jniNativeTraceIntegrityNatives();
     jniSupport->setLooperRunning(true);
     initializeWindow();
     jniSupport->onWindowCreated((ANativeWindow *)(void *)associatedWindow.get(),
