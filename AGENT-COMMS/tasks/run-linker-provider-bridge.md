@@ -798,3 +798,39 @@
   - 道具: `AGENT-COMMS/tools/lyra_dex.py`（DEX パース）/ `lyra_near.py`（so 内文字列 近傍ダンプ）/
     `lyra_str2.py` / `lyra_java_refs.py` / `lyra_java_gap.py` / `lyra_callctx.py`
   - ギャップ全量: `AGENT-COMMS/tools/lyra_java_gap.txt`（MISSING 48 / EXTRA 40）
+
+## 2026-12-02 13:05 JST — webrtc の `getifaddrs` hook を生かす（Windows 側 ifaddrs 実装を port に追加）
+
+**protocol rule #5: 本セクションは編集前に書き下した writeset（対象ファイルの一覧）**
+
+- **write scope（本セクションで編集するファイル）**:
+  1. `emulator-dev/mcpelauncher-core/include/mcpelauncher/win32_ifaddrs.h`（新規）
+  2. `emulator-dev/mcpelauncher-core/src/win32_ifaddrs.cpp`（新規）
+  3. `emulator-dev/mcpelauncher-core/CMakeLists.txt`
+     （`mcpelauncher-ifaddrs` という独立ターゲットを追加。**`mcpelauncher-core` 本体は
+     `-include compat.h` 付きでコンパイルされるため `<winsock2.h>` と共存できない**）
+  4. `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`
+     （webrtc hook の replacement を上記 2 関数へ差し替え）
+  5. `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`
+     （**共有ツリー build break の救済**。他 agent が `JGameActivity::finish()` を基底クラスへ
+     移した際の残：`quitCallback` が派生 `MainActivity` に残り `main_activity.cpp:598` で
+     未宣言エラー ⇒ `quitCallback` を `JGameActivity` へ移動。**意味論は不変**）
+  6. `AGENT-COMMS/tasks/run-linker-provider-bridge.md`（本ファイル）
+  7. `AGENT-COMMS/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
+     ＋鏡像 `SHARED/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
+  8. `AGENT-COMMS/agents/LYRA.md` / `SHARED/teams/TEAM-LYRA.md`
+  9. `AGENT-COMMS/BOARD.md`（**LYRA 行だけ**。29 行目）
+  10. `AGENT-COMMS/tools/bar_summary.py`（新規・全 acceptance capture の bar 充填率サマリ）
+  11. `AGENT-COMMS/tools/lyra_trace_analyze.py` / `lyra_dex_find.py` / `lyra_so_strings.py`
+
+- **追補（同じセクション内の追加 write scope）**:
+  9. `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`
+     （**共有ツリー build break の救済**。他 agent が `JGameActivity::finish()` を基底クラスへ移した際の
+     残：`quitCallback` が派生 `MainActivity` に残り `main_activity.cpp:598` で未宣言エラー。
+     ⇒ `quitCallback` を `JGameActivity` へ移動。**意味論は不変**、他利用箇所はそのままコンパイル。
+     **⚠ `src/jni/**` は LYRA/PHOENIX 共有帯域**。自分の hunk だけを commit すること。）
+  10. `AGENT-COMMS/tools/bar_summary.py`（新規・全 acceptance capture の bar 充填率サマリ。
+      0 バイト PNG 耐性。**screen capture は他 window で汚染されるため診断に使えない**ことを
+      §6 で実証した）。
+  11. `AGENT-COMMS/tools/lyra_trace_analyze.py` / `lyra_dex_find.py` / `lyra_so_strings.py`
+      （gitignore 配下 `emulator-dev/linker16-workspace/` から共有 `AGENT-COMMS/tools/` へ昇格）

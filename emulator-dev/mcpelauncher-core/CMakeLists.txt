@@ -27,6 +27,22 @@ if (IS_ARMHF_BUILD AND NOT IS_64BIT)
 endif()
 
 if (WIN32)
+    # Guest-visible getifaddrs/freeifaddrs (see src/win32_ifaddrs.cpp).
+    #
+    # The guest reaches interface enumeration through webrtc::getifaddrs(),
+    # which libminecraftpe.so implements on top of Linux netlink sockets and
+    # can therefore never work on Windows; the port hooks it and points it
+    # at this implementation.
+    #
+    # It is a separate target because <winsock2.h> cannot be combined with
+    # the linker's winport socket type shims: mcpelauncher-core compiles
+    # every translation unit with -include compat.h, and that shim declares
+    # its own `struct sockaddr` / `socklen_t`, which clash with Winsock's.
+    add_library(mcpelauncher-ifaddrs STATIC src/win32_ifaddrs.cpp)
+    target_include_directories(mcpelauncher-ifaddrs PUBLIC include/)
+    target_compile_definitions(mcpelauncher-ifaddrs PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(mcpelauncher-core PUBLIC mcpelauncher-ifaddrs)
+
     # SysV shims for the OS libm (see src/win32_os_shims.cpp). The file
     # needs the SysV x87 80-bit long double so the `l` math family matches
     # the guest ABI; everything else in the target keeps the platform

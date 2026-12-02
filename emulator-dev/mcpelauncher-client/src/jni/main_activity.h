@@ -77,6 +77,12 @@ public:
     class TextInputConnection* connection;
     DEFINE_CLASS_NAME("com/google/androidgamesdk/GameActivity", NativeActivity)
     void finish();
+    // LYRA 2026-12-02: this member used to live in MainActivity, but
+    // JGameActivity::finish() (the GameActivity.finish entry the guest calls)
+    // needs it, and MainActivity derives from JGameActivity -- so it is
+    // declared in the base class.  Without the move the shared tree did not
+    // compile ("use of undeclared identifier 'quitCallback'").
+    std::function<void()> quitCallback;
     void setWindowFlags(FakeJni::JInt flags, FakeJni::JInt mask);
     void setImeEditorInfoFields(FakeJni::JInt inputType, FakeJni::JInt actionId, FakeJni::JInt imeOptions);
 };
@@ -116,7 +122,7 @@ public:
 
     std::string storageDirectory;
     TextInputHandler *textInput = nullptr;
-    std::function<void()> quitCallback;
+    // quitCallback moved to JGameActivity (see the comment there).
     GameWindow *window;
 
     int getAndroidVersion() {

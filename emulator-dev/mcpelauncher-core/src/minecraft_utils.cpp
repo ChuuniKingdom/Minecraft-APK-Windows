@@ -25,6 +25,11 @@
 #ifdef _WIN32
 #include <mcpelauncher/guest_abi.h>
 #include <mcpelauncher/win32_os_shims.h>
+// The port's own getifaddrs/freeifaddrs for the guest (the Windows libc shim
+// has none).  The header is void*-based on purpose: <winsock2.h> cannot be
+// used in this translation unit because the linker's winport socket type
+// shims, which compat.h force-includes, declare their own `struct sockaddr`.
+#include <mcpelauncher/win32_ifaddrs.h>
 // dl_phdr_info + PT_LOAD/PF_X for the canary-load patch below (the vendored
 // bionic link.h, which is on this target's private include path).
 #include <link.h>
@@ -734,6 +739,21 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
     }
 
     // Minecraft 1.16.210+ removes the symbols previously used to patch it via vtables, so use hooks instead if supplied
+    //
+    // LYRA 2026-12-02: the three names below are INERT for this guest build
+    // (Minecraft PE 1.26.62.1).  Verified against the guest's own libraries:
+    //   * "_ZN11AppPlatform*" does not occur once in any of the ten guest
+    //     .so files (the AppPlatform class exists, but only as RTTI type
+    //     names -- it is neither exported nor imported), and the guest's
+    //     AppPlatform has no showMousePointer / hideMousePointer /
+    //     setFullscreenMode member at all.
+    //   * "_ZN9Microsoft12Applications6Events19TelemetrySystemBase5startEv"
+    //     exists only in libmaesdk.so (it is *defined* there) and
+    //     libminecraftpe.so never imports it, so the hook map of
+    //     libminecraftpe.so can never be asked for that name.
+    // A hook whose name the guest never references simply never matches, so
+    // these entries are kept (they are the documented port API and cost one
+    // map insert each) but they do not -- and cannot -- fire here.
     if(showMousePointerCallback && hideMousePointerCallback) {
         hooks.emplace_back(mcpelauncher_hook_t{"_ZN11AppPlatform16showMousePointerEv", showMousePointerCallback});
         hooks.emplace_back(mcpelauncher_hook_t{"_ZN11AppPlatform16hideMousePointerEv", hideMousePointerCallback});
@@ -796,13 +816,49 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
     }
 
     // webrtc shortcut
-    auto bgetifaddrs = linker::dlsym(libc, "getifaddrs");
-    if(bgetifaddrs) {
-        hooks.emplace_back(mcpelauncher_hook_t{"_ZN3rtc10getifaddrsEPP7ifaddrs", bgetifaddrs});
+    //
+    // LYRA 2026-12-02: three independent bugs made this hook dead; all three
+    // are fixed now.
+    //
+    // 1. The mangled names must match the guest's own symbols.  The guest
+    //    exports `_ZN6webrtc10getifaddrsEPP7ifaddrs` and
+    //    `_ZN6webrtc11freeifaddrsEP7ifaddrs` (namespace `webrtc`, not `rtc`),
+    //    so the old `_ZN3rtc...` names matched nothing.  Verified against
+    //    libminecraftpe.so's .dynsym.
+    // 2. The replacement function must exist at all.  `linker::dlsym(libc,
+    //    "getifaddrs")` returned nullptr for the virtual libc.so, so *both*
+    //    hook entries were skipped and the hook vector never even carried the
+    //    name (the "Found hook:" print loop below did not show it).
+    //    getLibCSymbols() is the very map that is registered into the virtual
+    //    libc.so (main.cpp: linker::load_library("libc.so", libC)), so looking
+    //    the names up there gives the same addresses the guest would have got
+    //    from libc.so, without going through the linker's dlsym.
+    // 3. ★ The Windows libc shim has **no** getifaddrs/freeifaddrs at all:
+    //    they live in libc-shim/src/network.cpp, which is only compiled on
+    //    POSIX (libc-shim/CMakeLists.txt takes the win32/*.cpp list on
+    //    WIN32).  The port therefore supplies its own implementation
+    //    (mcpelauncher-core/src/win32_ifaddrs.cpp).
+    //
+    // Why this hook matters: the guest's own webrtc::getifaddrs is netlink
+    // based (socket(AF_NETLINK) + sendto/recvfrom), so on Windows it always
+    // fails and webrtc::BasicNetworkManager never sees a local interface --
+    // ICE would have no local candidate at all.
+    const auto& libcSyms = MinecraftUtils::getLibCSymbols();
+    auto bgetifaddrs = libcSyms.count("getifaddrs") ? libcSyms.at("getifaddrs") : nullptr;
+    auto bfreeifaddrs = libcSyms.count("freeifaddrs") ? libcSyms.at("freeifaddrs") : nullptr;
+#ifdef _WIN32
+    if(bgetifaddrs == nullptr || bfreeifaddrs == nullptr) {
+        bgetifaddrs = (void*) &mceWin32GetIfAddrs;
+        bfreeifaddrs = (void*) &mceWin32FreeIfAddrs;
     }
-    auto bfreeifaddrs = linker::dlsym(libc, "freeifaddrs");
+#endif
+    Log::info("MinecraftUtils", "webrtc hook replacements: getifaddrs=%p freeifaddrs=%p",
+              (void*) bgetifaddrs, (void*) bfreeifaddrs);
+    if(bgetifaddrs) {
+        hooks.emplace_back(mcpelauncher_hook_t{"_ZN6webrtc10getifaddrsEPP7ifaddrs", bgetifaddrs});
+    }
     if(bfreeifaddrs) {
-        hooks.emplace_back(mcpelauncher_hook_t{"_ZN3rtc11freeifaddrsEP7ifaddrs", bfreeifaddrs});
+        hooks.emplace_back(mcpelauncher_hook_t{"_ZN6webrtc11freeifaddrsEP7ifaddrs", bfreeifaddrs});
     }
     if(ReadEnvFlag("MCPELAUNCHER_DISABLE_TELEMETRY", false)) {
         hooks.emplace_back(mcpelauncher_hook_t{"_ZN9Microsoft12Applications6Events19TelemetrySystemBase5startEv", (void*)+[]() MCE_GUEST_ABI {

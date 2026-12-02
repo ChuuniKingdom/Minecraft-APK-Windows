@@ -787,3 +787,109 @@ vendored linker と guest library の供給経路（provider bridge）。
   - 道具: `AGENT-COMMS/tools/lyra_dex.py`（DEX パース）/ `lyra_near.py`（so 内文字列 近傍ダンプ）/
     `lyra_str2.py` / `lyra_java_refs.py` / `lyra_java_gap.py` / `lyra_callctx.py`
   - ギャップ全量: `AGENT-COMMS/tools/lyra_java_gap.txt`（MISSING 48 / EXTRA 40）
+
+## 2026-12-02 13:05 JST — webrtc::getifaddrs hook を実効化（Windows 版 ifaddrs を port に新規実装）／「39%→70%→39%」は **screen capture の他 window 重なりによる計測ノイズ**と確定（画像 eyeball）
+
+- **やったこと**
+  1. **★ `webrtc::getifaddrs` / `webrtc::freeifaddrs` の hook を「実際に効く」状態にした。**
+     以前の実装は Windows に `getifaddrs` が無いとみなして replacement を **null** のまま
+     hook 登録していた（`Found hook:` は出るが `Hook installed:` は 0 件）。
+     今回 **port 側 Windows 実装を新規追加**して replacement に渡した。
+     受け入れ `acc-lyra-ifaddrs` で **両 hook の install を確認**:
+     `Found hook: _ZN6webrtc10getifaddrsEPP7ifaddrs @ 00007ff72d3dae60` /
+     `_ZN6webrtc11freeifaddrsEP7ifaddrs @ 00007ff72d3db560`（hook 数 28 → 30）。
+     verdict は前回 run と同Criteria（A1/A2/A5/A6 PASS、A3/A4 FAIL、exit 134 =
+     host C++ 例外 0x20474343、既知）。
+  2. **guest 側の `webrtc::getifaddrs` は Linux netlink 実装**（`socket(AF_NETLINK)` + `sendto`/`recvfrom`）
+     ⇒ **Windows では原理的に成立しない**。PLT（JUMP_SLOT）呼び出しなので interposition が効く
+     ⇒ port 実装で差し替えるのが正解。**呼び出し元は webrtc::BasicNetworkManager の helper 1 個だけ**で、
+     今まで **ICE がローカル interface を 1 つも観測できない状態**だった。
+  3. **bionic `struct ifaddrs` の ABI を精确に再現**（size 56: `ifa_next`/`ifa_name`/`ifa_flags`/
+     `ifa_addr`/`ifa_netmask`/ **union{`ifa_broadaddr`,`ifa_dstaddr`}**/`ifa_data`）。
+     bionic 意味論: `ifa_addr`=ローカル、`ifa_netmask`=prefix 長から生成、**IPv4 は `ifa_broadaddr`、
+     IPv6 は `ifa_dstaddr` が union 1 本を共有**、`ifa_data`=NULL。
+  4. **★ Linux と Windows で AF 定数が違う（罠）**: `AF_INET`=2 は同じだが
+     **`AF_INET6` は Linux/bionic=10 / Windows=23**。guest は自分の `netinet/in.h` と照合する
+     ⇒ **guest 見える `sockaddr` には 10 を入れなければならない**。
+     実装は `kAfInet=2` / `kAfInet6=10` を自前定義して Winsock の値を上書きして渡す。
+  5. **★ 別 CMake target が必須だった**: `mcpelauncher-core` は全 TU に `-include compat.h` を強制し、
+     `compat.h` → `winport_shim.h` → `<windows.h>` が **linker 側の自前 `struct sockaddr` /
+     `socklen_t`** を宣言する ⇒ **Winsock と同じ TU では共存できない**（再定義でコンパイル不能）。
+     また `iphlpapi.h` 単独では `IP_ADAPTER_ADDRESSES` が未定義（`winsock2.h` が要る）。
+     ⇒ `add_library(mcpelauncher-ifaddrs STATIC src/win32_ifaddrs.cpp)` を **別 target** として追加
+     （`compat.h` を強制 include されないので Winsock がそのまま使える）。
+     公開ヘッダ `mcpelauncher/win32_ifaddrs.h` は **void\* ベース**にして socket ヘッダを caller に漏らさない。
+  6. **broadcast 計算を byte 単位にした**（`addrBytes[i] | ~maskBytes[i]`）:
+     `ntohl/htonl` は `ws2_32` 依存で **この target は ws2_32 をリンクしない**。
+     link-local IPv6 の scope id は `adapter->IfIndex`。
+     `getifaddrs` は **先に `*result = nullptr`**（bionic 契約）、成功 0 / 失敗 -1。
+  7. **自検**（`probe_ifaddrs/test_ifaddrs.cpp`、自分の guest-layout mirror）:
+     4 node / **family 2 と 10** / flags `0x1043`（UP|BROADCAST|RUNNING|MULTICAST）と
+     `0x49`（UP|LOOPBACK|RUNNING、broadcast 無し）/ netmask **/32・/24・/128・/8** / IPv4 broadcast 導出済み /
+     `ifa_data`=NULL。**Linux 定数で出ている**ことを確認。
+  8. **★ 共有ツリーの build break を修正**（自分の hunk ではない）:
+     `main_activity.cpp:598: error: use of undeclared identifier 'quitCallback'`。
+     他 agent が `JGameActivity::finish()` を virtual 化し body を基底クラスへ移したが
+     `quitCallback` が派生 `MainActivity` に残っていたため。
+     ⇒ `quitCallback` を `JGameActivity` へ移動（コメントで理由明記）。他利用箇所はそのままコンパイル。
+     **⚠ `src/jni/**` は LYRA/PHOENIX 共有帯域**。自分の hunk を head から消さないこと。
+  9. **★ 「39% → 70% → 39%」の真相を確定（archive 全量 census + 画像 eyeball）**:
+     - **print capture（ゲーム窓のみ）1504 枚 / 114 run**: 読値は **{0.3646, 0.3975, 0.3991, 0.4030} のみ**、
+       **0.5 超は 0 枚**（= 実 bar は一度も 70% に行っていない）。
+     - **screen capture 778 枚**: **56 枚が 0.5 超**（0.7393 / 0.7778 / 0.8462 / 0.9866 / 0.9879 / 0.9935 /
+       0.9949 / 0.9983 / 1.0000）。
+     - **~70% 台（0.7393）の 3 回**は `acc-nimbus-acc26-watchdog.shot-02/03/05-**screen**.png`
+       （「数次」と一致）。**画像を直接目視** ⇒ **Windows PowerShell のコンソール窓が
+       ゲーム窓の右半分を覆い、loading bar の右端（未充填部）が隠れていた**。
+       計測道具は可視部だけを測るため **fill 157px / frame 212px = 0.739** に膨張した
+       （真値は fill 157px / frame 396px = **0.397**）。
+     - **同一瞬間の print capture には guest 自身が描いた "39%" のテキストが写っている**。
+       ⇒ **bar は一度も 70% に行っていない。「戻った」のではなく、ずっと 39%**。
+       読値が交互に見えたのは **「ゲーム窓が全面／他 window が重なった」の撮り方の違いだけ**。
+     - 0.9879 の例も目視 ⇒ **Explorer と画像編集アプリがゲーム窓を完全に覆っていた**。
+     - ⇒ **運用ルール（チームへ）**: progress bar の数値は **必ず `-Method print`** で取り、
+       screen の読値は診断に使わない。screen が print の 2 倍以上になったら frame を捨てて再撮。
+  10. **port 側 hook 機構のコード追跡で確定**: `mcpelauncher-linker/bionic/linker/linker.cpp:710-733`
+      （"Apply hooks before loading the library"）で **relocation 前に** hook ごとに `ElfW(Sym)` を合成し
+      `si_->symbols[hook->name]` に**先勝ち**登録 ⇒ `find_symbol_by_name` は hook map を先に見る
+      ⇒ **port の hook が guest 自身の定義に勝つ**。relocation 後、`hook->value` に
+      **guest 自身の元アドレス**が write-back される。
+      ⇒ **CINDER 殿 §7b（createHook + applyHooks の追加）は不要**。
+  11. **stale hook 名を inert として確定**: AppPlatform×3 / telemetry×1 はこの guest build では発火し得ない
+      （`minecraft_utils.cpp` にコメント残置）。
+- **次にやること**
+  1. **運用ルールのチーム発信**: progress bar の数値は `-Method print` のみ採用。70% 系を報告している agent が
+     いればそれは screen 汚染である旨を明示する。
+  2. **resource pack 経路の深掘り**: `WorldResourcePackDownloader` / 新旧 client 切替条件。
+     port 側で 39% を「進める」のは本物の fix ではない（port の責務は
+     「その経路が Windows で成立する socket/HTTP を提供すること」）。
+     ⇒ **webrtc/ifaddrs は前提条件の 1 つ**。他の network primitive
+     （`getaddrinfo` / `connect` / `recv`）が本生命中ならそこが次の焦点。
+  3. **print capture をゲーム窓 PID で固定**する（他 window の重なりを構造的に排除）。
+  4. **linker lane の残り**: `hook.cpp` の `dep == nullptr → continue` の無音 continue を
+     ログ付き失敗へ。`guest_abi.cpp:379/385/411` と `fake_swappygl.cpp:113` の +1 リークは benign 記録継続。
+  5. **CINDER 殿へ §7b 撤回と webrtc 実装着を回答**（cross-session 300 字制限）。
+- **詰まっている点**
+  1. **webrtc::getifaddrs を差し替えたことで ICE が実際に到達可能な interface を見るようになったかは未検証**
+     （acceptance は停滞が継続することを示すだけで ICE の進行は見ていない）。**bar の進捗は 39% のまま**。
+  2. **bar 自体（39% で止まる）の真因は未特定**（§6 の 70% 誤測定は確定したが、
+     39% が止まる理由は guest 側の asset 取得側）。
+  3. **Windows 版 `getifaddrs` は Linux の IFF_* 完全集合を持たない**（`IFF_LOWER_UP` 等）。
+     現 guest が要求する subset のみ実装。
+  4. **`ws2_32` をリンクしていない**ので `ntohl/htonl` 不可。将来 `inet_*` が要ったら target を分ける。
+  5. **`src/jni/**` は LYRA/PHOENIX 共有帯域**。自分の hunk を head から消さないこと。
+  6. **`ReportProgress (JJJZ)V` の call handle 経路**は依然として未特定
+     （NIMBUS 殿の「Java→native なので ignore が受諾済み」説が owner sign-off 待ち）。
+- **成果物**
+  - レポート: `AGENT-COMMS/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
+    （鏡像 `SHARED/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`、byte-identical）
+  - コード: `emulator-dev/mcpelauncher-core/include/mcpelauncher/win32_ifaddrs.h`（新規）、
+    `emulator-dev/mcpelauncher-core/src/win32_ifaddrs.cpp`（新規）、
+    `emulator-dev/mcpelauncher-core/CMakeLists.txt`、
+    `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`、
+    `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`
+  - 道具: `AGENT-COMMS/tools/bar_summary.py`（新規・全 capture の bar 充填率サマリ）、
+    `AGENT-COMMS/tools/lyra_trace_analyze.py` / `lyra_dex_find.py` / `lyra_so_strings.py`（共有昇格）、
+    `emulator-dev/linker16-workspace/probe_ifaddrs/{p1.cpp,p2.cpp,test_ifaddrs.cpp}`
+  - 証拠: `emulator-dev/tools/acceptance/acc-lyra-ifaddrs.{out,err,verdict}.txt`、
+    `acc-nimbus-acc26-watchdog.shot-02-{print,screen}.png`（**70% 誤測定の実物**）
