@@ -427,3 +427,26 @@ sha256 `1B236A7C3D4B4FEA7F984ACB6A8E0325D0190BD6D06B2CB0146B44FBF25891FC` / 39,9
 2. **mode 1 の CPU 値の再現性が低い**（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
 3. `ALooper_wake` 等の未実装残件、guest ptr `+0x1AB64430` / `+0x1A0C4430` の静的解決、`GetExitCodeThread`
    busy-wait（`exe+0x477ace`）の port 内ソースは未特定のまま。
+
+---
+
+## ★2026-12-02 20:2x JST — ARGENT §22: fix23 サインイン JNI census（origin/main `5ea7b50`）
+
+**やったこと / Done**
+
+1. **fix23 ビルド完成と実測**（release `16d401b` + jnivm native dispatch `204813a` + jnivm 失敗ログ）。(A) 系 data dir で 90 秒 ui-flow run（`POLL_REAL=3`、print capture のみ、label `acc-arg-fix23-signin`）。
+2. **サインインチェーンは「Sign In 押下時」ではなく「起動時」に走る**: `FindClass MISS` 各 1 回 — `com/microsoft/xbox/idp/interop/Interop`（`xbox_live.h:10` の descriptor が stage5 の `MCPELAUNCHER_NO_XBOXLIVE ON` でビルド外＝未登録）、`.../XboxLiveAppConfig`、`.../util/HttpCall`、`com/microsoft/xboxtcui/Interop`（descriptor 無し）。`GetMethodID MISS` `PlayGames.getGamesSignInClient` ×11 ＝ Google Play Games サインインも並行試行（crash せず null 受容）。Sign In 押下後の JNI 要求は 0 件（押下でボタンはハイライト、dialog は開かない）。
+3. **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: guest 全 .so の E8 rel32 直接 call + relocation スキャンで静的参照 0 件 ⇒ 偽装 arm は不実施。真の欠落は Java クラス 4 種 + MSA token（§21 の RST2 経路）。道具: `AGENT-COMMS/tools/argent_scan_xal_calls.py`。
+4. 本 build では Mooshroom dialog は出ず (A) メニューが 90 秒生存（draw 188k+ / GL error 0 / AV 0）。
+
+**次にやること / Next**
+
+1. census を issue #30 へ投稿。
+2. jni lane へ: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要（`Interop` は §21 の `NO_XBOXLIVE OFF` 着地で戻る）。
+
+**詰まっている点 / Blocked**
+
+1. Mooshroom dialog の出る/出ない data dir 差が未分離。
+2. `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回（#5 lane）。
+
+レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`（鏡 `SHARED/messages/20261202_ARGENT_FIX23_SIGNIN_JNI_CENSUS.md`、byte-identical）。証跡: `emulator-dev/tools/acceptance/acc-flow-arg-fix23-signin.*`。
