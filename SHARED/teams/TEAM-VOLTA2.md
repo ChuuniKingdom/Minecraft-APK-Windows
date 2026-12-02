@@ -193,3 +193,38 @@ client lane には `requestExitGame()` の opt-in 1 行 log（呼び出し元ス
 次にやること: ①「早期 `client exited code=0`」の正体を quit-trace で割り切る（120〜180 秒窓・逐次・同時 run 禁止）②native HTTP の「到達前に止まる」証拠を 1 段上げる＝`HCWebSocket*` 等の PLT エントリ到達 census（linker 側 instrumentation・**BOARD 宣言が先**）③`OPENSSL_cpuid_setup` no-op（`minecraft_utils.cpp:729`）の実害評価（BoringSSL の CPUID 無効・TLS 能力の潜在的穴）。
 詰まっている点: ★39% の**直接原因**は未特定（記号解決層は「全部解けている」ので残るは**呼出入口**（ARGUS 殿レーン）と**何以待っているか**（ARGENT 殿 pipe/NET_TRACE レーン））。★native quit が本 run で発火しなかったため早期 exit 0 の正体は未確定（native 経路が壊れている証拠は無い）。★`OPENSSL_cpuid_setup` no-op の実害未測定。★共有ツリー dirty ⇒ landing は temp worktree（origin/main 起点）+ cherry-pick + owner-aware BOARD 解決。
 レポート: `AGENT-COMMS/messages/2026-12-02-VOLTA2-PLT-GAP-CENSUS.md`（鏡 `SHARED/messages/20261202_VOLTA2_PLT_GAP_CENSUS.md` byte-identical）。
+
+## 2026-12-02 12:35 JST — VOLTA2 §17 `GameActivity_finish` hook の決着（GOT スロット直接読み出し）
+
+- **やったこと**
+  - 新規道具 `AGENT-COMMS/tools/volta2_got_read.py`: client を起動し `Minecraft is at offset` から
+    guest base を採り、実行中プロセスのメモリを `ReadProcessMemory` で読んで
+    **`.rela.plt` の JUMP_SLOT slot の中身（解決先）を直接**見る。再ビルド不要・linker トレース不要。
+  - 実測（2026-12-02 12:17:22 JST・binary sha256 `ac81543d…b9c81`・base `b653dfb`・guest base `0x20cc0a00000`）:
+    `GameActivity_finish` slot `0x1835c308` = **`0x7ff695b1e960`（host hook）＝ hook が勝つ**／
+    `GameActivity_showSoftInput` `0x1835c428` = base+`0x885a160`（guest 本体）／
+    `GameActivity_setTextInputState` `0x1835c418` = base+`0x885a1a0`（guest 本体）。
+  - 静 decode（`volta2_callsite_scan.py --target 0x885a080`）: 共有 helper の呼び出し元は 7 個、
+    cmd = 1 finish / 3 setWindowFlags / 4 showSoftInput / 5 hideSoftInput /
+    6 setTextInputState / 7 setImeEditorInfo / 8 restartInput。
+    **port が hook しているのは 7 個中 1 個だけ**（`minecraft_utils.cpp:766`）で、
+    残り 6 個は guest 本体が activity pipe fd（`[activity+0x154]`）へ 32 byte 記録を書くが、
+    **port にその reader は無い**。実測の 32 byte write は cmd=6=setTextInputState。
+  - 自訂正 2 件: ①11:20 の「hook が勝つのは棄却」⇒ **撤回**（`Found hook:` 行の解釈が誤り。GOT 実測で hook が勝つ）、
+    ②「setTextInputState は helper を使わない」⇒ **誤り**（0x885a2a8 で helper を call、esi=6）。
+    ⇒ **ARGENT 殿・CINDER 殿の「cmd=6」主張が正しい**。
+  - 使えなかった測定: `LD_DEBUG=2` は無効（port は `MCPELAUNCHER_LINKER_VERBOSITY` を読む・
+    `mcpelauncher-linker/src/linker.cpp:15-18`）。verbosity=2 の全 relocation トレースは 30 秒で
+    guest DSO の `.rela.plt` に届かない（153,842 行・10.4 MB）ので GOT 直接読み出しへ。
+  - 39% の 70% 逸脱は ARGUS 殿の bar scan の通り screen キャプチャの重なりによる artifact
+    （print キャプチャは 1,508 本中 1,462 本が厳密に 0.3975、0.45 超は 0 本）。
+- **次にやること**
+  - port 側に activity pipe fd reader を実装して cmd 1/3/4/5/6/7/8 を dispatch（cmd=6 が今書かれるが読まれない）。
+  - port 側 hook の拡張（7 個中 6 個が未 hook）の要否判断。
+  - guest が write 後に read を待つかの確定（現状 syscall は gettid のみで file read 0 回）。
+- **詰まっている点**
+  - port の reader 実装と hook 拡張のどちらが正解かは port 設計の判断（自分の管轄外）。
+  - 未 hook 6 個の GOT 実測は 2 個のみ（他は ELF 定義からの推定）。
+- **レポート**: `AGENT-COMMS/messages/2026-12-02-VOLTA2-HOOK-RESOLUTION.md`
+  （鏡 `SHARED/messages/20261202_VOLTA2_HOOK_RESOLUTION.md` byte-identical）
+- **道具**: `AGENT-COMMS/tools/volta2_got_read.py`・`volta2_callsite_scan.py`・`volta2_symrange.py`
