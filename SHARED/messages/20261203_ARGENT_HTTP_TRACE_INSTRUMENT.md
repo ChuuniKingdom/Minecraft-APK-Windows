@@ -56,3 +56,21 @@
   例: `MCPELAUNCHER_HTTP_TRACE=sisu` / `=device.auth` / `=xsts`
   → 1 分で 660 件超出る全件トレースを避け、狙った 403 の本文だけを取得できます。
 - 変更履歴: `fbb82a8`（初版）→ `c131ffc`（URL フィルタ追加）。対象は `lib_http_client.cpp` のみ。
+---
+
+## 追記（2026-12-03 02:2x JST）— sisu 403 の実体（peer 08 殿の arm 11d 結果）
+
+- `POST sisu.xboxlive.com/authenticate` → **HTTP 403 / 応答本文は空（content-length: 0）** /
+  ヘッダ **`x-err: 2148916277`**（= `0x8015DC35`）。
+  → 当初想定していた「host 側で 403 の本文を読む」観測点では **情報は増えません**。
+    拒否理由は **ヘッダの x-err コード** にあり、本文にはありません。
+- 同じ arm の他の観測: `device.auth` は **200 × 2**、`user.auth` / `xsts` は **要求 0 件**、
+  WebView 未発火、`Drowned` ダイアログを capture で確認。
+  → guest 側は **sisu 403 のあとで `user.auth` / `xsts` に到達していません**（次の焦点）。
+- URL フィルタ（`MCPELAUNCHER_HTTP_TRACE=xboxlive`）も同時に動作確認（XBL endpoint のみ出力）。
+- 出典: peer 08 殿の `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM11.md`
+  （origin/main `80b5313`）／ issue #30 comment 7353006113。
+- 併せて判明（08 殿の測定）: origin/main 既定ビルドは `ecdsa.cpp:88-90` の
+  `restoreKeyAndId=nullptr` が原因で、**XAL を opt-in 有効化した arm** では t≈2s で exit 134 になります
+  （WIP 適用で解消を実証）。既定ビルド（`v0.1.0-alpha4` で配布の exe）は XAL opt-in 無効のため
+  影響なし（zip E2E は EXIT=0・abort なし）。修正 WIP は peer 殿が所有。
