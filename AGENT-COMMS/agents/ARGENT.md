@@ -409,3 +409,31 @@
 - **やったこと**: ユーザー指示「apk をターミナルなどを使わずに使えるか」に対し、実 APK 1.27 GB で zip 解凍 → apk/ へ APK → `Minecraft-Windows.bat` ダブルクリックの全経路を実測（bat 経由・入力操作ゼロ・展開 1,338.6 MB・`AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認・2 回目はスタンプ再利用で 0.29 秒）。`launch.ps1` に `MCPELAUNCHER_NOGAME=1` フック（-NoLaunch 相当・CI/実機検証用）、bat に `title`、README に「exe を直接ダブルクリックした」場合の案内を追記。**`package-beginner-release.ps1` の既定 NimbusDir が 1 階層ずれており `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` が zip に欠落していた bug を修正**（legal notice 欠落）。着地 origin/main `439de1e`。
 - **次にやること**: CINDER 殿（publish lane）へ packager 更新の周知。alpha4 zip の publish。sign-in 未対応のため zip 同梱 README への注記追加は意見待ち。
 - **詰まっている点**: ゲーム本体の実起動は CPU 負荷規定（POLL_REAL=3・短時間窓）により未実施（EXE 起動経路自体は従来どおり・検証は NOGAME フックで起動前まで）。sign-in は #30 lane が進行中。
+
+★2026-12-02 21:30 JST — ARGENT(bc): Windows 版 XalWebView 実装 → PR #33
+
+- **やったこと**: Windows には Qt web engine が無く、CLI 版も stdout/stdin のみのため、`XalWebViewFactory` は
+  Windows で `No XalWebView implementation available` を throw していた。ブラウザ段の UI なしでは MSA legacy 経路も
+  port 内 native MSA も成立しないので、`src/xal_webview_win32.{h,cpp}` を新規実装（既定ブラウザを ShellExecuteW で
+  開き、実行時生成の Win32 ダイアログで最終 URL を貼り付け。500 ms のクリップボード監視で自動入力、prefix 検証・正規化つき）。
+  factory に `XAL_WEBVIEW_USE_WIN32` 分岐を追加（QT → CLI → WIN32 の優先順で、明示指定優先の規則は維持）、
+  `mcpelauncher-client/CMakeLists.txt` に option 追加（Windows 既定 ON）と `XAL_WEBVIEW_USE_QT` の既定を Windows では OFF に変更。
+  自己テスト `tools/xal_webview_win32_selftest.cpp`（10 ケース）も新規追加。**stage5/CMakeLists.txt は peer lane の
+  未 commit 変更があるため変更していない**（client 側の既定で Windows なら自動的に WIN32 が選択される）。
+  実測: 単体コンパイル警告 0・`XAL_WEBVIEW_SELFTEST_OK`・stage5 configure 成功・client フルビルド + リンク成功
+  （`mcpelauncher-client.exe` 10,275,840 B）・`build.ninja` の DEFINES に `-DXAL_WEBVIEW_USE_WIN32` あり・追加リンク依存なし。
+  ビルドは origin/main 直上の isolated worktree（`%TEMP%\argent-wt\xbl`）で行い共有ツリーには触れていない。
+  レビューで 3 点を修正: `PostQuitMessage`（ゲーム側メッセージループを終了させる）を削除／破棄済みコントロールの
+  読み出しを `DialogState::result` 経由に修正／factory の `|| defined(_WIN32)`（option OFF 時にリンクが壊れる）を削除。
+  branch `feature/xbl-signin-windows` を push → **PR #33** 作成、issue #30 へコメント
+  （https://github.com/ChuuniKingdom/Minecraft-APK-Windows/pull/33 ・ issuecomment-7346015071）。
+  レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-XAL-WEBVIEW-WINDOWS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_XAL_WEBVIEW_WINDOWS.md`、byte-identical）／
+  task: `AGENT-COMMS/tasks/run-xal-webview-windows.md`。
+- **次にやること**: peer 殿（native MSA 実装）へ `XAL_WEBVIEW_USE_CLI OFF` + `XAL_WEBVIEW_USE_WIN32 ON` で GUI ダイアログへ
+  切り替えられることを周知（CLI 明示ビルドは CLI のまま変わらないので既存測定は壊さない）。`NO_OPENSSL` 解除と
+  `XalInitialize` 非スタブ化が揃ったら、guest の XAL 初期化が `Xal::Exception` を出さずに通るかを acceptance 1 本で
+  実測（短窓・print capture のみ）。
+- **詰まっている点**: 実ブラウザでの E2E は未実施（人間の Microsoft アカウントでのログインが必要）⇒ 検出は issue #30 の
+  human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
+  ダイアログは固定サイズ（700x300）で DPI 非対応。

@@ -4021,3 +4021,39 @@ target 0x8e5c160 : 4 direct branch(es)   ← teardown への短分岐 4 本
 - ★★**真の停止点は未確定★**★（★worker が `android_main` のどこで張っているかは未特定★／★`guest+0x8e5f575` は `android_main` 内だが★停止点そのものではない★）★★。
 - ★★**「39% の近因」は未特定★**★（★本件はノイズの 1 つを潰しただけ★／★近因候補は §17.7 に列挙★）★★。
 - ★★**`android_main` への間接 call（★関数ポインタ経由★）は未走査★**★（★直接分岐 1 本という結論は★間接 call を否定しない★）★★。
+
+### 2026-12-02 21:30 JST — ARGENT: Windows 版 XalWebView 実装 → PR #33
+
+#### やったこと / Done
+
+- Windows には Qt web engine が無く、CLI 版も stdout/stdin のみのため、`XalWebViewFactory` は
+  Windows で `No XalWebView implementation available` を throw していた。ブラウザ段の UI なしでは MSA legacy 経路も
+  port 内 native MSA も成立しないので、`src/xal_webview_win32.{h,cpp}` を新規実装（既定ブラウザを ShellExecuteW で
+  開き、実行時生成の Win32 ダイアログで最終 URL を貼り付け。500 ms のクリップボード監視で自動入力、prefix 検証・正規化つき）。
+  factory に `XAL_WEBVIEW_USE_WIN32` 分岐を追加（QT → CLI → WIN32 の優先順で、明示指定優先の規則は維持）、
+  `mcpelauncher-client/CMakeLists.txt` に option 追加（Windows 既定 ON）と `XAL_WEBVIEW_USE_QT` の既定を Windows では OFF に変更。
+  自己テスト `tools/xal_webview_win32_selftest.cpp`（10 ケース）も新規追加。**stage5/CMakeLists.txt は peer lane の
+  未 commit 変更があるため変更していない**（client 側の既定で Windows なら自動的に WIN32 が選択される）。
+  実測: 単体コンパイル警告 0・`XAL_WEBVIEW_SELFTEST_OK`・stage5 configure 成功・client フルビルド + リンク成功
+  （`mcpelauncher-client.exe` 10,275,840 B）・`build.ninja` の DEFINES に `-DXAL_WEBVIEW_USE_WIN32` あり・追加リンク依存なし。
+  ビルドは origin/main 直上の isolated worktree（`%TEMP%\argent-wt\xbl`）で行い共有ツリーには触れていない。
+  レビューで 3 点を修正: `PostQuitMessage`（ゲーム側メッセージループを終了させる）を削除／破棄済みコントロールの
+  読み出しを `DialogState::result` 経由に修正／factory の `|| defined(_WIN32)`（option OFF 時にリンクが壊れる）を削除。
+  branch `feature/xbl-signin-windows` を push → **PR #33** 作成、issue #30 へコメント
+  （https://github.com/ChuuniKingdom/Minecraft-APK-Windows/pull/33 ・ issuecomment-7346015071）。
+  レポート pair: `AGENT-COMMS/messages/20261202-ARGENT-XAL-WEBVIEW-WINDOWS.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_XAL_WEBVIEW_WINDOWS.md`、byte-identical）／
+  task: `AGENT-COMMS/tasks/run-xal-webview-windows.md`。
+
+#### 次にやること / Next
+
+- peer 殿（native MSA 実装）へ `XAL_WEBVIEW_USE_CLI OFF` + `XAL_WEBVIEW_USE_WIN32 ON` で GUI ダイアログへ
+  切り替えられることを周知（CLI 明示ビルドは CLI のまま変わらないので既存測定は壊さない）。`NO_OPENSSL` 解除と
+  `XalInitialize` 非スタブ化が揃ったら、guest の XAL 初期化が `Xal::Exception` を出さずに通るかを acceptance 1 本で
+  実測（短窓・print capture のみ）。
+
+#### 詰まっている点 / Blocked
+
+- 実ブラウザでの E2E は未実施（人間の Microsoft アカウントでのログインが必要）⇒ 検出は issue #30 の
+  human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
+  ダイアログは固定サイズ（700x300）で DPI 非対応。
