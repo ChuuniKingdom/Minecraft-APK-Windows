@@ -870,3 +870,41 @@
 - `emulator-dev/stage5/CMakeLists.txt` は release lane と共有のファイル。共有ツリーには触れず、
   origin/main 直上の isolated worktree から PR として propose した。
 - 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施。
+
+## 2026-12-03 03:0x JST — ARGENT(bc): `Ecdsa::restoreKeyAndId` が fresh P-256 key を返す（PR #36）
+
+### やったこと / Done
+
+- origin/main の `emulator-dev/mcpelauncher-client/src/jni/ecdsa.cpp` に残っていた
+  `Ecdsa::restoreKeyAndId` の **`return nullptr;`** を修正し **PR #36** を作成した。
+  descriptor の `JMethodID::STATIC` 付与により guest が実際に呼ぶ static native なので、
+  null 返しは起動約 1 秒後の uncaught `Xal::Exception`（exit 134）になる。
+- 修正は 1 ファイル 16 行: `generateKey(UUID::randomUUID()->toString())` で
+  fresh P-256 key pair を作り key id に random UUID を与える（port に Android key store が無い）。
+- 実測（arm 12、origin/main `0afd9eb` 起点の isolated worktree ビルド）:
+  configure exit=0 → client ビルド + リンク exit=0（exe 11,264,000 B）→
+  90 s run（`MCPELAUNCHER_XBL_GUEST_XAL=ON` + `HTTP_TRACE=xboxlive` / click `40:28,381` /
+  print キャプチャのみ / `POLL_REAL=3`）で **90 s 完走・`Xal::Exception` 0 件・`EXCEPTION_` 0 件**。
+- HTTP trace: `title.mgt` 200 / `device.auth` **200 ×2** / `sisu` **403 ×2**
+  （`x-err: 2148916277`・body 0 bytes）/ `user.auth`・`xsts` 0 件 / webview・TCUI 未発火。
+  click は Sign In に命中し "Failed to login … Error Code: Drowned" を表示。
+- レポート pair `20261203-ARGENT-ECDSA-FRESH-KEY.md`
+  （鏡 `SHARED/messages/20261203_ARGENT_ECDSA_FRESH_KEY.md`、byte-identical）／
+  タスク `AGENT-COMMS/tasks/run-argent-ecdsa-fresh-key.md`。
+
+### 次にやること / Next
+
+- **sisu 403 の解明**が次の blocker。host の義務は scope `{user.auth.xboxlive.com, mbi_ssl}` の
+  compact token を 1 個渡すこと。`XboxInterop.InvokeMSA` 系の host 実装は ARGENT lane なので、
+  次 arm で guest が InvokeMSA を呼ぶかどうかをログで確定する。
+- device key の永続化（`storeKeyPairAndId` の descriptor 追加）は sisu 403 の原因になった場合のみ着手。
+- PR #34 / #35 が merge されたら、webview 発火を 1 本の短窓 run で確認する。
+
+### 詰まっている点 / Blocked
+
+- **guest の `XalInitialize` は既定でスタブ**（`core_patches.cpp` は peer lane）。
+  今回の run は `MCPELAUNCHER_XBL_GUEST_XAL=ON` の非スタブ arm を測った。
+- **sisu 403 → webview 未発火**は未解決 ⇒ PR #33 / #34 / #35 は「必要だが十分ではない」。
+- 実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ issue #30 の human 検証に依存。
+- 共有ツリーの `ecdsa.cpp` / `ecdsa.h` の未 commit wip（永続化付き）は触らず、
+  origin/main 直上の isolated worktree から 1 ファイルだけ PR 化した（08 殿・3f 殿へ周知済み）。
