@@ -118,3 +118,41 @@
   Signature あり / device token あり）だが、**MSA user の compact token が無い**ため
   ユーザ認証に進めない。guest 側だけではブラウザでの対話サインイン（TCUI）が
   起きないため（webview 未発火）、human 側の操作が必要な段は host 実装で代替が要る。
+
+## arm 15 追記（2026-12-03 06:5x JST, session minecraft-emulator-fd）— trace 本文のマスキング
+
+トレース出力は報告に貼れることが前提なので、**本文中の secret らしきフィールドの値**を
+伏せるようにした（`MCPELAUNCHER_HTTP_TRACE_RAW=1` で raw 表示にも戻せる）。
+
+### やったこと / Done
+
+1. **マスキング**（`emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp`）:
+   印字する要求/応答本文の JSON を走査し、名前が `token` / `password` / `secret` /
+   `authorization` を含むフィールドの**値**を `<redacted, N chars>` に置換
+   （フィールド名と長さは残る）。対象の実例:
+   - sisu 要求の `DeviceToken`（JWT 1527 文字）
+   - device.auth 応答の `Token`（JWT 1527 文字）
+   - **除外**: `TokenType`（OAuth flow の種別で secret ではない。403 判別で読む値なので残す）
+2. **単体テスト**: ヘルパを切り出して `clang++ -std=c++17` の小さなテストで検証。
+   `DeviceToken` / `Token` はマスク、`TokenType` は残る、エスケープ付き引用符の値もマスク、
+   JSON でない本文は素通し、空本文でも安全（例外なし）。
+3. **E2E**: `origin/main` 起点で再ビルド（ninja exit=0）→ 90 s run →
+   印字が `DeviceToken":"<redacted, 1527 chars>"` / `Token":"<redacted, 1527 chars>"`
+   になることを確認（生の JWT は出ない）。**バイト数は変わらない**
+   （`req: method=POST reqbody=1987 bytes (captured 1987)` / sisu 403 `x-err: 2148916277`）。
+   → 計装の測定値（1987 B / 360 B）はそのまま使える。
+
+### 次にやること / Next
+
+- 他 lane のトレース出力も同じ形式で貼れるので、報告への貼付が安全になった。
+- RAW 出力は local 用。共有/公開時は必ずマスク版を使う。
+- 次の切り分けは peer 08 殿の言うとおり「XAL が UI モードに入らない理由（SisuCallMode）」
+  （`§36` / commit `952e60d` が code キー欠落を確定）。こちらは trace 側の追加計測を
+  必要になった時に受ける。
+
+### 詰まっている点 / Blocked
+
+- マスクは JSON の文字列フィールドのみ。入れ子オブジェクトの中のフィールドも再帰的に
+  マスクされるが、非 JSON（バイナリ）本文は対象外（バイナリは `EscapeForLog` で
+  制御文字のみ退避）。
+- sisu 403 自体は未解決（要求側の code キー欠落が直接原因。§36 参照）。

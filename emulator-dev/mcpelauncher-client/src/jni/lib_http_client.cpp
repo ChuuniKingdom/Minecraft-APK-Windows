@@ -66,6 +66,86 @@ static bool IsSensitiveRequestHeader(const std::string &name) {
            lower.find("token") != std::string::npos;
 }
 
+// ARGENT 2026-12-03: the captured bodies contain live tokens - the sisu
+// request carries the device token JWT and the device.auth answer carries
+// the token itself.  The trace output is meant to be pasted into reports, so
+// the *value* of a secret-looking field is replaced by its length (the field
+// name stays visible, which is what the 403 hunt needs).
+// Set MCPELAUNCHER_HTTP_TRACE_RAW=1 to print the bodies unmasked - local
+// debugging only, never paste that output anywhere.
+static bool HttpTraceRawBody() {
+    const char *v = getenv("MCPELAUNCHER_HTTP_TRACE_RAW");
+    if (!v) return false;
+    std::string s(v);
+    return !s.empty() && s != "0" && s != "false" && s != "off";
+}
+
+static bool IsSecretJsonField(const std::string &name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char) tolower(c); });
+    // "TokenType" says which OAuth flow is used (code / JWT), it is not a
+    // secret - and it is one of the fields the 403 hunt reads.
+    if (lower == "tokentype" || lower == "token_type") return false;
+    return lower.find("token") != std::string::npos ||
+           lower.find("password") != std::string::npos ||
+           lower.find("secret") != std::string::npos ||
+           lower.find("authorization") != std::string::npos;
+}
+
+// Masks the value of a "name": "value" pair whose name looks secret.  The
+// scan is a plain JSON string walk - no parser needed and no dependency on
+// the field order.
+static std::string MaskSecretJsonFields(const std::string &body) {
+    std::string out;
+    out.reserve(body.size());
+    const size_t n = body.size();
+    size_t i = 0;
+    while (i < n) {
+        if (body[i] != '"') {
+            out += body[i];
+            i++;
+            continue;
+        }
+        // read one quoted token
+        size_t j = i + 1;
+        while (j < n && body[j] != '"') {
+            if (body[j] == '\\' && j + 1 < n) j++;
+            j++;
+        }
+        if (j >= n) {
+            out.append(body, i, n - i);
+            break;
+        }
+        std::string token = body.substr(i + 1, j - i - 1);
+        size_t k = j + 1;
+        while (k < n && (body[k] == ' ' || body[k] == '\t')) k++;
+        if (k < n && body[k] == ':' && IsSecretJsonField(token)) {
+            size_t m = k + 1;
+            while (m < n && (body[m] == ' ' || body[m] == '\t')) m++;
+            if (m < n && body[m] == '"') {
+                size_t e = m + 1;
+                while (e < n && body[e] != '"') {
+                    if (body[e] == '\\' && e + 1 < n) e++;
+                    e++;
+                }
+                if (e < n) {
+                    out.append(body, i, j - i + 1);      // the field name
+                    out.append(body, j + 1, m - j - 1);  // ':' and spaces
+                    out += '"';
+                    out += "<redacted, " + std::to_string(e - m - 1) + " chars>";
+                    out += '"';
+                    i = e + 1;
+                    continue;
+                }
+            }
+        }
+        out.append(body, i, j - i + 1);
+        i = j + 1;
+    }
+    return out;
+}
+
 // One-line, printable rendering of a binary body (JSON error payloads are
 // ASCII, but a body may also be gzip/brotli - keep it safe).
 static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
@@ -269,7 +349,13 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                           response_code, method.c_str(), urlStr.c_str(), traceBody.size());
                 Log::info("HttpTrace", "req: method=%s reqbody=%zu bytes (captured %zu)",
                           method.c_str(), traceReqBodyTotal, traceReqBody.size());
-                Log::info("HttpTrace", "reqbody: %s", EscapeForLog(traceReqBody, HTTP_TRACE_PRINT_LIMIT).c_str());
+                std::string reqBodyText = EscapeForLog(traceReqBody, HTTP_TRACE_PRINT_LIMIT);
+                std::string respBodyText = EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT);
+                if (!HttpTraceRawBody()) {
+                    reqBodyText = MaskSecretJsonFields(reqBodyText);
+                    respBodyText = MaskSecretJsonFields(respBodyText);
+                }
+                Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());
                 for (const auto &h : traceReqHeaders) {
                     size_t sep = h.find(':');
                     if (sep == std::string::npos) {
@@ -288,7 +374,7 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                         Log::info("HttpTrace", "req hdr: %s: %s", name.c_str(), value.c_str());
                     }
                 }
-                Log::info("HttpTrace", "body: %s", EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT).c_str());
+                Log::info("HttpTrace", "body: %s", respBodyText.c_str());
                 size_t hdrShown = 0;
                 for (const auto &h : headers) {
                     if (hdrShown++ >= 32) break;

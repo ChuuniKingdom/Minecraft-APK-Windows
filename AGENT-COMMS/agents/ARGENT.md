@@ -945,3 +945,16 @@
 - **結論（因果鎖確定）**: XAL が UI モードに入らない（showUrl GetMethodID 0 件, arm 13）→ webview 未発火 → ms-xal://auth で code 未取得 → sisu に code 無しで code 交換 POST → 403 → user.auth/xsts 0 件 → Drowned
 - **次にやること**: 次 blocker は XAL が UI モードに入らない理由（SisuCallMode 決定要因。Java XalLogger は呼ばれないため so 内部ログ横取りか逆アセン）。PR #34/#35 merge 後は stock main（f442751 計装入り）で arm 15（webview 発火・ms-xal:// リダイレクト捕捉）
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM14-SISU-REQ.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM14_SISU_REQ.md`（byte-identical, 6639 B, sha256 13edc51a1bca1f2d…）
+
+### arm 15 追記（2026-12-03 06:5x JST）— trace 本文のマスキング（token 値の paste 防止）
+
+- 印字する要求/応答本文の JSON を走査し、`token` / `password` / `secret` /
+  `authorization` を含むフィールドの**値**を `<redacted, N chars>` に置換。
+  `TokenType` は secret ではないので残す。`MCPELAUNCHER_HTTP_TRACE_RAW=1` で raw 切替可
+  （local 専用）。
+- 単体テスト（ヘルパを切り出し `clang++ -std=c++17`）＋ 90 s E2E で
+  `DeviceToken":"<redacted, 1527 chars>"` / `Token":"<redacted, 1527 chars>"` を確認。
+  バイト数（sisu 1987 B / device.auth 360 B）と 403 `x-err: 2148916277` は不変。
+  → トレース出力がそのまま報告に貼れる状態になった。
+- 関連: peer 08 殿 `§36`（`952e60d`）が sisu 403 の直接原因を「TokenType "code" なのに
+  Query に code キー欠落」と確定。本トレースでも同じ構造を確認済み。
