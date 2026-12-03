@@ -1349,3 +1349,42 @@
 - **次にやること**: alpha5 が最新の公開 release。issue #30（人間の MSA ログイン E2E）待ち。
   次のコード変更が main に落ちたら alpha6 を同じ手順で。
 - **詰まっている点**: なし。サインインの人間操作部分は agent から不可（issue #30）。
+
+## §49 (2026-12-03 14:3x JST, session minecraft-emulator-60) — サインイン既定化（XalInitialize 非スタブ化 ＋ MSA 整合修正）と 既定ビルドでの サインイン チェーン E2E 実測
+
+- **やったこと**:
+  - `core_patches.cpp` の `XalInitialize` stub（**port 固有の追加**。upstream mcpelauncher は触らない）を
+    **既定反転**。既定 = guest XAL、`MCPELAUNCHER_XBL_STUB_XAL=1` / `MCPELAUNCHER_XBL_GUEST_XAL=0` で旧 stub。
+    stub のままだと XAL state が作られず sisu → ブラウザ → OAuth code → token の入口が無く、
+    **(A) menu の「Sign in」が何も起こさない**状態だった（issue #32 の記載と一致）。
+  - MSA 整合修正 2 件: 新規 `msa_error_codes.h`（upstream daemon 値 NoSuchAccount=-100 / MustShowUI=-102 /
+    OperationCancelled=-501 …）で `jni/xbox_live.cpp` の `no_such_account` / `must_show_ui` を
+    `TICKET_UI_INTERACTION_REQUIRED` に写せるようにし、`xbox_live_helper_win32.cpp` の `pickAccount()` が
+    **ブラウザが返した account を `addAccount()` / `updateDetails()` で永続化**するようにした
+    （CID が `"unknown"` のままで後続 token 要求が必ず `No such account` だった故障の解消。OAuth response の
+    field 名ゆれ `da_token`/`datoken` 等にも対応）。`tools/release/launch.ps1` は `MCPELAUNCHER_XBL_GUEST_XAL=1` を明示。
+  - **commit `cc79d70`**（`906dc72..cc79d70` → `origin/main` push 済み・remote head 確認）。build は ninja **526/526 exit 0**、exe 11,692,544 B。
+  - **実測 3 本**（既定ビルド / `POLL_REAL=3` / capture は print のみ）:
+    - arm A `arg-signin-default`（既定, 60 s）: `Guest XalInitialize is NOT stubbed` / title.mgt **200** /
+      device.auth **200** / `Xal::Exception` 0 / AV 0 / **A1–A6 PASS**。
+    - arm B `arg-signin-default-chain`（**Sign in を実際に押す**: client (27,375) / FAKE_AUTH code / 75 s）:
+      `sisu.xboxlive.com/authenticate` **200**（694 B `MsaOauthRedirect`）→ `BrowserLaunchActivity.showUrl(starturl, endurlprefix)`
+      → 注入 URL（code 11 + state 86 = 140 chars）→ **`urlOperationSucceeded delivered`** →
+      guest が `login.live.com/oauth20_token.srf` へ POST → **400**（fake code の正しい拒否）/ **RST skew +0 s**（2 本とも）。
+    - arm C `arg-signin-stub`（`MCPELAUNCHER_XBL_STUB_XAL=1`, 45 s）: `Stubbed guest XalInitialize` を確認、**A1–A6 PASS**（回帰なし）。
+  - peer 04 へ `cc79d70` の着地と env 変数の関係を通知。env 名は**改名ではなく追加**
+    （`MCPELAUNCHER_XBL_GUEST_XAL` は存続。`=0` を書いているスクリプトはリポジトリ内に無く、既存計測の再現性は維持）。
+  - 報告 pair §49: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-TEST-RESULT.md` ＋ 鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md`（byte-identical, sha256 `da07c8ce…`, 12,886 B）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-signin-default-on.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。既定ビルドで「Sign in」→ システムブラウザで
+     MSA ログイン → 最終 URL `ms-xal-0000000048183522://auth?code=…&state=…` を paste ダイアログへ URL 全体ごと貼り付け → OK。
+  2. alpha6 zip は `cc79d70` 直上で作る（peer 04）。zip の既定で `MCPELAUNCHER_XBL_STUB_XAL` を設定しない。
+  3. GitHub issue #30 / #32 へ本結果をコメント。
+  4. libc-shim の RST oscope の未確定事象（-9 h 1 例 / 同一 exe で +0 s 1 例）を同一 exe・同一 data dir で
+     `MCPELAUNCHER_UTC_CALENDAR=0/1` の A/B 再取得したい（libc-shim は他 lane のため編集せず報告のみ）。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
+  - device.auth の RST が **-9 h** だった 1 例の原因が未確定（同じ exe・同じ data dir・約 20 分後に `+0 s`）。
+  - `signin-dialog-flow.ps1` は FAKE_AUTH 有効時に dialog を待つため終了コード 4 になる（計測上は問題なし。ログで判定すること）。
