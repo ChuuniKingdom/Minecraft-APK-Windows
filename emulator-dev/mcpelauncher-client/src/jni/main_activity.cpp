@@ -348,9 +348,19 @@ FakeJni::JLong MainActivity::getAllocatableBytes(std::shared_ptr<FakeJni::JStrin
 }
 
 void MainActivity::startPlayIntegrityCheck() {
-    // auto method = PlayIntegrity::getDescriptor()->getMethod("()V", "nativePlayIntegrityComplete");
-    // FakeJni::LocalFrame frame;
-    // method->invoke(frame.getJniEnv(), PlayIntegrity::getDescriptor().get());
+    // Windows port: Google Play Services is not available, so we cannot perform
+    // a real Play Integrity check. Instead, we call the error native to inform
+    // the guest that the check is unavailable, allowing the sign-in flow to
+    // proceed without blocking on a token that will never arrive.
+    auto method = getClass().getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityTokenErrorMessage");
+    if(!method) {
+        Log::warn("MainActivity", "nativeSetIntegrityTokenErrorMessage not available in this guest");
+        return;
+    }
+    FakeJni::LocalFrame frame;
+    method->invoke(frame.getJniEnv(), this,
+                   frame.getJniEnv().createLocalReference(
+                       std::make_shared<FakeJni::JString>("Play Integrity API is not available on this platform")));
 }
 
 void MainActivity::openFile() {
