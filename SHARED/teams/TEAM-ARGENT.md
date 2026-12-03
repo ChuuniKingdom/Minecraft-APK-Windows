@@ -1105,3 +1105,25 @@
   CPU 負荷回避で build/arm 未実施）。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
 - **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
   残る顾虑は Id→公開鍵のサーバ側バインド残留のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
+
+## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
+
+- **やったこと**:
+  - fd 殿より「alpha4 zip が CLI webview ビルドではないか（Stage5-Build-Log.txt 1635 行参照）」の指摘。確認したところ
+    §33 で差し替え済みの asset 823596535 は既に WIN32 ビルド（exe に XalWebView/Paste 文言あり、CLI 専用文言なし、
+    build cache は CLI=OFF/WIN32=ON）だったが、9644545 ビルドのため UTC 暦修正 460e7f4 より前で sisu 403 の 9h ずれが残っていた。
+  - そこで origin/main `e653c59` から素の release ビルド（PR #35 merge 後なので local sed 不要 — cache は既定で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`）: worktree `argent-wt-rel2` で cmake+ninja 526/526 BUILD_EXIT=0、
+    `-v` smoke exit=0、exe 105,857,536 B unstripped。
+  - `package-beginner-release.ps1` で v4 zip を作成: 9,383,712 B、sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1`、
+    31 エントリ（runtime-dlls.txt 21 件ガード入り）、stripped exe 7,648,768 B sha256 `0855d3767fdace3a0e6767dd242ec478d1c22aaaf0f5d05fd5df529c07b69090`
+    （exe 内 XalWebView あり / CLI 文言「Please open」なし）。
+  - release 466599452: 旧 asset 823596535 を削除 → v4 zip を同名で upload（新 asset id 824777464）、API octet-stream DL で sha256 一致を検証。
+    release body を v4 実測値に PATCH し re-GET で確認。
+  - 出荷 zip そのもので E2E（実 APK 1.09 GB, `MCPELAUNCHER_NOGAME=1` 検証まで）: cold **EXIT=0 / 12.7 s**、warm **EXIT=0 / 0.32 s**、
+    空白+日本語パス `テスト 初学者 v4` で cold **EXIT=0 / 17 s**。
+  - README の alpha4 推奨ブロックと `RELEASE-NOTES-beginner-draft.md` を v4 実測値に更新。
+- **次にやること**: fd 殿が main から alpha5 をビルド中とのこと — alpha4 の asset は既に main ビルド版なので、
+  alpha5 は新 tag で出す方針なら release lane で対応する。
+- **詰まっている点**: sisu 403 の真因は UTC 暦ずれ（460e7f4 で修正済み）と ProofKey 32 バイト（4fc7968 で修正済み）だったため、
+  本 exe では device.auth 以降が通るかは実アカウント E2E 待ち（issue #30）。

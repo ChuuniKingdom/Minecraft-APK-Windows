@@ -1019,7 +1019,7 @@
     Android SDK の `dexdump.exe -d` と自作デコーダで再逆アセンブル ⇒ 契約は
     「座標を**常に 32 バイト**、base64url（flags 11 = NO_PADDING|NO_WRAP|URL_SAFE）で 43 文字」。
     一方、移植側 `jni/ecdsa.cpp` の `EcdsaPublicKey` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
-    上位バイトが 0x80 未満の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+    上位バイトが **0x00（値 < 2^248、約 1/256 の鍵）** の座標が **31 バイト（42 文字）** になっていた（契約違反）。
   - 全 arm の device.auth を普查: **31 バイト x の 1 件（arm 12 req#1）だけが 403**、
     32 バイト x は 200。arm 15 は bare Id + 32B x → 200（Id の波括弧説は棄却）。
   - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**
@@ -1032,6 +1032,13 @@
   - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
     鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
     task: `run-argent-ecdsa-coordinate-padding.md`。
+  - 座標エンコードの独立チェックを追加: `emulator-dev/mcpelauncher-client/tools/ecdsa_coordinate_check.cpp`
+    （DEX の `getBase64Coordinate` 再現関数 vs 移植の padded 経路 vs 旧の最小長経路。peer fd 殿の
+    `tools/rst_timestamp_check.cpp` と同じ CMake 未登録の単体チェック）。
+    実測 2000 鍵 = 4000 座標: 旧経路は **14/4000 = 0.35% で 42 文字**、新経路は **4000/4000 で 43 文字**、
+    DEX 再現と byte 一致 ⇒ `RESULT: PASS`。
+    **この実測で自分の「上位バイトが 0x80 未満なら 31 バイト」という記述が誤り**（正しくは上位バイト 0x00 /
+    約 1/256）と判明 ⇒ `jni/ecdsa.cpp` のコメント・§39 レポート pair・台帳・BOARD の文言を訂正。
 - **次にやること**: padded 座標で device.auth 200 を確認する arm を走らせる
   （ログに `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認。
   本セッションは peer が arm 走査中だったため CPU 負荷回避で build/arm は未実施）。
@@ -1039,3 +1046,25 @@
 - **詰まっている点**: 永続鍵 `xal-device-key.bin` の migration は**原則不要**（座標の 32 バイト化は
   要求生成時に計算されるため、既存鍵でも送信座標は 43 文字になる）。残る顾虑は 403 された要求で
   Id→公開鍵のサーバ側バインドが残っている可能性のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
+
+## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
+
+- **やったこと**:
+  - fd 殿より「alpha4 zip が CLI webview ビルドではないか（Stage5-Build-Log.txt 1635 行参照）」の指摘。確認したところ
+    §33 で差し替え済みの asset 823596535 は既に WIN32 ビルド（exe に XalWebView/Paste 文言あり、CLI 専用文言なし、
+    build cache は CLI=OFF/WIN32=ON）だったが、9644545 ビルドのため UTC 暦修正 460e7f4 より前で sisu 403 の 9h ずれが残っていた。
+  - そこで origin/main `e653c59` から素の release ビルド（PR #35 merge 後なので local sed 不要 — cache は既定で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`）: worktree `argent-wt-rel2` で cmake+ninja 526/526 BUILD_EXIT=0、
+    `-v` smoke exit=0、exe 105,857,536 B unstripped。
+  - `package-beginner-release.ps1` で v4 zip を作成: 9,383,712 B、sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1`、
+    31 エントリ（runtime-dlls.txt 21 件ガード入り）、stripped exe 7,648,768 B sha256 `0855d3767fdace3a0e6767dd242ec478d1c22aaaf0f5d05fd5df529c07b69090`
+    （exe 内 XalWebView あり / CLI 文言「Please open」なし）。
+  - release 466599452: 旧 asset 823596535 を削除 → v4 zip を同名で upload（新 asset id 824777464）、API octet-stream DL で sha256 一致を検証。
+    release body を v4 実測値に PATCH し re-GET で確認。
+  - 出荷 zip そのもので E2E（実 APK 1.09 GB, `MCPELAUNCHER_NOGAME=1` 検証まで）: cold **EXIT=0 / 12.7 s**、warm **EXIT=0 / 0.32 s**、
+    空白+日本語パス `テスト 初学者 v4` で cold **EXIT=0 / 17 s**。
+  - README の alpha4 推奨ブロックと `RELEASE-NOTES-beginner-draft.md` を v4 実測値に更新。
+- **次にやること**: fd 殿が main から alpha5 をビルド中とのこと — alpha4 の asset は既に main ビルド版なので、
+  alpha5 は新 tag で出す方針なら release lane で対応する。
+- **詰まっている点**: sisu 403 の真因は UTC 暦ずれ（460e7f4 で修正済み）と ProofKey 32 バイト（4fc7968 で修正済み）だったため、
+  本 exe では device.auth 以降が通るかは実アカウント E2E 待ち（issue #30）。

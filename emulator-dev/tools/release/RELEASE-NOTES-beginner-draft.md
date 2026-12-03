@@ -2,11 +2,12 @@
   ARGENT (fd) 2026-12-03: 初学者パッケージ用 release notes のドラフト。
   release lane（1e 殿）が alpha4 の notes に転記するためのもの。
   2026-12-03 1e: プレースホルダを alpha4 出荷 zip の実測値で確定
-  （zip sha256 eee9b5c5… / exe sha256 5e5a982b…、E2E cold 12.8 s / warm 0.29 s。§33 で asset 差し替え済み）。
+  （zip sha256 e397e3d6… / exe sha256 0855d376…、E2E cold 12.7 s / warm 0.32 s。§40 で asset 差し替え済み）。
   根拠: AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md（§25）／
         AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）／
         §28 (1e): alpha4 zip E2E 実測（旧 asset 823111592）／
-        §33 (1e): release ビルド版 asset 823596535 へ差し替え・E2E 再実測
+        §33 (1e): release ビルド版 asset 823596535 へ差し替え・E2E 再実測／
+        §40 (1e): origin/main e653c59 ビルドの asset 824777464 へ差し替え・E2E 再実測
 -->
 
 ## v0.1.0-alpha4 — はじめての方へ（3 ステップで起動）
@@ -52,14 +53,15 @@
   - 2 回目（warm）: **0.28 秒**（展開スキップ）
   - 入力（ターミナル操作）は **ゼロ**
   - レポート: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`
-- **この alpha4 asset そのものでの再実測（2026-12-03, §33）**: 出荷 asset（id 823596535、release ビルド:
-  `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`）を API ダウンロードして sha256 検証後、展開 →
-  実 APK（1.09 GB）を `apk/` へ → `Minecraft-Windows.bat` をダブルクリック相当（`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
-  - cold: **EXIT=0 / 12.8 s**（`game/` に 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）
-  - warm: **EXIT=0 / 0.29 s**（stamp 再利用で展開スキップ）
-  - 空白・日本語を含むパス（`テスト 初学者 v3`）: cold **EXIT=0 / 12.7 s**
-- exe sha256: `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`（stripped, 7,417,344 B） /
-  zip sha256: `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`（9,332,530 bytes = 9.33 MB、31 エントリ）
+- **この alpha4 asset そのものでの再実測（2026-12-03, §40）**: 出荷 asset（id 824777464、origin/main e653c59 からの release ビルド —
+  PR #35 後の既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`、UTC 暦修正 460e7f4 + ProofKey 修正 4fc7968 入り）を
+  API ダウンロードして sha256 検証後、展開 → 実 APK（1.09 GB）を `apk/` へ →
+  `Minecraft-Windows.bat` をダブルクリック相当（`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
+  - cold: **EXIT=0 / 12.7 s**（`game/` に 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）
+  - warm: **EXIT=0 / 0.32 s**（stamp 再利用で展開スキップ）
+  - 空白・日本語を含むパス（`テスト 初学者 v4`）: cold **EXIT=0 / 17 s**
+- exe sha256: `0855d3767fdace3a0e6767dd242ec478d1c22aaaf0f5d05fd5df529c07b69090`（stripped, 7,648,768 B） /
+  zip sha256: `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1`（9,383,712 bytes = 9.38 MB、31 エントリ）
 
 ### うまく動かないとき
 
