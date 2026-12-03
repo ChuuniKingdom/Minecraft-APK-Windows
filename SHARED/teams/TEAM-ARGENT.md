@@ -1111,13 +1111,22 @@
 - **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
   残る顾虑は Id→公開鍵のサーバ側バインド残留のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
 - **§38 の「arm 23 が +0 s で A/B と食い違う」件は解消**（自分の署名ヘッダ自前デコード + バイナリ文字列検査、
-  2026-12-03 09:5x）: arm 23 の exe（`argent-land4` ビルド）は `"RST timestamp"` = 1 hit /
-  `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
-  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていなかった（A/B 成立は arm 19/20 のみ）。
-  旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18: 1 回目 sisu −9 h → 403 → device.auth 200 の後の
-  2 回目 sisu は +0 s → 200 / arm 20: 1 回目 device.auth +0 s、以降の sisu は −9 h → 403 ×2）ので、ずれは
-  guest 側の時刻供給にも依存する。主眼の main（UTC 暦）では arm 19/21/22/23/24 がすべて +0 s・sisu 200 で、
-  出荷 zip（alpha4 asset id 824777464）もこの main ビルド = issue #30 の human 検証へ。
+  2026-12-03 09:5x 初版 → **10:5x 精密化**）: arm 22/23/24 は land4 worktree の**同一パス**
+  `build-stage5/client/mcpelauncher-client.exe` を使い、**そのパスが 08:42 に relink されている**
+  （= arm 24 のバイナリ）⇒ arm 22/23 のバイナリは現存せず、文字列検査できるのは 08:42 のものだけ
+  （初版は arm 23 のバイナリを検査したように書いていた ⇒ 訂正。結論は同一）。
+  根拠を source 状態として示す: land4 worktree の `libc-shim/win32/misc.cpp` の **mtime = 08:49** で
+  UTC 暦 fix が入ったもの（HEAD は 09:06 に f80db83 へ fast-forward したが misc.cpp は内容不変 ⇒ mtime 保持）、
+  08:49 は 3 run（08:23 / 08:28 / 08:44）より後 ⇒ **3 run とも UTC 暦 fix なし**（= 旧暦）で
+  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていない（A/B 成立は arm 19/20 のみ）。
+  3 run のガード行 `RST timestamp <UTC> (skew +0 s)` は ±0 s を示すだけで、**device.auth しか発行しておらず
+  sisu は 0 件**（sisu の 403/200 も見ていない）⇒ 暦モードの証拠にならない。
+  要求種別ごとの挙動: **sisu は −9 h なら 403 / ±0 s なら 200**（実測 7 件で完全一致）、
+  **device.auth は −9 h でも 200 を受け入れる**（arm 18・arm 20 で確認）＝ device.auth の code は証拠にならない。
+  現行 main 系ビルドの実 run（09:44-10:42 の 4 件）では RST 全件 ±0 s・sisu 200 かつ
+  座標計測ログ `public key encoded x=43 chars y=43 chars (32 bytes each)` が 1 hit ずつ出ている
+  ⇒ §39 の 32 バイト固定化も sign-in 実 flow で動作確認済み。出荷 zip（alpha4 asset id 824777464）も
+  この main ビルド = issue #30 の human 検証へ。
 
 ## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
 

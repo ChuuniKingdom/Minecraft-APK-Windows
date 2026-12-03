@@ -98,35 +98,58 @@
    - これにより自分が書いていた「上位バイトが 0x80 未満なら 31 バイト」という記述が誤りであること
      が判明（0x80 未満は 1/2 ではなく、実測どおり **上位バイト 0x00 / 約 1/256**）だったため、
      本レポート・`jni/ecdsa.cpp` のコメント・台帳・BOARD の該当文言を訂正した。
-11. **RST 署名 FILETIME の要求別デコードと、§38 の「arm 23 も +0 s」矛盾の解消**（2026-12-03 09:5x）
+11. **RST 署名 FILETIME の要求別デコードと、§38 の「arm 23 も +0 s」矛盾の解消**
+    （2026-12-03 09:5x 初版 → **10:5x 訂正**: 根拠の「どのバイナリを検査したか」を精密化）
    - 全 arm の acceptance ログから `Signature` ヘッダ（base64 76 B）を自前デコードして FILETIME を復元し、
-     要求 URL・応答 code と突き合わせた:
-     - **arm 18**（旧暦ビルド 06:50）: 1 回目 sisu `12:50:56Z`（真値 −9 h）→ **403** / device.auth `12:50:57Z` → 200 /
-       2 回目 sisu `21:50:58Z`（±0 s）→ **200**
-     - **arm 19**（UTC 暦 07:23）: device.auth `22:23:17Z` → 200 / sisu `22:23:22Z` → 200 / sisu `22:24:00Z` → 200
-     - **arm 20**（UTC 暦を `MCPELAUNCHER_UTC_CALENDAR=0` で無効化 07:26）: device.auth `22:26:57Z` → 200 /
-       sisu `13:27:40Z`（−9 h）→ **403** / device.auth `13:27:40Z` → 200 / sisu `13:27:41Z`（−9 h）→ **403**
-     - **arm 21**（stock main + 460e7f4 07:39）: device.auth `22:39:41Z` → 200 / sisu `22:40:22Z` → 200
-     - **arm 22/23/24**（device.auth のみ）: すべて ±0 s
-   - **「arm 23 も `MCPELAUNCHER_UTC_CALENDAR=0` で +0 s だった」= A/B 不成立だった**: arm 23 の exe
-     （`argent-land4` ビルド）をバイナリ文字列検査すると `"RST timestamp"` = 1 hit に対して
-     `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
-     切替用 env 変数が実装されていない = 旧暦の A/B にはなっていなかった（A/B が成立しているのは arm 19/20 のみ）。
-   - 旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18 は 1 回目だけ −9 h で device.auth 後の 2 回目は ±0 s、
-     arm 20 は 1 回目の device.auth だけ ±0 s）⇒ ずれは guest 側の時刻供給にも依存する（機構は未特定）。
-     監視は §38 のガード（要求ごとに FILETIME を復号して表示）で行うのが確実。
-   - main（UTC 暦）では arm 19/21/22/23/24 がすべて ±0 s で sisu 200。出荷 zip（alpha4 asset id 824777464）も
-     main ビルドで、exe に本修正の計測ログ文字列 `public key encoded x=43 chars y=43 chars (32 bytes each)`
-     を含むことを確認済み（human E2E の自己チェックに使える）。issue #30 へ反映済み。
+     要求 URL・応答 code と突き合わせた（真値 = ログの JST 壁時計 − 9 h）:
+     - **arm 18**（旧暦ビルド 06:50）: sisu `12:50:56Z`（−9 h）→ **403** / device.auth `12:50:57Z`（−9 h）→ 200 /
+       sisu `21:50:58Z`（±0 s）→ **200**
+     - **arm 19**（UTC 暦 07:23）: device.auth `22:23:17Z`（±0 s）→ 200 / sisu `22:23:22Z`（±0 s）→ **200** /
+       sisu `22:24:00Z`（±0 s）→ **200**
+     - **arm 20**（UTC 暦を `MCPELAUNCHER_UTC_CALENDAR=0` で無効化 07:26）: device.auth `22:26:57Z`（±0 s）→ 200 /
+       sisu `13:27:40Z`（−9 h）→ **403** / device.auth `13:27:40Z`（−9 h）→ 200 / sisu `13:27:41Z`（−9 h）→ **403**
+     - **arm 21**（stock main + 460e7f4 07:39）: device.auth `22:39:41Z`（±0 s）→ 200 / sisu `22:40:22Z`（±0 s）→ **200**
+     - **arm 22/23/24**（land4 worktree の `build-stage5`、device.auth のみ）: `23:22:33Z` / `23:26:38Z` /
+       `23:43:17Z`（すべて ±0 s）→ 200
+   - **要求種別ごとの挙動**: ずれ −9 h のとき **sisu は 403**、**device.auth は 200 を受け入れる**
+     （arm 18 の device.auth も −9 h で 200、arm 20 の 2 回目 device.auth も −9 h で 200）
+     ⇒ device.auth の応答 code は暦モードの証拠にならない。sisu は 実測 7 件で
+     **−9 h 3 件すべて 403 / ±0 s 4 件すべて 200**（完全一致）。
+   - **「arm 23 も `MCPELAUNCHER_UTC_CALENDAR=0` で +0 s だった」= A/B 不成立だった**（09:5x の記述を 10:5x に精密化）:
+     - arm 22/23/24 は 08:23 / 08:28 / 08:44 に、land4 worktree の **同一パス**
+       `build-stage5/client/mcpelauncher-client.exe` を使った。**同じパスが 08:42 に relink されている**
+       （= arm 24 のバイナリ）⇒ arm 22/23 のバイナリは現存せず、文字列検査できるのは 08:42 のバイナリだけ。
+       09:5x の記述は arm 23 のバイナリを検査したように書いていたが、**検査対象は arm 24 のもの**だった
+       （結論は変わらない ⇒ 根拠を source 状態として示す）。
+     - 根拠（source 状態）: land4 worktree の `emulator-dev/libc-shim/win32/misc.cpp` の **mtime = 08:49** で、
+       UTC 暦 fix（`MCPELAUNCHER_UTC_CALENDAR` / `_mkgmtime`）はその 08:49 で入ったもの
+       （worktree の HEAD は 09:06 に f80db83 まで fast-forward したが misc.cpp は内容不変 ⇒ mtime 保持）。
+       08:49 は 3 run すべての後 ⇒ **arm 22/23/24 はいずれも UTC 暦 fix なしのビルド**（= 旧暦）で、
+       切替用 env 変数は実装されておらず A/B にはなっていない。
+     - 3 run のログにはガード行 `RST timestamp <UTC> (skew +0 s)` が出る（ガードは 08:2x に source で入っていた）
+       ＝ ±0 s は **guest 側の時刻供給が正しかった**ためで、UTC 暦 fix の証拠ではない。
+       しかも arm 22/23/24 は sisu を 1 回も発行しておらず（device.auth のみ）、sisu の 403/200 も見ていない。
+   - **A/B 自体は arm 19/20 で成立**（arm 20 の sisu が ±0 s → −9 h で 200 → 403 に反転した）。
+     共有ツリーの `build-stage5` exe（07:26 relink、= arm 20 のバイナリ）は文字列検査で
+     `"MCPELAUNCHER_UTC_CALENDAR"` = 1 hit / `"RST timestamp"` = 0 hit ⇒ 切替変数は実装済み・ガードは未実装
+     （arm 18-21 にガード行が無いのはこのため）。
+   - **現行 main 系ビルドでの実測**（09:44-10:42 の 4 run）: RST FILETIME は全件 ±0 s で sisu 200
+     （`acc-flow-arg-xal22c` 09:44 sisu 200 / `acc-flow-arg-xal22g` 09:55 device.auth 200 → sisu 200 /
+     `acc-flow-arg-fake4` 10:03 sisu 200 / `acc-flow-arg-xal23` 10:40 sisu 200）、
+     かつ **座標パディングの計測ログが実 run で 1 hit 出ている**
+     （`public key encoded x=43 chars y=43 chars (32 bytes each)`）⇒ §39 の 32 バイト固定化は
+     sign-in 実 flow で動作確認済み。出荷 zip（alpha4 asset id 824777464）も main ビルドで同じログ文字列を
+     含む（human E2E の自己チェックに使える）。issue #30 へ反映済み。
 
 ## 次にやること
 
-1. **追加 arm で device.auth 200 を確認**: padded 座標で
-   `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認し、
-   403 が消えたことを確認する（契約からの予測であり、まだ実測していない。fresh 鍵の約 1/256
+1. **追加 arm で device.auth 200 を確認** → **完了（2026-12-03 10:4x、CPU 負荷ゼロで既存 run ログから確認）**:
+   現行 main 系ビルドの実 run（`acc-flow-arg-xal22c` 09:44 / `acc-flow-arg-xal22g` 09:55 /
+   `acc-flow-arg-fake4` 10:03 / `acc-flow-arg-xal23` 10:40）で
+   `public key encoded x=43 chars y=43 chars (32 bytes each)` が 1 hit ずつ出ており、
+   同 run の sisu は RST ±0 s で 200。座標の 32 バイト固定化は sign-in 実 flow で動作確認済み
+   （新規 arm を起こす必要は無いので CPU 負荷回避方針も満たす）。fresh 鍵の約 1/256
    は旧実装なら 42 文字 → 403 になっていたはずで、修正後は常に 43 文字。
-   本次セッションは peer が arm を走査中だったため CPU 負荷回避で未実行。build も未実施で、
-   コンパイル確認は実ビルドと同一 flags の `-fsyntax-only` まで）。
 2. 本 product diff（`jni/ecdsa.cpp`）を `origin/main` へ landing（§39 レポート pair と同一 push）。
 3. sisu 200 後の下流（`user.auth` / `xsts` / ブラウザ段の完了コールバック）を arm で観測する。
 4. issue #30 側（人間の実アカウントでの E2E）へ、この 2 つの修正（暦の UTC 化・座標の 32 バイト固定）

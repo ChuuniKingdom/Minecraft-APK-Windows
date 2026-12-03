@@ -45,4 +45,12 @@
       旧経路 14/4000 = 0.35% が 42 文字、新経路 4000/4000 が 43 文字、DEX 再現と byte 一致 ⇒ `RESULT: PASS`
       → 「上位バイト 0x80 未満」は誤記（正しくは 0x00 / 約 1/256）と判明し、コメント・レポート・台帳・BOARD を訂正
 - [x] peer へ SendMessage（08 殿・8f 殿・fd 殿へ訂正事項／OAuth redirect 形状）
-- [ ] 追加 arm（padded 座標で device.auth 200 を確認）— peer 08 殿 §41 arm 22 で sisu 200 → token.srf POST まで到達済み
+- [x] 追加 arm（padded 座標で device.auth 200 を確認）— 2026-12-03 10:4x、**新規 arm は起こさず既存 run ログから確認**
+      （CPU 負荷ゼロ）: 現行 main 系ビルドの実 run（`acc-flow-arg-xal22c` 09:44 / `acc-flow-arg-xal22g` 09:55 /
+      `acc-flow-arg-fake4` 10:03 / `acc-flow-arg-xal23` 10:40）で
+      `public key encoded x=43 chars y=43 chars (32 bytes each)` が 1 hit ずつ出ており、同 run の sisu は
+      RST ±0 s で 200 ⇒ **座標の 32 バイト固定化は sign-in 実 flow で動作確認済み**
+      （peer 08 殿 §41 arm 22 で sisu 200 → token.srf POST まで到達済みの線とも整合）
+- [x] §38 の「arm 23 が +0 s で A/B と食い違う」点の解消（2026-12-03 10:5x）— arm 22/23/24 は UTC 暦 fix なしの
+      land4 ビルド（`misc.cpp` mtime 08:49 > 3 run）で sisu 0 件 = A/B 不成立。A/B は arm 19/20 が成立。
+      要求種別: sisu は −9 h⇒403 / ±0 s⇒200、device.auth は −9 h でも 200（=device.auth の code は証拠にならない）
