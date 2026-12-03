@@ -289,10 +289,19 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
                                                           {"Log", "(Ljava/lang/String;)V"},
                                                       },
                     symResolver);
-    registerNatives(PlayIntegrity::getDescriptor(), {
-                                                        {"nativePlayIntegrityComplete", "()V"},
-                                                    },
-                    symResolver);
+    // NOTE (issue #30): do NOT register PlayIntegrity::nativePlayIntegrityComplete.
+    // The guest APK 1.26.62.1 does not declare it: none of classes.dex..classes6.dex
+    // contains the string "nativePlayIntegrityComplete", the DEX class
+    // Lcom/mojang/minecraftpe/PlayIntegrity; declares only the Java-level
+    // requestIntegrityToken(Context,String)Task (no native method), and no guest
+    // .so exports a *PlayIntegrity* symbol (checked with llvm-objdump -T on every
+    // .so under android-root/game/lib).  Registering it only produced a
+    // "Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete"
+    // error on every start and bound nothing.  The real Play Integrity callbacks
+    // the guest supports are MainActivity::nativeSetIntegrityToken and
+    // MainActivity::nativeSetIntegrityTokenErrorMessage (registered above); the
+    // latter is the documented "check unavailable" path used when the port cannot
+    // produce an attested token.
 }
 
 JniSupport::JniSupport() : textInput([this](std::string const& str) { return onSetTextboxText(str); }, [this](int pos) { return onCaretPosition(pos); })
