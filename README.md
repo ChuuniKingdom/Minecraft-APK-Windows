@@ -918,6 +918,69 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
 
 ---
 
+## APK のバージョン管理（選択・更新・ダウングレード）
+
+`apks/` に置かれた APK は **どれも x86_64 なら動きます**（§73 で 3 版を実走確認）。
+ユーザー提供の 3 版（1.26.45.1 / 1.26.52.3 / 1.26.62.1）は
+**host が必要とするシンボルが完全に同一（590 個）**で、APK 側の差分は
+APK 内の `libc++_shared.so` / `libfmod.so` が供給します。
+つまり「古い APK が動かない」原因ではなく、**本番に APK の選択と
+更新 / ダウングレードの仕組みが無いこと**が今回の要望の本体でした。
+そこで `emulator-dev/tools/release/` に 2 つのスクリプトを追加しました。
+
+| ファイル | 役割 |
+|---|---|
+| `apk-manager.ps1` | AXML（binary AndroidManifest.xml）パーサ、APK カタログ、選択、インストール、ロールバック、ワールドデータのバックアップ |
+| `launch.ps1` | 本番の入口。`apk-manager.ps1` を呼び、選択 → インストール → 起動まで行う |
+| `Minecraft-Windows-choose.bat` | **毎回** 起動する APK を選ぶ入口（`launch.ps1 -Menu`） |
+
+### 本番の挙動
+
+- `apk/` フォルダ（無ければ `launch.ps1` の隣）に置かれた **すべての `.apk`** を
+  カタログ化します。バージョンは **APK の AndroidManifest.xml を直接読んで**
+  判定します（ファイル名には依存しません）。AXML パーサは `apk-manager.ps1` 内にあり、
+  Python 等の外部ツールは不要です。
+- **起動する APK の選択**
+  - `Minecraft-Windows.bat` → 前回選んだ APK（無ければ `apk/` で新しいもの）
+  - `Minecraft-Windows-choose.bat` → **毎回** 対話メニュー（番号で選択。`0` で終了）
+  - `launch.ps1 -Apk <path>` → 明示指定（テスト用）
+- **アップグレード**: 新しい APK を選ぶと `1.26.45.1 -> 1.26.62.1` のように
+  表示して自動で入れ替えます。ワールド（セーブデータ）は保持されます。
+- **ダウングレード**: 古い APK を選ぶと `[注意] ダウングレードします` と表示し、
+  `続行しますか? [Y/n]` で確認します。`n` で何もしません。
+- **ロールバック**: `launch.ps1 -Rollback` で 1 つ前のバージョンに戻します。
+  戻した次の起動は **そのバージョンのまま**です（自動で元には戻りません）。
+  もう一度 `-Rollback` を実行すると、また 1 つ前（つまり元に戻した先）へ進みます。
+- **切替の安全性**: 展開は `game.new` へ行い、検証を通してから `game` と
+  入れ替えます（壊れた APK が残った状態で起動できない状態を作りません）。
+  直前のバージョンは `game.prev` に残ります。切替のたびにワールドデータを
+  `backup/` へバックアップします（最新 3 世代まで保持）。
+
+### 状態ファイル
+
+| ファイル | 内容 |
+|---|---|
+| `game.apk.state.json` | インストール済み APK の名前 / versionCode / versionName / スタンプと、1 つ前の同項 |
+| `apk-choice.txt` | 最後に選んだ APK のファイル名 |
+| `game.apk.stamp` | 展開済み APK のスタンプ（長さ + 更新時刻）。旧ランチャー用 |
+
+### バージョンの復号（`minecraft_version.cpp`）
+
+`versionCode` は `train * 10000000 + minor * 100000 + patch * 100 + revision`
+という Modern schema で、**minor / patch / revision は下位 7 桁**に収まります。
+train は関係なく復号できるので、旧実装の上限（`versionCode < 990000000`）を
+**撤廃**しました。train 99 以降の APK で:
+
+- バージョン判定が `0.0.0.0` にならず、**version gated の回避策が動く**
+  （NVIDIA の volumetric fog 対策 = `>= 1.21.130.0`、macOS の ANGLE 対策 =
+  `>= 1.26.10.0`）
+- **Xbox Live に送るバージョン文字列**が正しくなり、サインインが壊れません
+
+自検は `emulator-dev/tools/apk-version/minecraft_version_selftest.cpp`
+（20 項目 / `MINECRAFT_VERSION_SELFTEST_OK`）。
+
+---
+
 ## ディレクトリ構成
 
 ```
