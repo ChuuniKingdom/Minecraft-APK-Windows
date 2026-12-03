@@ -1206,3 +1206,21 @@
 - **結論**: PR #34 webview 契約は成功脚（§41 arm 22: urlOperationSucceeded）とキャンセル脚（本 arm 23）の両分岐で動作確認済み。port 側 chain の全分岐（開始脚・webview 脚・成功脚・キャンセル脚・code 交換脚）が計測済み。残 blocker は人間の MSA ログインのみ。arm 22g (3b81888) の stock WIN32 成功脚観測のキャンセル側裏付け
 - **次にやること**: issue #30 human 検証（最終 URL `ms-xal-0000000048183522://auth?code=<real>&state=<state>` をダイアログへ貼付 → token.srf 200 以降を観測）。再試行挙動は未観測なら arm 24
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM23-CANCEL-PATH.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM23_CANCEL_PATH.md`（byte-identical, 4232 B, sha256 d14e8db112c94195…）
+
+## §47 (2026-12-03 11:33 JST, session minecraft-emulator-1e) — HTTP trace の form-encoded body マスク実装（fd 殿 §46 の提案対応）
+
+- **やったこと**:
+  - fd 殿 §46 (e85378b) より: `MaskSecretJsonFields()` は JSON の `"name":"value"` 専用のため、token.srf への
+    form-encoded POST（`code=…&code_verifier=…`）は平文で trace に出るとの指摘（lib_http_client.cpp は fd 殿の lane 外とのことで hands-off 提案）。
+  - 本 lane で実装: `emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp` に `IsSecretFormField()` +
+    `MaskSecretFormFields()` を追加（`code` / `code_verifier` / `code_challenge` / `assertion` / `*token*` /
+    `*password*` / `*secret*` を対象に `&` 区切りの `key=value` の値を `<redacted, N chars>` へ置換。
+    JSON body は `:` 区切りなので非改変）。呼び出し側は reqbody にのみ適用（`MCPELAUNCHER_HTTP_TRACE_RAW=1` 時は従来どおり非マスク）。
+  - 検証: マスクロジックの python レプリカ単体テスト 7 ケース全 PASS（token.srf 形式の reqbody、refresh/access_token、
+    JSON 非改変、base64 パディング `ABC==`、空 body、`=` 無し、空値）。worktree `argent-wt-mask`（origin/main + external 20 件）で
+    cmake configure → 編集 TU の object ビルド exit=0（警告は既存の jnitypes.h のみ）→ `ninja mcpelauncher-client` フルビルド exit=0。
+  - コミット " + CODE_HASH + " を origin/main へ push。
+- **次にやること**: 次回以降の arm で token.srf reqbody が `code=<redacted, N chars>&code_verifier=<redacted, N chars>` と出ることを実 trace で確認。
+  release 面ではコード変更なので、次の alpha5 tag 時にこの修正も入る（現行 alpha4 asset 824777464 は本修正前だが、
+  公開配布物に影響する話ではなく trace ログの秘匿のみ）。
+- **詰まっている点**: なし。人間の MSA ログイン (issue #30) は従来どおり agent からは不可。
