@@ -178,6 +178,11 @@ public:
     DEFINE_CLASS_NAME("com/mojang/minecraftpe/MainActivity", JGameActivity)
 
     std::string storageDirectory;
+    // ARGENT-69 2026-12-04: the file the user chose in the file picker and
+    // the file the platform holds as "the picked file".  The guest reaches
+    // them through copyToPickedFile/copyFromPickedFile.
+    std::string mPickedFile;
+    std::string mPickedSource;
     TextInputHandler *textInput = nullptr;
     // quitCallback moved to JGameActivity (see the comment there).
     GameWindow *window;
@@ -420,7 +425,13 @@ public:
     void buyGame() {}
     void displayDialog(FakeJni::JInt) {}
     void deviceIdCorrelationStart() {}
-    void copyToPickedFile(std::shared_ptr<FakeJni::JString>) {}
+    // ARGENT-69 2026-12-04: the guest asks the host to move the file the
+    // user picked on the PC (skin import).  The port does not interpret the
+    // guest's Java code, so both directions have to be answered here:
+    // "copyToPickedFile" hands a path to the platform as the picked file,
+    // "copyFromPickedFile" writes the picked file out to a guest path.
+    void copyToPickedFile(std::shared_ptr<FakeJni::JString> src);
+    void copyFromPickedFile(std::shared_ptr<FakeJni::JString> dest);
     void updateLocalization(std::shared_ptr<FakeJni::JString>, std::shared_ptr<FakeJni::JString>) {}
     FakeJni::JBoolean supportsTTSLanguage(std::shared_ptr<FakeJni::JString>) { return false; }
     void startTextToSpeech(std::shared_ptr<FakeJni::JString>) {}

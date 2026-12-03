@@ -802,6 +802,64 @@ powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
 スクリプトは `emulator-dev/android-root/game` に移動してから
 `mcpelauncher-client.exe -dg . -dd ../data -ww 1920 -wh 1080` を起動します。
 
+### スキンを PC のファイルから読み込む
+
+**カスタムスキンの取り込み**（Skin → Import）は、PC 上の PNG ファイルを
+Windows のファイル選択ダイアログから選べます。同じ仕組みで
+リソースパック / ワールドの取り込み（`openFile`）と書き出し（`saveFile`）も
+PC 上のファイルから選べます。
+
+| 対象 | guest → launcher | Windows 側の実装 |
+|------|------------------|------------------|
+| カスタムスキンの取り込み | `MainActivity::pickImage` | Common Item Dialog（`IFileOpenDialog`、拡張子フィルタ `*.png`） |
+| リソースパック / ワールドの取り込み | `MainActivity::openFile` | Common Item Dialog（`IFileOpenDialog`） |
+| ワールド / スキンの書き出し | `MainActivity::saveFile` | Common Item Dialog（`IFileSaveDialog`） |
+
+- ダイアログは Windows 標準の **Common Item Dialog**（`IFileOpenDialog` /
+  `IFileSaveDialog`）です。COM がそのスレッドで使えないときは、旧来の
+  `comdlg32` の `GetOpenFileNameW` / `GetSaveFileNameW` にフォールバックします。
+- 選んだファイルの**絶対パスがそのまま guest に渡ります**
+  （例 `C:\Users\me\skin.png`）。この port は guest の dex を実行しないので
+  skin の複製は launcher 側の native（`MainActivity::copyToPickedFile` /
+  `copyFromPickedFile` / `getImageData` / `getFileDataBytes`）が答えます。
+  guest のパス（`/data/data/...`）と Windows のパスは
+  **guest と同じ rewrite 表**（`emulator-dev/mcpelauncher-client/src/jni/picked_file.cpp`）
+  で host のパスに写すので、両者が同じファイルを指します。
+- guest のパス書き換え（`emulator-dev/libc-shim/win32/path_rewrite.h`）は
+  **すでに Windows のパス**（ドライブ付き `C:\...` / `C:/...`、UNC
+  `\\server\share\...`）を素通しします。これが無いと選択したパスが
+  ゲームのアセットディレクトリ基準の相対パスとして扱われ、ファイルを開けません。
+- port 差分は `emulator-dev/external-patches/filepicker.patch`（upstream
+  `d5f6468` からの差分。`emulator-dev/tools/beta-fetch-externals.ps1` が
+  fetch 直後に適用します）。
+
+検証用の 3 つのツール:
+
+```powershell
+# 1) ファイル選択ダイアログが実際に開き、選んだパスが返ることを確認
+clang++ -std=c++17 -I emulator-dev/external/filepicker/include `
+        emulator-dev/tools/filepicker_win32_selftest.cpp `
+        build/filepicker/libfilepicker.a -lole32 -lshell32 -luuid -lcomdlg32 -o selftest.exe
+./selftest.exe          # -> SELFTEST_OK
+
+# 2) 選んだ Windows パスが guest 側の入口点（__open_2 / open / write /
+#    close / __read_chk）で開閉できることを確認
+clang++ -std=c++17 -I emulator-dev/libc-shim/include -I emulator-dev/libc-shim/win32 `
+        emulator-dev/tools/win32_picked_file_probe.cpp `
+        build/libc-shim/liblibc-shim.a -L/c/msys64/clang64/lib -lpthread -lbcrypt -lws2_32 -lz -o probe.exe
+./probe.exe             # -> PROBE_OK
+
+# 3) 選んだファイルが guest のストレージへ byte 単位で複製されることを確認
+#    （64x64 の PNG を複製して、宛先の files/ が作られ、内容が一致することまで見る）
+clang++ -std=c++17 -I emulator-dev/libc-shim/include -I emulator-dev/libc-shim/win32 `
+        -I emulator-dev/file-util/include -I emulator-dev/logger/include `
+        emulator-dev/tools/picked_file_copy_probe.cpp `
+        emulator-dev/mcpelauncher-client/src/jni/picked_file.cpp `
+        build/libc-shim/liblibc-shim.a build/file-util/libfile-util.a build/logger/liblogger.a `
+        -lwinpthread -lbcrypt -lws2_32 -lz -o copyprobe.exe
+./copyprobe.exe        # -> PROBE_OK
+```
+
 ### HTTP トレース（sign-in 診断用）
 
 `MCPELAUNCHER_HTTP_TRACE` を設定すると、HTTP クライアントの要求/応答を

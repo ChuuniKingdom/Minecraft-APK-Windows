@@ -22,8 +22,12 @@
 #include <climits>
 #include <sstream>
 #include <fstream>
+#include <vector>
 #include <android/keycodes.h>
 #include "../core_patches.h"
+// ARGENT-69 2026-12-04: the path mapping and the copy of the file the user
+// picked live in their own file, so that they can be tested on their own.
+#include "picked_file.h"
 
 #include <log.h>
 
@@ -171,9 +175,16 @@ void MainActivity::pickImage(FakeJni::JLong callback) {
         picker->setTitle("Select image");
         picker->setFileNameFilters({"*.png"});
         if(picker->show()) {
+            // ARGENT-69 2026-12-04: the guest asks for the file again
+            // through copyToPickedFile/copyFromPickedFile, so the host has
+            // to remember which file the user chose.
+            mPickedSource = picker->getPickedFile();
+            // The platform's own picked file is chosen again with the file.
+            mPickedFile.clear();
+            Log::trace("MainActivity", "pickImage: the user picked `%s`", mPickedSource.c_str());
             auto method = getClass().getMethod("(JLjava/lang/String;)V", "nativeOnPickImageSuccess");
             FakeJni::LocalFrame frame;
-            method->invoke(frame.getJniEnv(), this, callback, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(picker->getPickedFile())));
+            method->invoke(frame.getJniEnv(), this, callback, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(mPickedSource)));
         } else {
             auto method = getClass().getMethod("(J)V", "nativeOnPickImageCanceled");
             FakeJni::LocalFrame frame;
@@ -184,6 +195,35 @@ void MainActivity::pickImage(FakeJni::JLong callback) {
         auto method = getClass().getMethod("(J)V", "nativeOnPickImageCanceled");
         FakeJni::LocalFrame frame;
         method->invoke(frame.getJniEnv(), this, callback);
+    }
+}
+
+// The guest names the file it wants the platform to hold as "the picked
+// file".  The file the user chose on the PC is never written to: the
+// platform only reads from it.
+void MainActivity::copyToPickedFile(std::shared_ptr<FakeJni::JString> src) {
+    if(!src)
+        return;
+    const auto source = picked_file::guest_path_to_host_path(src->asStdString());
+    Log::trace("MainActivity", "copyToPickedFile: the picked file is `%s`", source.c_str());
+    mPickedFile = source;
+}
+
+// The guest asks for the content of the picked file at a path of its own.
+void MainActivity::copyFromPickedFile(std::shared_ptr<FakeJni::JString> dest) {
+    if(!dest)
+        return;
+    // The file the platform holds as "the picked file" wins; without one the
+    // file the user chose on the PC is the picked file.
+    const auto source = mPickedFile.empty() ? mPickedSource : mPickedFile;
+    if(source.empty()) {
+        Log::trace("MainActivity", "copyFromPickedFile: no file was picked yet");
+        return;
+    }
+    const auto destination = picked_file::guest_path_to_host_path(dest->asStdString());
+    Log::trace("MainActivity", "copyFromPickedFile: `%s` -> `%s`", source.c_str(), destination.c_str());
+    if(!picked_file::copy_file_bytes(source, destination)) {
+        Log::trace("MainActivity", "copyFromPickedFile: the copy failed");
     }
 }
 
@@ -314,12 +354,30 @@ FakeJni::JLong MainActivity::initializeLibHttpClient(FakeJni::JLong init) {
 }
 
 std::shared_ptr<FakeJni::JIntArray> MainActivity::getImageData(std::shared_ptr<FakeJni::JString> filename) {
+    // ARGENT-69 2026-12-04: the guest asks for the pixels of an image, the
+    // custom skin the user picked among them.  The file it names can be a
+    // path of the guest's own storage, so the path is mapped with the rule
+    // the guest's file APIs use.  When the guest names a file that is not on
+    // the PC (a content URI, a path the platform never wrote), the file the
+    // user picked is the image it means: without that the guest got no
+    // pixels at all and answered "Please import a .png file of dimensions
+    // 64x64, 64x32, or 128x128" for a perfectly good skin.
     if(!stbi_load_from_memory || !stbi_image_free)
         return 0;
-    int width, height, channels;
-    std::ifstream f(filename->asStdString().data());
-    if(!f.is_open())
+    if(!filename)
         return 0;
+    int width, height, channels;
+    auto path = picked_file::guest_path_to_host_path(filename->asStdString());
+    std::ifstream f(path);
+    if(!f.is_open()) {
+        if(mPickedSource.empty())
+            return 0;
+        path = mPickedSource;
+        f.clear();
+        f.open(path);
+        if(!f.is_open())
+            return 0;
+    }
     std::stringstream s;
     s << f.rdbuf();
     auto buf = s.str();
@@ -338,7 +396,27 @@ std::shared_ptr<FakeJni::JIntArray> MainActivity::getImageData(std::shared_ptr<F
 }
 
 std::shared_ptr<FakeJni::JByteArray> MainActivity::getFileDataBytes(std::shared_ptr<FakeJni::JString> path) {
-    return std::make_shared<FakeJni::JByteArray>();
+    // ARGENT-69 2026-12-04: the guest asks for the content of a file (the
+    // skin it picked on the PC, among others).  An empty array made the
+    // guest reject the file ("Please import a .png file of dimensions
+    // 64x64, 64x32, or 128x128"), so the bytes are read here.
+    if(!path)
+        return std::make_shared<FakeJni::JByteArray>();
+    const auto hostPath = picked_file::guest_path_to_host_path(path->asStdString());
+    std::ifstream f(hostPath, std::ios::binary);
+    if(!f.is_open()) {
+        Log::trace("MainActivity", "getFileDataBytes: cannot read `%s`", hostPath.c_str());
+        return std::make_shared<FakeJni::JByteArray>();
+    }
+    std::stringstream s;
+    s << f.rdbuf();
+    const auto buf = s.str();
+    std::vector<FakeJni::JByte> bytes(buf.size());
+    if(!buf.empty()) {
+        memcpy(bytes.data(), buf.data(), buf.size());
+    }
+    Log::trace("MainActivity", "getFileDataBytes: `%s` (%zu bytes)", hostPath.c_str(), buf.size());
+    return std::make_shared<FakeJni::JByteArray>(bytes);
 }
 
 // Allow Marketplace Content bigger than 432MB to download

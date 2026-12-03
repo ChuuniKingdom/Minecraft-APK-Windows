@@ -210,6 +210,10 @@ BEGIN_NATIVE_DESCRIPTOR(MainActivity){Constructor<MainActivity>{}},
     {Function<&MainActivity::displayDialog>{}, "displayDialog"},
     {Function<&MainActivity::deviceIdCorrelationStart>{}, "deviceIdCorrelationStart"},
     {Function<&MainActivity::copyToPickedFile>{}, "copyToPickedFile"},
+    // ARGENT-69 2026-12-04: the guest asks for the file it picked with this
+    // one.  Without it the guest's lookup failed and the skin import ended
+    // in "Please import a .png file of dimensions 64x64, 64x32, or 128x128".
+    {Function<&MainActivity::copyFromPickedFile>{}, "copyFromPickedFile"},
     {Function<&MainActivity::updateLocalization>{}, "updateLocalization"},
     {Function<&MainActivity::supportsTTSLanguage>{}, "supportsTTSLanguage"},
     {Function<&MainActivity::startTextToSpeech>{}, "startTextToSpeech"},
