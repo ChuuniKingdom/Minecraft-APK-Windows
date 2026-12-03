@@ -14,6 +14,30 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # emulator-dev
 $apk  = Join-Path $root "android-root\apk-extract"
 $game = Join-Path $root "android-root\game"
 
+# ARGENT-F8 2026-12-03: android-root\apk-extract is a 1.4 GiB pristine copy of
+# the APK payload. It is byte-identical to the payload the release stage
+# already carries, so it is pruned from the working tree to save disk space.
+# Rebuild it from the original APK whenever this script needs it again.
+if (-not (Test-Path $apk)) {
+    $apkDir = Join-Path (Split-Path -Parent $root) "apks"
+    $apkFile = Get-ChildItem $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue |
+               Sort-Object Length -Descending | Select-Object -First 1
+    if (-not $apkFile) { throw "android-root\apk-extract is missing and no *.apk was found in $apkDir" }
+    New-Item -ItemType Directory -Force $apk | Out-Null
+    "apk-extract missing - extracting $($apkFile.Name) into $apk"
+    $tar = Join-Path $env:SystemRoot "System32\tar.exe"
+    if (Test-Path $tar) {
+        & $tar -xf $apkFile.FullName -C $apk
+        if ($LASTEXITCODE -ne 0) { throw "tar.exe failed to extract the APK (exit $LASTEXITCODE)" }
+    } else {
+        $zip = Join-Path $env:TEMP "apk-extract-src.zip"
+        Copy-Item $apkFile.FullName $zip -Force
+        Expand-Archive -Path $zip -DestinationPath $apk -Force
+        Remove-Item $zip -Force
+    }
+    "apk-extract restored ($((Get-ChildItem $apk -Recurse -File).Count) files)"
+}
+
 # 1. game dir skeleton
 New-Item -ItemType Directory -Force (Join-Path $game "lib\x86_64") | Out-Null
 New-Item -ItemType Directory -Force (Join-Path $game "assets") | Out-Null
