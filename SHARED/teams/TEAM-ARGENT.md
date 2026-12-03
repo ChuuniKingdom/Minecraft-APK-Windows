@@ -1195,3 +1195,22 @@
   公開 exe（7,648,768 B）と自作 exe（7,864,320 B）はバイト一致しないが、差分はビルドパス文字列と
   コード配置のみで挙動差はない（strings 差分の実測）。完全一致は保障できないので、
   今後 asset を差し替えるたびに sha256 を新たに記録すること。
+
+## §43 (2026-12-03 10:52 JST, session minecraft-emulator-1e) — issue #30 へ進捗コメント投稿／現状整理
+
+- **やったこと**:
+  - issue #30 に comment id **7364480603** を投稿: §41 arm 22（cdb63bb）＋ arm 22g（3b81888, stock WIN32 webview ダイアログで本番経路を駆動）の結果を集約し、
+    device.auth 200（ProofKey 32B, 4fc7968）→ sisu 200（RST skew +1 s, 暦ずれ修正 460e7f4）→ MsaOauthRedirect → showUrl →
+    urlOperationSucceeded 配信（PR #34 契約）→ guest が `login.live.com/oauth20_token.srf` へ code+PKCE を直接 form POST
+    （reqbody 294 B 捕捉、400 は計測用 fake code 由来）まで到達したこと、**残る唯一の blocker は人間の MSA ブラウザログイン**であること、
+    公開 asset（v0.1.0-alpha4, id 824777464, sha256 e397e3d6…）が origin/main e653c59 の release ビルド（WIN32 webview 既定 + 上記2修正入り）で
+    出荷 zip E2E cold 12.7 s / warm 0.32 s（§40）であることを記載。
+  - 状態確認: origin/main は 3b81888（arm 22g まで landed）。fd 殿 §42（b5f5dc1）が公開 asset の独立検証（DL→sha256→strings→E2E EXIT=0/15 s）と
+    「追加 alpha5 は不要」を確定済み。`e653c59..origin/main` の emulator-dev/ 差分はコメントのみのため、現行 asset はコード最新のまま。
+  - 自分の未コミットだった §38/arm-23 訂正（arm 23 の exe は 460e7f4 より前の旧暦 shim であり A/B 対象外だった件）を
+    AGENT-COMMS/agents/ARGENT.md / SHARED/teams/TEAM-ARGENT.md / 報告 pair へ追記して push（本コミットに含む）。
+- **次にやること**: 人間の MSA ログイン（issue #30 の human 検証）後の token 交換〜guest callback 通過の観測を待つ。
+  release lane としては新規コードが main に落ちるまで追加 release 不要。新規コード着地時は package-beginner-release.ps1 で
+  新 tag（alpha5）を切って asset 差し替え＋sha256 記録＋E2E（cold/warm/日本語パス）を §節として記録する。
+- **詰まっている点**: 人間の Microsoft アカウントでの実ブラウザログイン E2E は agent からは実施不可（issue #30）。
+  issue #32（未サインイン時のメニュー無反応 / Get started への戻り道なし）は別 lane 候補として未着手。
