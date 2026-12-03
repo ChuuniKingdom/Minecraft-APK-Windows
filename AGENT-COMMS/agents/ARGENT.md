@@ -1046,6 +1046,14 @@
 - **詰まっている点**: 永続鍵 `xal-device-key.bin` の migration は**原則不要**（座標の 32 バイト化は
   要求生成時に計算されるため、既存鍵でも送信座標は 43 文字になる）。残る顾虑は 403 された要求で
   Id→公開鍵のサーバ側バインドが残っている可能性のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
+- **§38 の「arm 23 が +0 s で A/B と食い違う」件は解消**（自分の署名ヘッダ自前デコード + バイナリ文字列検査、
+  2026-12-03 09:5x）: arm 23 の exe（`argent-land4` ビルド）は文字列検査で `"RST timestamp"` = 1 hit /
+  `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
+  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていなかった（A/B 成立は arm 19/20 のみ）。
+  旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18: 1 回目 sisu −9 h → 403 → device.auth 200 の後の
+  2 回目 sisu は +0 s → 200 / arm 20: 1 回目 device.auth +0 s、以降の sisu は −9 h → 403 ×2）ので、ずれは
+  guest 側の時刻供給にも依存する。主眼の main（UTC 暦）では arm 19/21/22/23/24 がすべて +0 s・sisu 200 で、
+  出荷 zip（alpha4 asset id 824777464）もこの main ビルド = issue #30 の human 検証へ。
 
 ## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
 

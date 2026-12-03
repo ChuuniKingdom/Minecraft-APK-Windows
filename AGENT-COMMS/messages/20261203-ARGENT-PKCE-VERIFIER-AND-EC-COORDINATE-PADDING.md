@@ -98,6 +98,26 @@
    - これにより自分が書いていた「上位バイトが 0x80 未満なら 31 バイト」という記述が誤りであること
      が判明（0x80 未満は 1/2 ではなく、実測どおり **上位バイト 0x00 / 約 1/256**）だったため、
      本レポート・`jni/ecdsa.cpp` のコメント・台帳・BOARD の該当文言を訂正した。
+11. **RST 署名 FILETIME の要求別デコードと、§38 の「arm 23 も +0 s」矛盾の解消**（2026-12-03 09:5x）
+   - 全 arm の acceptance ログから `Signature` ヘッダ（base64 76 B）を自前デコードして FILETIME を復元し、
+     要求 URL・応答 code と突き合わせた:
+     - **arm 18**（旧暦ビルド 06:50）: 1 回目 sisu `12:50:56Z`（真値 −9 h）→ **403** / device.auth `12:50:57Z` → 200 /
+       2 回目 sisu `21:50:58Z`（±0 s）→ **200**
+     - **arm 19**（UTC 暦 07:23）: device.auth `22:23:17Z` → 200 / sisu `22:23:22Z` → 200 / sisu `22:24:00Z` → 200
+     - **arm 20**（UTC 暦を `MCPELAUNCHER_UTC_CALENDAR=0` で無効化 07:26）: device.auth `22:26:57Z` → 200 /
+       sisu `13:27:40Z`（−9 h）→ **403** / device.auth `13:27:40Z` → 200 / sisu `13:27:41Z`（−9 h）→ **403**
+     - **arm 21**（stock main + 460e7f4 07:39）: device.auth `22:39:41Z` → 200 / sisu `22:40:22Z` → 200
+     - **arm 22/23/24**（device.auth のみ）: すべて ±0 s
+   - **「arm 23 も `MCPELAUNCHER_UTC_CALENDAR=0` で +0 s だった」= A/B 不成立だった**: arm 23 の exe
+     （`argent-land4` ビルド）をバイナリ文字列検査すると `"RST timestamp"` = 1 hit に対して
+     `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
+     切替用 env 変数が実装されていない = 旧暦の A/B にはなっていなかった（A/B が成立しているのは arm 19/20 のみ）。
+   - 旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18 は 1 回目だけ −9 h で device.auth 後の 2 回目は ±0 s、
+     arm 20 は 1 回目の device.auth だけ ±0 s）⇒ ずれは guest 側の時刻供給にも依存する（機構は未特定）。
+     監視は §38 のガード（要求ごとに FILETIME を復号して表示）で行うのが確実。
+   - main（UTC 暦）では arm 19/21/22/23/24 がすべて ±0 s で sisu 200。出荷 zip（alpha4 asset id 824777464）も
+     main ビルドで、exe に本修正の計測ログ文字列 `public key encoded x=43 chars y=43 chars (32 bytes each)`
+     を含むことを確認済み（human E2E の自己チェックに使える）。issue #30 へ反映済み。
 
 ## 次にやること
 
