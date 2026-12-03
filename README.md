@@ -35,9 +35,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v0.1.0-alpha4`**（下の「推奨」節に詳細）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha4
-> → asset **`minecraft-apk-windows-v0.1.0-alpha4.zip`** をダウンロード
+> **⬇ ダウンロード**: **`v0.1.0-alpha5`**（下の「推奨」節に詳細）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
+> → asset **`minecraft-apk-windows-v0.1.0-alpha5.zip`** をダウンロード
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -60,7 +60,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v0.1.0-alpha4` の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v0.1.0-alpha5` の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
@@ -126,7 +126,22 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **推奨: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、origin/main `e653c59` からの release ビルド —
+- **推奨: `v0.1.0-alpha5`**（tag `v0.1.0-alpha5`、origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド —
+  PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
+  UTC 暦修正 `460e7f4` + ProofKey 32 バイト修正 `4fc7968` + HTTP trace の form-encoded body マスク `b4cf5f3` 入り。
+  `package-beginner-release.ps1` で作成。§48）— 初学者向け beginner zip（エントリ構成は alpha4 と同一の計 31 エントリ）。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha5.zip`**（9,385,058 B /
+    sha256 `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`、asset id 825369940 /
+    release id 467222582。API ダウンロードで sha256 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`（stripped, 7,652,864 B）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
+  - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
+    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§48）: cold **EXIT=0 / 16.6 s**、warm **EXIT=0 / 0.34 s**。
+    空白・日本語を含むパス（`テスト 初学者 v5`）でも cold **EXIT=0 / 15.2 s**、「検証 OK」
+  - exe strings: WIN32 XalWebView（`XalWebView` / UTF-16 `XalWebViewWindowsDialog` / `ShellExecuteW`）あり、
+    CLI 専用文言「Please open」なし
+  - 既知の残課題: サインインは人間の MSA ブラウザログインが必要（README「Microsoft サインイン」節、issue #30）。遊ぶだけなら `Get started` からサインイン不要
+- **従来版: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、origin/main `e653c59` からの release ビルド —
   PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
   UTC 暦修正 `460e7f4` + ProofKey 32 バイト修正 `4fc7968`入り。`package-beginner-release.ps1` で作成。§40）—
   初学者向け beginner zip（exe strip 済み 7.6 MB + MSYS2 runtime DLL closure 19 + `bridge.so` / `bridge-libc.so` +

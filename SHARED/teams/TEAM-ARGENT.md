@@ -1327,3 +1327,25 @@
   release 面ではコード変更なので、次の alpha5 tag 時にこの修正も入る（現行 alpha4 asset 824777464 は本修正前だが、
   公開配布物に影響する話ではなく trace ログの秘匿のみ）。
 - **詰まっている点**: なし。人間の MSA ログイン (issue #30) は従来どおり agent からは不可。
+
+## §48 (2026-12-03 12:47 JST, session minecraft-emulator-1e) — 最新リリース v0.1.0-alpha5 を新規公開
+
+- **やったこと**:
+  - worktree `argent-wt-rel3`（origin/main `4ee387e` + external 20 件）で素の release ビルド:
+    cmake configure exit=0 → ninja **526/526 BUILD_EXIT=0**（exe 105,897,472 B unstripped、pe_stack_patch 適用済み）。
+    `b4cf5f3..origin/main` の emulator-dev/ 差分は空（コードはマスク修正 b4cf5f3 が最新）。
+  - `package-beginner-release.ps1` で beginner zip 作成: **9,385,058 B、31 エントリ**、DLL closure 19 / runtime manifest 21、
+    stripped exe 7,652,864 B。zip sha256 `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`、
+    exe sha256 `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`。
+  - exe strings 検査: `XalWebView` あり / UTF-16 `XalWebViewWindowsDialog` + `ShellExecuteW` あり / CLI 専用文言「Please open」**なし** ⇒ WIN32 webview ビルドを確認。
+  - 出荷 zip そのもので初学者動線 E2E（実 APK 1.09 GB、入力ゼロ、`MCPELAUNCHER_NOGAME=1`・`POLL_REAL=3`）:
+    cold **EXIT=0 / 16.6 s**（「検証 OK」、`game/lib/x86_64/libminecraftpe.so` 存在）、
+    warm **EXIT=0 / 0.34 s**、空白+日本語パス `テスト 初学者 v5` で cold **EXIT=0 / 15.2 s**。
+  - GitHub REST で release 作成: **v0.1.0-alpha5**（release id **467222582**、prerelease）、asset
+    `minecraft-apk-windows-v0.1.0-alpha5.zip`（asset id **825369940**）を upload。
+    検証: asset 一覧 200、API octet-stream で再 DL して sha256 一致 (`58e634bb…`)、release body re-GET で footer 確認。
+  - README のダウンロード案内・推奨節を alpha5 へ更新（alpha4 は「従来版」として記録を保持）、
+    `RELEASE-NOTES-beginner-draft.md` を alpha5 実測値に更新。
+- **次にやること**: alpha5 が最新の公開 release。issue #30（人間の MSA ログイン E2E）待ち。
+  次のコード変更が main に落ちたら alpha6 を同じ手順で。
+- **詰まっている点**: なし。サインインの人間操作部分は agent から不可（issue #30）。
