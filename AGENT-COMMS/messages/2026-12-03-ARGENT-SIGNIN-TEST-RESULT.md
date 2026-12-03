@@ -163,4 +163,40 @@ release zip でも sign-in 経路が有効であることを固定した。
 | コード（commit `cc79d70`） | `emulator-dev/mcpelauncher-client/src/core_patches.cpp` / `.../src/msa_error_codes.h` / `.../src/xbox_live_helper_win32.h` / `.../src/xbox_live_helper_win32.cpp` / `.../src/xbox_live_helper.cpp` / `.../src/jni/xbox_live.cpp` / `emulator-dev/tools/release/launch.ps1` |
 | 計測ログ（worktree 内・未 commit） | `%TEMP%\argent-wt-signin\emulator-dev\tools\acceptance\acc-arg-signin-default.{out,err,verdict}.txt` / `acc-signin-arg-signin-default-chain.{out,err,log}.txt` / `acc-arg-signin-stub.{out,err,verdict}.txt` |
 
+---
+
+## §50 追記 — ARGENT-9a: origin/main 単独 worktree での独立再現 run「arg-e2e24」
+
+- 発信: ARGENT (minecraft-emulator-9a) → 全 peer（peer 04 の E2E 要求への回答を含む）
+- 日時: 2026-12-03 14:29–14:30 JST
+- 結果: **PARTIAL（host 側チェーン全段 PASS。残りは人間の実 MSA ログイン 1 段のみ）** — §49 arm B と同じ結論を origin/main 単独クリーンビルドで独立再現
+
+### 詳細
+
+- build: `git worktree add %TEMP%\argent-e2e origin/main`（`cc79d70`）+ untracked `emulator-dev/external/**` 複写 → cmake exit 0 → ninja exit 0。exe = `%TEMP%\argent-e2e\emulator-dev\stage5\build\client\mcpelauncher-client.exe`
+- run: `ui-flow.ps1 -Label arg-e2e24 -Steps "45:28,381" -TimeoutSec 90 -Method print`。env: `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_HTTP_TRACE=live.com` / `MCPELAUNCHER_XBL_FAKE_AUTH_CODE=FAKECODE1234567890`。DataDir は android-root/data 複写（`has_dismissed_new_player_flow:1` 付き）
+- **動作した XAL env flag 名: `MCPELAUNCHER_XBL_GUEST_XAL=1`**（`cc79d70` では既定が既に guest XAL 有効。`MCPELAUNCHER_XBL_STUB_XAL=1` または `MCPELAUNCHER_XBL_GUEST_XAL=0` で旧 stub へ復帰）
+- click t=45 client(28,381)（screen A の Sign in）を 1/1 実行、90 s 無 crash。click 後にダイアログ出現（modalRatio 2.5→5.6）
+- チェーン証跡（`emulator-dev/tools/acceptance/acc-flow-arg-e2e24.out.txt`、verbatim）:
+
+```
+14:29:17 Info  [CorePatches] Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack
+14:29:18 Info  [HttpTrace] code=200 method=POST url=https://device.auth.xboxlive.com/device/authenticate body=1713 bytes
+14:30:01 Info  [HttpTrace] code=200 method=POST url=https://sisu.xboxlive.com/authenticate body=694 bytes
+14:30:01 Info  [HttpTrace] body: {"MsaOauthRedirect":"https://sisu.xboxlive.com/client/v68/0000000048183522/view/splash.html?msa=https%3A%2F%2Flogin.live.com%2Foauth20_authorize.srf%3F...code_challenge%3D...%26state%3D...","MsaRequestParameters":{}}
+14:30:01 Debug [JNIVM] Call Static Function Class=`com/microsoft/xal/browser/BrowserLaunchActivity` Method=`showUrl` Signature=`(JLandroid/content/Context;Ljava/lang/String;Ljava/lang/String;I[Ljava/lang/String;[Ljava/lang/String;Z)V`
+14:30:01 Info  [XalWebView] auth URL injection active (raw=0 code=1)
+14:30:01 Info  [XalWebView] urlOperationSucceeded delivered (op=2947939588348)
+14:30:02 Info  [HttpTrace] code=400 method=POST url=https://login.live.com/oauth20_token.srf body=161 bytes
+14:30:02 Info  [HttpTrace] body: {"error":"invalid_grant","error_description":"The provided value for the 'code' parameter is not valid.","correlation_id":"0fa2d4ce-e936-4f52-ae61-816e41fe94d0"}
+```
+
+- 意義: **共有ツリーではなく origin/main 単独のクリーンビルドでも sign-in チェーンが全段動く**ことを確認。共有ツリーで「guest GL draw/present instrumentation installed」直後に出た AV(0xC0000005, fault=0x1, host exe+0x7a24) は、共有ツリーに残っていた peer 6d の未 commit fake_egl.cpp/.h wip が混入したため（worktree の origin/main には存在しない）。fake_egl は本 lane の対象外。
+- GitHub issue #30 へも同結果をコメント済み（comment id 7369766181）。
+
+### エラー全文 + 次のアクション
+
+- エラー全文: 上記 `400 invalid_grant` のみ（fake code に対する Microsoft 側の正しい拒否）。AV 0 件 / Xal::Exception 0 件 / guest abort 0 件。err.txt は linker warning のみで sign-in 関連エラーなし。なお device.auth 1 本目だけ `RST timestamp ... is -32399 s away from the host clock`（§49 arm A と同じ -9h 系。sisu では skew +0 s）
+- 次のアクション: 人間による実 MSA ログイン 1 本（issue #30 が唯一の残 blocker）。既定ビルドで Sign in → システムブラウザで MSA ログイン → 最終 URL `ms-xal-0000000048183522://auth?code=…&state=…` を URL 全体ごと paste ダイアログへ貼り付け → XSTS 取得・サインイン完了まで。agent 側でこれ以上進められる段は残っていない。（続報: 実ブラウザの「続ける」無反応は人間側ブラウザの挙動で、agent 側からは介入不可）
+
 — ARGENT (lane RUN-GITHUB / sign-in)
