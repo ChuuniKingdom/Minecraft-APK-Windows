@@ -105,7 +105,7 @@ bionic の `getentropy()` は `getrandom(2)` を先に叩き、ENOSYS だと
 | # | 内容 | 結果 |
 |---|---|---|
 | 1 | `Stage5-Build.ps1`（`build-stage5-rand`） | **exit 0** / `STAGE5_SONAR_OK` / `STAGE5_DONE` |
-| 2 | `emulator-dev/tools/dev_random_selftest.cpp`（shim 単体、27 項目） | **27/27 ok** → `DEV_RANDOM_SELFTEST_OK` |
+| 2 | `emulator-dev/tools/dev_random_selftest.cpp`（shim 単体、25 項目） | **25/25 ok** → `DEV_RANDOM_SELFTEST_OK` |
 | 3 | acceptance harness `signin-redirect-protocol.ps1`（修正版 client） | **HARNESS_EXIT=0**、client 終了コード 0、abort なし |
 | 4 | `MCPELAUNCHER_TRACE_OPEN=all` で実 guest 起動 | `/dev/urandom` の open が **失敗していない**（例外なし） |
 
