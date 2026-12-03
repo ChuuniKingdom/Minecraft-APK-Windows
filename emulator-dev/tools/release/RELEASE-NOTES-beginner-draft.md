@@ -18,7 +18,7 @@
     AGENT-COMMS/messages/2026-12-03-ARGENT69-SKIN-FILE-PICKER.md（§74）
 -->
 
-## v0.1.0-alpha10（次回リリース）— APK を複数入れて選べるように／更新とダウングレードに対応
+## v0.1.0-alpha10 — APK を複数入れて選べるように／更新とダウングレードに対応／スキンを PC から取り込めます
 
 （使い方は alpha9 と同じ 3 ステップです。）
 
@@ -227,7 +227,8 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
 - **TLS 用の `cacert.pem`**（192,334 B / 113 root CAs / curl.se-Mozilla）
 - MSYS2 runtime DLL 一式（依存閉包 19 個・`dllclosure.py` で検証済み）
-- `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`
+- `Minecraft-Windows.bat` / `Minecraft-Windows-choose.bat` / `launch.ps1` /
+  `apk-manager.ps1` / `README-はじめにお読みください.txt`
 - **`リリースノート.txt`**（本ファイル）
 - `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt`
 - `apk/README-ここにAPKを入れてください.txt`
