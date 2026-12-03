@@ -1476,3 +1476,59 @@
 - origin/main 単独 worktree（`cc79d70`）クリーンビルドでの独立再現 run `arg-e2e24`（(A) menu の Sign in を client(28,381) でクリック 1/1、90 s、AV 0 / Xal::Exception 0）: device.auth 200 → sisu 200（MsaOauthRedirect+PKCE）→ `showUrl` → `urlOperationSucceeded delivered (op=2947939588348)` → `oauth20_token.srf` POST → 400 invalid_grant（FAKE code の正しい拒否）。**host 側チェーン全段 PASS、残りは人間の実 MSA ログイン 1 段のみ**（issue #30、comment 7369766181 / #32 comment 7370225642）。動作した env flag: `MCPELAUNCHER_XBL_GUEST_XAL=1`。
 - 報告: `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md` §50（origin/main `95e3b8a`、AGENT-COMMS 鏡 byte-identical）。ログ: `emulator-dev/tools/acceptance/acc-flow-arg-e2e24.*`
 - 計測ツール修正: `signin-dialog-flow.ps1` を §51 の知見で硬化（origin/main `3492bb4`: WM_COMMAND kIdPaste/kIdOk を dialog へ POST、EDIT の cross-process 読取不可のため status Static で判定、sisu 応答から state 抽出、WM_CLOSE で正常終了して block buffer の末尾を救う）
+## §53 (2026-12-03 14:50–16:25 JST, session minecraft-emulator-6e) — release 配置の TLS 信頼性（CA バンドル欠落）の修正と `v0.1.0-alpha6` 出版
+
+- **やったこと**:
+  - **release 固有の故障を特定・修正**。同梱 libcurl は MSYS2 OpenSSL ビルド
+    （libcurl/8.23.0 OpenSSL/4.1.0）で Windows の証明書ストアを使えず（`CURLSSLOPT_NATIVE_CA` は
+    Schannel ビルド専用）、既定の CA パスが **作業ディレクトリ相対** `<cwd>/etc/ssl/certs/ca-bundle.crt`
+    に解決される。release の配置ではそのファイルが無く、**全 https リクエストが `ret=77`
+    （CURLE_SSL_CACERT_BADFILE / "Problem with the SSL CA cert (path? access rights?)"）で失敗**していた
+    （開発ツリーでは偶然そのファイルが見えて通っていた）。**77 は CURLE_PEER_FAILED_VERIFICATION(60)
+    ではない**（証明書の内容が不正ではなく CA ファイル自体が無い状態）。
+  - 修正（commit `0e7b40e` / origin/main）:
+    - `emulator-dev/mcpelauncher-client/src/util.{h,cpp}`: `FindCaBundlePath()` を追加。探索順は
+      **`MCPELAUNCHER_CA_BUNDLE`（明示 override。ファイルが無いときは空文字を返し黙って別 bundle を
+      使わない）→ exe 隣の `cacert.pem` / `ca-bundle.crt` → 開発機（MSYS2 / Git for Windows）→ Linux 標準**。
+      `MCPELAUNCHER_CA_BUNDLE` は**最優先**（override は黙って置換しない）。
+    - `emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp`: 全 easy handle に `CURLOPT_CAINFO` を指定。
+      `curl_global_init` を `std::once_flag` で 1 回化、`CURLOPT_CONNECTTIMEOUT 15L` /
+      `CURLOPT_TIMEOUT 60L` / `CURLOPT_NOSIGNAL`、`perform start:` / `perform done: ret=%d (%s) code=%ld` ログ。
+      `OnRequestFailed` に `curl_easy_strerror(ret)` を渡す（従来は空文字 ⇒ guest からは原因不明に見えた）。
+    - `emulator-dev/mcpelauncher-client/src/xbox_live_helper.cpp`: MSA（Microsoft アカウント）ライブラリの
+      easy handle にも `CURLOPT_CAINFO`（`msa::network::CURLManager::setCurlInitHook`）。
+      `<curl/curl.h>` の後に `#undef interface`（mingw の rpc.h が `interface` を macro 化するため）。
+    - `emulator-dev/tools/release/cacert.pem`: **新規**（189,475 B / 113 root CAs / curl.se-Mozilla）。
+    - `emulator-dev/tools/release/package-beginner-release.ps1`: `cacert.pem` を staging にコピー
+      （無ければ throw）＋ `$manifestFiles` / `runtime-dlls.txt` に追加。
+    - `cc79d70` の MSA エラーコード（upstream 値）は**意図的に維持**（`error_cb(1/2, …)` への巻き戻しは無し）。
+  - **出版**: tag `v0.1.0-alpha6` → commit `0e7b40e`（`origin/main`）、release id **467372326**、
+    asset id **826008126**、`minecraft-apk-windows-v0.1.0-alpha6.zip` = **9,589,022 B** /
+    sha256 `59459b276273197d3871d0b14ad659bd655b91d93daa21bbb6e3ef4bdf00041d`（zip エントリ 32 =
+    alpha5 の 31 + `cacert.pem`）。exe = 7,882,752 B（stripped）/ sha256 `a88b38e22eabcd34c3bdd8dbbc477aa6183b78d746b8d51328ed932dcd0ec5a7`。
+    API ダウンロードでサイズ一致を確認済み。
+  - **出荷 zip を展開した exe で実測**（env: `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_POLL_REAL=3` /
+    `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_HTTP_TRACE=all`）:
+    - サインイン E2E（`acc-paste-paste-alpha6-zip`）: `TLS trust: CA bundle = …\extracted/cacert.pem`、
+      request 48 / HTTP 200 **47** / HTTP 400 **1**（invalid_grant = 合成 code の正しい拒否）/
+      **`ret=77` 0 件**（修正前は release 配置で 50 件失敗）、AV 0 / `Xal::Exception` 0 / exit code 0。
+      チェーン: title.mgt 200 → device.auth 200 → sisu 200 → ブラウザ → paste ダイアログ →
+      `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded` → `oauth20_token.srf` へ POST。
+    - A1–A6 acceptance（`acc-alpha6-myasset` / `-Method print`）: **A1–A6 全て PASS**
+      （A4 post-input diff=99.6%）、draw 238,000 / present 6,200、AV 0 件、client exit code 0。
+  - **README 更新**: alpha6 欄を**出版済み asset** の値へ（サイズ / sha256 / asset id / release id /
+    ベース commit `0e7b40e` / `cacert.pem` 同梱の理由 / TLS 実測 / A1–A6 実測 /
+    `cacert.pem` 欠如時の症状と対処）。
+  - 報告 pair §53: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-TEST-RESULT.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md`（byte-identical）。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。
+  2. tag `v0.1.0-alpha6` は自分が先に publish 済み（CA 同梱）。peer 04 殿が別の asset を出すなら
+     **alpha7 等**の別 tag を使う（tag の付け替えはしない）。
+  3. §52 の browser → host continuation（custom scheme redirect / peer bd 殿の実装）と本 §53 の TLS は
+     独立。両方が通れば host 側チェーンは完成する。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。
+  - `MCPELAUNCHER_CA_BUNDLE` override を使う arm は未計測（既定探索で exe 隣の `cacert.pem` が選ばれた）。
+    override は最優先だが、存在しないファイルを指定した場合は空文字＝CA 未設定 ⇒ TLS 失敗という
+    「黙って別 bundle を使わない」挙動。

@@ -145,15 +145,19 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     成立しません**（`ret=77 / Problem with the SSL CA cert`）。alpha6 は `cacert.pem`（189,475 B）を exe の
     隣に同梱し、client / MSA 双方の easy handle を `CURLOPT_CAINFO` でこのファイルを指すように修正済みです。
     別の CA ファイルを使う場合は `MCPELAUNCHER_CA_BUNDLE` 環境変数で指定できます。
-  - 実測（**出荷 zip を展開した exe** を acceptance harness `-Method print` で実行、`acc-arg-alpha6-asset2`）:
-    A1-A6 **全て PASS**（A4 post-input diff=89.3%）、100 秒生存 / **AV 0 件** /
-    draw 88,000 / present 5,800 / **GL error 0 件** / TLS fs base storm 0 件
+  - 実測（**この出荷 zip を展開した exe** を acceptance harness `-Method print` で実行、`acc-alpha6-myasset`）:
+    A1-A6 **全て PASS**（A4 post-input diff=99.6%）、**AV 0 件** / draw 238,000 / present 6,200 /
+    **GL error 0 件** / TLS fs base storm 0 件（`fsFaults=0`）/ client exit code 0
   - 同 run のログで **「Guest XalInitialize is NOT stubbed」**（既定 arm）と
     guest GL symbol 249 個の forwarder 解決を確認
+  - **TLS 実測（release 配置・本 zip）**: request 48 本 / HTTP 200 **47 本** /
+    HTTP 400 **1 本**（Microsoft が合成 code を拒否した想定内の応答）/ **`ret=77` 0 件**（修正前は release 配置で 50 件失敗）、
+    `TLS trust: CA bundle = <zip 展開先>\cacert.pem`
   - サインイン実測（2026-12-03）: `Sign in`（client 座標 27,375）→ sisu **200**（694 B `MsaOauthRedirect`）→
     システムブラウザ起動 → 「Microsoft sign-in」ダイアログ（prefix `ms-xal-0000000048183522://auth`）→
-    貼り付け → `the redirect URL was accepted (69 chars)` → `urlOperationSucceeded delivered`。
-    そのままでは合成 `state` が実際の 81 文字 state と一致しないので token 交換までは進まない（**本物の MSA ログインだけが残業**）
+    貼り付け → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered` →
+    `login.live.com/oauth20_token.srf` へ token 交換 POST（400 invalid_grant = 合成 code の正しい拒否）。
+    **本物の MSA ログインだけが残業**（issue #30）
   - 既知の残課題: サインインは人間の MSA ブラウザログインが必要（README「Microsoft サインイン」節、issue #30）。遊ぶだけなら `Get started` からサインイン不要
 - **従来版: `v0.1.0-alpha5`**（tag `v0.1.0-alpha5`、origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド —
   PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
@@ -820,15 +824,16 @@ RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the pr
 そのまま `Minecraft-Windows.bat` を起動すれば sign-in できます。環境変数を設定する必要はありません）。
 port 側のチェーンは、ブラウザ leg まで実測で確認済みです。
 
-実測したログの流れ（`acc-arg-alpha6-asset2` / sign-in E2E run）:
+実測したログの流れ（`acc-arg-alpha6-asset2` / 出荷 zip 展開後の `acc-paste-paste-alpha6-zip`）:
 
 ```
 [CorePatches] Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack
+[HttpClient] TLS trust: CA bundle = <zip 展開先>\cacert.pem
 Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 B / MsaOauthRedirect）
 [XalWebViewWin32] opening the sign-in page in the default browser: https://login.live.com/...
 [XalWebViewWin32] waiting for a redirect URL that starts with: ms-xal-0000000048183522://auth
 → 「Microsoft sign-in」ダイアログが出る → URL を貼り付けて OK
-[XalWebViewWin32] the redirect URL was accepted (69 chars)
+[XalWebViewWin32] the redirect URL was accepted (141 chars)
 [XalWebView] urlOperationSucceeded delivered (op=1532447486972)
 → guest が login.live.com/oauth20_token.srf へ code + PKCE を送って token 交換
 ```
@@ -848,6 +853,10 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
   token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
 - 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
   ブラウザのアドレス欄からコピーし直してください。
+- ブラウザが開く前にサインインが止まる場合は、**exe の隣に `cacert.pem` があるか**を確認してください。
+  `v0.1.0-alpha6` 以降の zip には同梱されていますが、`cacert.pem` がない配置では
+  https リクエストがすべて `ret=77 / Problem with the SSL CA cert` で失敗し、
+  サインインは原因不明のまま止まります（`MCPELAUNCHER_CA_BUNDLE` で別の CA ファイルを指定することもできます）。
 - 起動画面が 2 系統あります。**(A)**「Play / Settings / Marketplace / Sign in」が出る
   main menu から sign-in へ入れます。**(B)**「Get started / Open main menu」が出る画面は
   sign-in なしでそのままプレイできます。
