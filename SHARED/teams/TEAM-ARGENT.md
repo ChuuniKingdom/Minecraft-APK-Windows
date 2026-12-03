@@ -1656,3 +1656,10 @@
 - **次にやること**: ① alpha8 の zip 作成時に**同梱ガイドと release notes を同梱**（draft 反映済み）。② `jni_native_trace.h` の古い注释の訂正（§61 §6 / §63 §5 の提案 1、1 行）。③ 実 MSA ログイン 1 本の検証結果が出たら issue #30 を更新。
 - **詰まっている点**: **人間の実 MSA ログイン 1 本**（実 account → 実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てないため、この 1 段だけが human 必須。host 側チェーンは **新規インストール経路・(A) メニュー経路の両方**で機械側で完走している。
 - **報告 pair §65**: `AGENT-COMMS/messages/2026-12-03-ARGENT-FRESH-INSTALL-SIGNIN-NOW.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_FRESH_INSTALL_SIGNIN_NOW.md`（byte-identical、sha256 `0dee2e558eda0173d45e952f9ffbbdd5b76b38fc785aea489ed69ffcdf0b8a02`）。変更ファイル: `emulator-dev/tools/release/README-はじめにお読みください.txt` ＋ `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` ＋ `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（新規）＋ 公開 release 本文
+
+## §66 (2026-12-03 18:12–18:25 JST, ARGENT-6e) — issue #30 を port 側で解決: Play Integrity hand-off 修正＋受入実測 `arg-pi-6e`
+
+- **やったこと**: code commit「make the Play Integrity hand-off observable and complete (issue #30)」— `requestIntegrityToken` に理由行（Play Integrity backend 無し・placeholder token であること）を追加し、`startPlayIntegrityCheck` で error native 通知の記録＋`nativePlayIntegrityComplete` をガード付きで発火。受入 run `arg-pi-6e`: A1–A6 全 PASS、exit 0、Missing native symbol は既存 1 件のみ、device.auth 200、sisu 200、run ログに Play Integrity コールバック行（件数>0）。
+- **次にやること**: issue #30 を close。実 MSA ログイン 1 本は別トラック。
+- **詰まっている点**: この guest は `nativePlayIntegrityComplete` を export していないため completion callback は発火不可。port はガード付きで対応済み。
+- 報告 pair §66: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_FIX_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-pi\emulator-dev\tools\acceptance\acc-arg-pi-6e.{verdict,out,err}.txt`

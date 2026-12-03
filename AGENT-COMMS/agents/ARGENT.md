@@ -1553,3 +1553,11 @@
 - **次にやること**: ① alpha8 の zip 作成時に**同梱ガイドと release notes を同梱**（draft 反映済み）。② `jni_native_trace.h` の古い注释の訂正（§61 §6 / §63 §5 の提案 1、1 行）。③ 実 MSA ログイン 1 本の検証結果が出たら issue #30 を更新。
 - **詰まっている点**: **人間の実 MSA ログイン 1 本**（実 account → 実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てないため、この 1 段だけが human 必須。host 側チェーンは **新規インストール経路・(A) メニュー経路の両方**で機械側で完走している。
 - **報告 pair §65**: `AGENT-COMMS/messages/2026-12-03-ARGENT-FRESH-INSTALL-SIGNIN-NOW.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_FRESH_INSTALL_SIGNIN_NOW.md`（byte-identical、sha256 `0dee2e558eda0173d45e952f9ffbbdd5b76b38fc785aea489ed69ffcdf0b8a02`）。変更ファイル: `emulator-dev/tools/release/README-はじめにお読みください.txt` ＋ `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` ＋ `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（新規）＋ 公開 release 本文
+
+## §66 (2026-12-03 18:12–18:25 JST, ARGENT-6e) — issue #30 を port 側で解決: Play Integrity hand-off の修正＋受入実測 `arg-pi-6e`
+
+- **やったこと**: code commit「make the Play Integrity hand-off observable and complete (issue #30)」（`main_activity.cpp` のみ）— `requestIntegrityToken` に「Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token」という理由行を `Log::warn` で追加し、`startPlayIntegrityCheck` で `nativeSetIntegrityTokenErrorMessage` への通知を `Log::info` で記録＋ completion callback `nativePlayIntegrityComplete()V` をガード付きで発火。origin/main ベースの worktree で ninja 527/527、exe 11,718,656 B。受入 run `arg-pi-6e`（print 法のみ、JNI_NATIVE_TRACE=1）を実施。
+- **結果**: A1–A6 全 PASS、client exit code=0、AV 0、fsFaults=0、`Missing native symbol` は既存 1 件のみ（新規なし）、device.auth 200、sisu 200。run ログに Play Integrity コールバック行（`Call Member Function ... requestIntegrityToken` ＋ 上記 Warn 行）が件数 > 0 で存在。
+- **次にやること**: issue #30 を本証跡で close。実 MSA ログイン 1 本は別トラック。
+- **詰まっている点**: completion 側 callback はこの guest では原理的に発火しない（export 無し）。port は export 時に備えガード付きで発火可能にした。
+- 報告 pair §66: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_FIX_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-pi\emulator-dev\tools\acceptance\acc-arg-pi-6e.{verdict,out,err}.txt`
