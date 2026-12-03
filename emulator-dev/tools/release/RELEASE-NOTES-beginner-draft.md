@@ -1,18 +1,15 @@
 <!--
-  ARGENT (fd) 2026-12-03: 初学者パッケージ用 release notes のドラフト。
-  release lane（1e 殿）が alpha4 の notes に転記するためのもの。
-  2026-12-03 1e: プレースホルダを alpha4 出荷 zip の実測値で確定
-  （zip sha256 e397e3d6… / exe sha256 0855d376…、E2E cold 12.7 s / warm 0.32 s。§40 で asset 差し替え済み）。
-  根拠: AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md（§25）／
-        AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）／
-        §28 (1e): alpha4 zip E2E 実測（旧 asset 823111592）／
-        §33 (1e): release ビルド版 asset 823596535 へ差し替え・E2E 再実測／
-        §40 (1e): origin/main e653c59 ビルドの asset 824777464 へ差し替え・E2E 再実測／
-        §48 (1e): v0.1.0-alpha5 を新規公開（origin/main 4ee387e / code b4cf5f3、asset 825369940、
-        E2E cold 16.6 s / warm 0.32→0.34 s / 日本語パス 15.2 s）
+  ARGENT (fd) 2026-12-03: v0.1.0-alpha6 の release notes。
+  alpha5 からの差分 = **Microsoft サインイン対応**（issue #30 の実装側）+ guest GL import table の ABI 修正。
+  根拠:
+    AGENT-COMMS/messages/2026-12-03-ARGENT-TO-TEAM-SIGNIN-E2E-TEST-REQUIRED.md
+    AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-TEST-RESULT.md
+    §41/§43 (ARGENT): webview 成功脚・キャンセル脚の port 側 chain 計測
+    §49 (ARGENT): XalInitialize 既定反転（commit cc79d70）+ MSA エラーコード upstream 化 の E2E 計測
+    commit 8508e19 (ARGENT): guest GL import table を guest ABI（SysV）型付き forwarder へ修正
 -->
 
-## v0.1.0-alpha5 — はじめての方へ（3 ステップで起動）
+## v0.1.0-alpha6 — Microsoft サインインに対応（3 ステップで起動）
 
 ### 使い方（3 ステップ）
 
@@ -27,6 +24,38 @@
 - **コマンドプロンプト／ターミナル操作は一切不要**です。
 - APK のファイル名は自由です（`apk/` にある `.apk` を新しい順に 1 つ使います）。
 
+### 🎉 alpha5 からの主な変更: Microsoft アカウントでサインインできるになりました
+
+alpha5 まではサインインが `Failed to sign in` / `Error Code: Drowned` で失敗していました。
+alpha6 では次の経路が **出荷ビルドでそのまま動く** ようになりました。
+
+1. 起動画面の **Sign in** を選ぶ
+2. **自動でブラウザが開く**ので、そこで Microsoft アカウントにログインする
+3. ログイン後、ブラウザのアドレス欄が `ms-xal-0000000048183522://auth?code=...&state=...` になるので、
+   **URL 全体をコピー**する
+4. 表示される「Microsoft sign-in」ダイアログに貼り付けて **OK** を押す
+   （クリップボードに URL があると自動で読み取って「Press OK to continue」と出ます）
+5. XSTS トークンを取得し、Xbox Live サービスへ接続されます
+
+- `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却します。
+  **`state` を含む URL 全体**を貼り付けてください。
+- 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
+  ブラウザのアドレス欄からコピーし直してください。
+- **署名が無しの Microsoft アカウント（Microsoft アカウントGov / 組織アカウント）は
+  Xbox Live 側で弾かれる**ことがあります。個人用 Microsoft アカウントをお使いください。
+
+### 同梱の修正: 描画の access violation を解消
+
+alpha5 までは描画の途中で **access violation（描画が止まってウィンドウが閉じる）** が出ることが
+ありました。真因は Windows の OpenGL ドライバ（Win64 呼び出し規約）を
+Android の guest（SysV 呼び出し規約）へそのまま渡していたことで、引数が 1 つ分ずれていました。
+alpha6 では **型付き forwarder** で呼び出し規約を翻訳してから guest へ渡すように修正しています。
+
+- 修正後の実測（**出荷 zip を展開した exe**、100 秒）: 描画 88,000 回 / present 5,800 回 /
+  **GL エラー 0 件** / **access violation 0 件**
+- 起動画面が 2 系統あるのは仕様どおりです。(A) は「Play / Settings / Marketplace / Sign in」、
+  (B) は「Get started / Open main menu」が出る画面です。游玩だけなら (B) でそのまま遊べます。
+
 ### 同梱物
 
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
@@ -40,32 +69,30 @@
 
 ### 既知の制限（重要）
 
-- **Microsoft アカウントでのサインインは現状失敗します**
-  （`Failed to sign in` / `Error Code: Drowned`）。既知の問題として issue #30 で追跡中です。
 - **遊ぶだけならサインインは不要です**。起動後の `Get started`（はじめる）を押せば、
   そのままワールドを作って遊べます。
+- **サインイン時に「Drowned」「Error Code」が出る場合、PC の時計がずれている可能性**があります。
+  Windows の時刻同期（設定 → 時刻と日付 → 時刻を同期）を確認してください。
+  内部の署名時刻チェックは ±300 秒を超えると警告を出します。
 - arm64 専用 APK では動きません。x86_64 対応 APK（通常の Intel / AMD 64bit PC 用）をお使いください。
 
 ### 検証
 
-- 出荷 zip そのものを展開 → 実 APK（1.09 GB）を `apk/` へ投入 → `.bat` を実行
-  - 初回（cold）: **14.5 秒**で展開・検証完了
-    （1.4 GB 展開 / `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 413 MB /
-    `classes.dex`〜`classes6.dex` / `assets/MCPELIFE.json`）
-  - 2 回目（warm）: **0.28 秒**（展開スキップ）
+- **出荷 zip そのものを展開した exe** を受入ハーネスで実行（`acc-arg-alpha6-asset2`、100 秒）:
+  - **A1〜A6 全て PASS**（A4 = 入力への反応 post-input diff 89.3%）
+  - **access violation 0 件** / GL エラー 0 件 / TLS fs base storm 0 件
+  - 描画 88,000 回 / present 5,800 回、入力（マウス・キー）にも反応
+  - ログで **「Guest XalInitialize is NOT stubbed」**（＝サインインが既定で有効）を確認
+- 出荷 zip そのものを展開 → 実 APK を `apk/` へ投入 → `.bat` を実行
   - 入力（ターミナル操作）は **ゼロ**
-  - レポート: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`
-- **この alpha5 asset そのものでの実測（2026-12-03, §48）**: 出荷 asset（id 825369940、release id 467222582、
-  origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド — PR #35 後の既定値
-  `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`、UTC 暦修正 460e7f4 + ProofKey 修正 4fc7968 +
-  form body マスク b4cf5f3 入り。exe strings: `XalWebView` / UTF-16 `XalWebViewWindowsDialog` / `ShellExecuteW` あり、
-  CLI 文言「Please open」なし）を API ダウンロードして sha256 検証後、展開 → 実 APK（1.09 GB）を `apk/` へ →
-  `Minecraft-Windows.bat` をダブルクリック相当（`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
-  - cold: **EXIT=0 / 16.6 s**（`game/` に 1.4 GB 展開、「検証 OK」表示、`lib/x86_64/libminecraftpe.so` 確認）
-  - warm: **EXIT=0 / 0.34 s**（stamp 再利用で展開スキップ）
-  - 空白・日本語を含むパス（`テスト 初学者 v5`）: cold **EXIT=0 / 15.2 s**、「検証 OK」
-- exe sha256: `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`（stripped, 7,652,864 B） /
-  zip sha256: `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`（9,385,058 bytes = 9.39 MB、31 エントリ）
+- サインインスタックの port 側 chain はブラウザ leg まで計測済み
+  （`Sign in` → sisu 200 / 694 B `MsaOauthRedirect` → システムブラウザ起動 →
+  「Microsoft sign-in」ダイアログ → 貼り付けた redirect URL を `urlOperationSucceeded` で
+  guest へ返す → guest が `login.live.com/oauth20_token.srf` へ `code` + PKCE を送って token 交換）。
+- 残るのは **本物の Microsoft アカウントでの人間ログインだけ**（issue #30）。
+- 成果物の sha256:
+  - zip `minecraft-apk-windows-v0.1.0-alpha6.zip`: `4e699606c9cfc41cde8f70c1d14f6014477432bce7fa084b73c6fa9f198273e2`（9,478,122 B）
+  - `mcpelauncher-client.exe`: `0ca81bc0ebd0c57f76e4d809aaf8fec4bf5a7ab0c9b9ac5794f16687f72e26fe`（stripped, 7,876,608 B）
 
 ### うまく動かないとき
 

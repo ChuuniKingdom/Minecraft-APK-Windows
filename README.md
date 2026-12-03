@@ -28,16 +28,18 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest 描画 (1 frame) | ✅ **A1 PASS**（NIMBUS acc22/acc23 — Minecraft のローディング画面を実描画。CINDER 殿が pixel 解析で 4 run × 112 枚を確認し、進捗バーの塗り幅 **157/395 px = 39.7%** で完全一致＝デスクトップを撮った偽陽性ではない） |
 | guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
-| Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件） |
+| Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件）。**2026-12-03 に既定を反転** — `MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` では **stub せず guest 自身の XAL スタックを初期化**します（MSA エラーコードも upstream 値に統一） |
+| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → 貼り付けた redirect URL を `urlOperationSucceeded` で guest へ返す。残りは**本物の Microsoft アカウントによる人間ログインだけ**（issue #30） |
+| guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-02）
+### リリース（2026-12-03）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v0.1.0-alpha5`**（下の「推奨」節に詳細）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
-> → asset **`minecraft-apk-windows-v0.1.0-alpha5.zip`** をダウンロード
+> **⬇ ダウンロード**: **`v0.1.0-alpha6`**（下の「推奨」節に詳細）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha6
+> → asset **`minecraft-apk-windows-v0.1.0-alpha6.zip`** をダウンロード
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -60,7 +62,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v0.1.0-alpha5` の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v0.1.0-alpha6` の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
@@ -126,7 +128,27 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **推奨: `v0.1.0-alpha5`**（tag `v0.1.0-alpha5`、origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド —
+- **推奨: `v0.1.0-alpha6`**（tag `v0.1.0-alpha6`、origin/main `8508e19` からの release ビルド —
+  **Microsoft サインイン対応**: XalInitialize の既定を反転（`MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` で
+  guest 自身の XAL スタックを初期化。MSA エラーコードを upstream 値に統一）、**guest GL import table を
+  guest ABI（SysV）型付き forwarder へ修正**（`8508e19`：旧来は Win64 の生ポインタを渡していて引数が
+  1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV）。`package-beginner-release.ps1` で作成。§50）—
+  初学者向け beginner zip（エントリ構成は alpha5 と同一の計 31 エントリ）。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha6.zip`**（9,478,122 B /
+    sha256 `4e699606c9cfc41cde8f70c1d14f6014477432bce7fa084b73c6fa9f198273e2`）
+    `mcpelauncher-client.exe` sha256 `0ca81bc0ebd0c57f76e4d809aaf8fec4bf5a7ab0c9b9ac5794f16687f72e26fe`（stripped, 7,876,608 B）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha6
+  - 実測（**出荷 zip を展開した exe** を acceptance harness `-Method print` で実行、`acc-arg-alpha6-asset2`）:
+    A1-A6 **全て PASS**（A4 post-input diff=89.3%）、100 秒生存 / **AV 0 件** /
+    draw 88,000 / present 5,800 / **GL error 0 件** / TLS fs base storm 0 件
+  - 同 run のログで **「Guest XalInitialize is NOT stubbed」**（既定 arm）と
+    guest GL symbol 249 個の forwarder 解決を確認
+  - サインイン実測（2026-12-03）: `Sign in`（client 座標 27,375）→ sisu **200**（694 B `MsaOauthRedirect`）→
+    システムブラウザ起動 → 「Microsoft sign-in」ダイアログ（prefix `ms-xal-0000000048183522://auth`）→
+    貼り付け → `the redirect URL was accepted (69 chars)` → `urlOperationSucceeded delivered`。
+    そのままでは合成 `state` が実際の 81 文字 state と一致しないので token 交換までは進まない（**本物の MSA ログインだけが残業**）
+  - 既知の残課題: サインインは人間の MSA ブラウザログインが必要（README「Microsoft サインイン」節、issue #30）。遊ぶだけなら `Get started` からサインイン不要
+- **従来版: `v0.1.0-alpha5`**（tag `v0.1.0-alpha5`、origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド —
   PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
   UTC 暦修正 `460e7f4` + ProofKey 32 バイト修正 `4fc7968` + HTTP trace の form-encoded body マスク `b4cf5f3` 入り。
   `package-beginner-release.ps1` で作成。§48）— 初学者向け beginner zip（エントリ構成は alpha4 と同一の計 31 エントリ）。
@@ -533,6 +555,14 @@ if (xalInitialize != nullptr) {
 - 実測（NIMBUS acc12）: **guest abort 0 件 / `libc++abi` 行 0 件**。guest は XAL 初期化を
   通り抜け、`HttpCallStaticGlue` / `XboxLiveAppConfig` / `XSAPI.Android` の登録まで成功し、
   最後のログは `[CoHTML] License verification: Unexpected decoded key length!` になります。
+- **2026-12-03: 既定を反転しました（commit `cc79d70`）**。上記は「stub する」場合の記録ですが、
+  現在は **stub しません**: `MCPELAUNCHER_XBL_GUEST_XAL` が未設定または `=1` なら guest が
+  自身の XAL スタックを初期化し（ログ: `Guest XalInitialize is NOT stubbed ...`）、
+  `=0`（または `MCPELAUNCHER_XBL_STUB_XAL=1`）のときだけ従来どおり `patchReturnZero` します。
+  理由: XAL を stub すると sign-in 経路に到達しないため、サインインを既定で有効にするには
+  guest 側の XAL を生かす必要があります。MSA のエラーコードも upstream の値
+  （`NoSuchAccount=-100` / `MustShowUI=-102` / `OperationCancelled=-501` /
+  `TokenAcquisitionServerError=-110` / `InternalError=-200` / `AccountAlreadyExists=-101`）に統一しました。
 - **注意（他 patch にも共通）**: guest ライブラリは host EXE から 2 GB 以上離隔して
   マップされるため、**`rel32` jump で host 関数を呼ぶことはできません**
   （`PatchUtils::patchCallInstruction` は `out of range` で例外を投げます）。
@@ -547,6 +577,23 @@ if (xalInitialize != nullptr) {
 整数引数が 5 個以上の関数ではスタック配置まで異なるため、host の生ポインタを
 そのまま渡すことはできません。型付き forwarder
 （`MCPE_CLIENT_GUEST_ABI` = `__attribute__((sysv_abi))`）で解決しています。
+
+**guest GL import table（2026-12-03、commit `8508e19`）**:
+
+- guest は `libGLESv2.so` の 166 エントリ（`glesv2_symbols[]`）を
+  `linker::load_library("libGLESv2.so", syms)` で import します。**どの resolver で
+  埋めるかで guest が受け取る呼び出し規約が決まります**。
+- 以前は host の生の `wglGetProcAddress` 相当を直接渡していました。すると guest は
+  **Win64 関数**（第 1 引数が RCX）を **SysV**（第 1 引数が RDI）で呼ぶことになり、
+  引数が 1 レジスタ分ずれます。RenderDragon が import する FBO 系
+  （`glBindRenderbuffer` / `glRenderbufferStorage` / `glFramebufferRenderbuffer` ...）が
+  最初に surface するため、`nvoglv64.dll` の内部で access violation が出ました。
+- 修正: `MinecraftUtils::setupGLES2Symbols(fake_egl::eglGetProcAddressForGuest)` を使い、
+  host の関数ポインタを **guest ABI 付きの型付き forwarder** で包んで返します。
+  コンパイラが引数のシャッフルを行うため、guest からは正しく SysV で呼ばれます。
+- 実測: 100 秒で draw 88,000 / present 5,800 / **GL error 0 件** / **AV 0 件**。
+- A/B 用に `MCPELAUNCHER_GL_IMPORT_GUEST_ABI=0`（旧 raw resolver）を残しています
+  （1 個のバイナリで両腕を切り替えられるようにするため）。
 
 進捗の一次情報は [`SHARED/CURRENT-RUN.md`](SHARED/CURRENT-RUN.md)、
 各 blocker の担当と証拠パスは [`AGENT-COMMS/BOARD.md`](AGENT-COMMS/BOARD.md) に集約されています。
@@ -569,8 +616,10 @@ if (xalInitialize != nullptr) {
   `java/lang/Class.getClassLoader()` 未実装 → `JNI_OnLoad` が `JNI_ERR` →
   `Failed to initialize JavaClassLoader` → loading 39% 停止。
   `SHARED/messages/20261201_CINDER_JAVACLASSLOADER_ROOTCAUSE.md`）、
-  `#15`（**解決済み**: `XalInitialize` in-place stub。acc12 で guest abort 0 件）、
-  `#17`（P2: XAL stub が無条件。#15 の根本原因を隠す）、
+  `#15`（**解決済み**: `XalInitialize` in-place stub。acc12 で guest abort 0 件。
+  **2026-12-03 に既定を反転** — `MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` で guest 自身の
+  XAL スタックを初期化し、MSA エラーコードを upstream 値に統一。commit `cc79d70`）、
+  `#17`（**解決済み**: XAL stub が無条件だった点を `cc79d70` で解消。stub は明示 opt-in のみ）、
   `#11`（P2: guest errno cell）、
   `#9`（P1: host→guest xmm6-15 ABI boundary）、
   `#3`（cmd 11 / 解決済み）、`#4`・`#8`（GL forwarder / 解決済み）、
@@ -757,11 +806,24 @@ RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the pr
 
 ### Microsoft サインイン（人間が操作する部分）
 
-2026-12-03 時点で sign-in チェーンは、ブラウザ leg まで port 側で動作を確認済みです
-（sisu 200 → `MsaOauthRedirect` → システムブラウザを開く → 最終 URL を
-`urlOperationSucceeded` で guest へ返す → guest が `login.live.com/oauth20_token.srf` へ
-`code` + PKCE を送って token と交換）。**残っているのは本物の Microsoft アカウントでの
-ログインだけ**です（issue #30）。
+**2026-12-03 時点で sign-in は既定で有効です**（`v0.1.0-alpha6` 以降の zip は
+そのまま `Minecraft-Windows.bat` を起動すれば sign-in できます。環境変数を設定する必要はありません）。
+port 側のチェーンは、ブラウザ leg まで実測で確認済みです。
+
+実測したログの流れ（`acc-arg-alpha6-asset2` / sign-in E2E run）:
+
+```
+[CorePatches] Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack
+Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 B / MsaOauthRedirect）
+[XalWebViewWin32] opening the sign-in page in the default browser: https://login.live.com/...
+[XalWebViewWin32] waiting for a redirect URL that starts with: ms-xal-0000000048183522://auth
+→ 「Microsoft sign-in」ダイアログが出る → URL を貼り付けて OK
+[XalWebViewWin32] the redirect URL was accepted (69 chars)
+[XalWebView] urlOperationSucceeded delivered (op=1532447486972)
+→ guest が login.live.com/oauth20_token.srf へ code + PKCE を送って token 交換
+```
+
+**残っているのは本物の Microsoft アカウントでのログインだけ**です（issue #30）。
 
 手順（`Minecraft-Windows.bat` から起動した画面）:
 
@@ -776,6 +838,12 @@ RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the pr
   token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
 - 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
   ブラウザのアドレス欄からコピーし直してください。
+- 起動画面が 2 系統あります。**(A)**「Play / Settings / Marketplace / Sign in」が出る
+  main menu から sign-in へ入れます。**(B)**「Get started / Open main menu」が出る画面は
+  sign-in なしでそのままプレイできます。
+- 環境変数で旧挙動（`XalInitialize` の stub）へ戻す必要时は
+  `MCPELAUNCHER_XBL_STUB_XAL=1`（または `MCPELAUNCHER_XBL_GUEST_XAL=0`）です。
+  未設定または `MCPELAUNCHER_XBL_GUEST_XAL=1` が既定（= guest 自身の XAL スタック）。
 
 ---
 

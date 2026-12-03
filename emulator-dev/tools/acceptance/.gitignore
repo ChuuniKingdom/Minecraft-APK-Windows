@@ -4,3 +4,4 @@ acc-*.out.txt
 acc-*.err.txt
 acc-*.verdict.txt
 acc-*.shot-*.png
+acc-*.dialog.png
