@@ -1429,3 +1429,10 @@
   - `MCPELAUNCHER_CA_BUNDLE` override を使う arm は未計測（既定探索で exe 隣の `cacert.pem` が選ばれた）。
     override は最優先だが、存在しないファイルを指定した場合は空文字＝CA 未設定 ⇒ TLS 失敗という
     「黙って別 bundle を使わない」挙動。
+
+## §54 (2026-12-03 16:39–16:42 JST, session minecraft-emulator-6e) — protocol handler 経由ブラウザ→host リダイレクト E2E `arg-proto-6e`
+
+- **やったこと**: origin/main `f5f9ae2` 単独 worktree クリーンビルド（ninja 527/527、exe 11,718,144 B）で `signin-redirect-protocol.ps1` を FAKE_AUTH 無しで実行し **SUCCESS**: Sign In click(27,375) → sisu 200 → ブラウザ起動 → shell 経由 `ms-xal-0000000048183522://auth?code=ARGTESTCODE&state=<実 state 86 桁>` → inbox 受理 → ダイアログ自動閉 → `urlOperationSucceeded delivered (op=1646235050284)` → `oauth20_token.srf` POST 400 invalid_grant（fake code の正しい拒否）。harness exit 0、client exit 0。HKCU handler key は sign-in 終了で自動削除（`2012942`）確認済み。
+- **次にやること**: 1) 人間の実 MSA ログイン 1 本（issue #30。唯一の残 blocker） 2) alpha6 zip で 1 本 3) issue #30/#32 へ §54 結果コメント
+- **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54 で尽くした。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
+- 報告 pair §54: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_REDIRECT_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-proto\emulator-dev\tools\acceptance\acc-proto-arg-proto-6e.{out,err,log}.txt`
