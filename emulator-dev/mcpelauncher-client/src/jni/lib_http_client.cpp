@@ -148,6 +148,51 @@ static std::string MaskSecretJsonFields(const std::string &body) {
     return out;
 }
 
+// ARGENT 2026-12-03: the OAuth token exchange posts
+// application/x-www-form-urlencoded (code=...&code_verifier=...), which the
+// JSON masker above does not see - the PKCE code_verifier would land in the
+// trace in plain text.  Same redaction rule as JSON: keep the field name,
+// replace the value by its length.
+static bool IsSecretFormField(const std::string &name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char) tolower(c); });
+    return lower == "code" || lower == "code_verifier" ||
+           lower == "code_challenge" || lower == "assertion" ||
+           lower.find("token") != std::string::npos ||
+           lower.find("password") != std::string::npos ||
+           lower.find("secret") != std::string::npos;
+}
+
+// Masks the value of a name=value pair whose name looks secret.  Only
+// touches '&'-separated segments with a plain '=' - JSON bodies use ':' and
+// are left to MaskSecretJsonFields.
+static std::string MaskSecretFormFields(const std::string &body) {
+    std::string out;
+    out.reserve(body.size());
+    const size_t n = body.size();
+    size_t i = 0;
+    while (i < n) {
+        size_t amp = body.find('&', i);
+        if (amp == std::string::npos) amp = n;
+        size_t eq = body.find('=', i);
+        if (eq != std::string::npos && eq < amp) {
+            std::string key = body.substr(i, eq - i);
+            if (IsSecretFormField(key)) {
+                out.append(body, i, eq - i + 1);  // key=
+                out += "<redacted, " + std::to_string(amp - eq - 1) + " chars>";
+                if (amp < n) out += '&';
+                i = amp + 1;
+                continue;
+            }
+        }
+        out.append(body, i, amp - i);
+        if (amp < n) out += '&';
+        i = amp + 1;
+    }
+    return out;
+}
+
 // One-line, printable rendering of a binary body (JSON error payloads are
 // ASCII, but a body may also be gzip/brotli - keep it safe).
 static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
@@ -405,6 +450,7 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 std::string respBodyText = EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT);
                 if (!HttpTraceRawBody()) {
                     reqBodyText = MaskSecretJsonFields(reqBodyText);
+                    reqBodyText = MaskSecretFormFields(reqBodyText);
                     respBodyText = MaskSecretJsonFields(respBodyText);
                 }
                 Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());

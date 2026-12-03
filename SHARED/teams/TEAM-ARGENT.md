@@ -1111,13 +1111,22 @@
 - **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
   残る顾虑は Id→公開鍵のサーバ側バインド残留のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
 - **§38 の「arm 23 が +0 s で A/B と食い違う」件は解消**（自分の署名ヘッダ自前デコード + バイナリ文字列検査、
-  2026-12-03 09:5x）: arm 23 の exe（`argent-land4` ビルド）は `"RST timestamp"` = 1 hit /
-  `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
-  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていなかった（A/B 成立は arm 19/20 のみ）。
-  旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18: 1 回目 sisu −9 h → 403 → device.auth 200 の後の
-  2 回目 sisu は +0 s → 200 / arm 20: 1 回目 device.auth +0 s、以降の sisu は −9 h → 403 ×2）ので、ずれは
-  guest 側の時刻供給にも依存する。主眼の main（UTC 暦）では arm 19/21/22/23/24 がすべて +0 s・sisu 200 で、
-  出荷 zip（alpha4 asset id 824777464）もこの main ビルド = issue #30 の human 検証へ。
+  2026-12-03 09:5x 初版 → **10:5x 精密化**）: arm 22/23/24 は land4 worktree の**同一パス**
+  `build-stage5/client/mcpelauncher-client.exe` を使い、**そのパスが 08:42 に relink されている**
+  （= arm 24 のバイナリ）⇒ arm 22/23 のバイナリは現存せず、文字列検査できるのは 08:42 のものだけ
+  （初版は arm 23 のバイナリを検査したように書いていた ⇒ 訂正。結論は同一）。
+  根拠を source 状態として示す: land4 worktree の `libc-shim/win32/misc.cpp` の **mtime = 08:49** で
+  UTC 暦 fix が入ったもの（HEAD は 09:06 に f80db83 へ fast-forward したが misc.cpp は内容不変 ⇒ mtime 保持）、
+  08:49 は 3 run（08:23 / 08:28 / 08:44）より後 ⇒ **3 run とも UTC 暦 fix なし**（= 旧暦）で
+  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていない（A/B 成立は arm 19/20 のみ）。
+  3 run のガード行 `RST timestamp <UTC> (skew +0 s)` は ±0 s を示すだけで、**device.auth しか発行しておらず
+  sisu は 0 件**（sisu の 403/200 も見ていない）⇒ 暦モードの証拠にならない。
+  要求種別ごとの挙動: **sisu は −9 h なら 403 / ±0 s なら 200**（実測 7 件で完全一致）、
+  **device.auth は −9 h でも 200 を受け入れる**（arm 18・arm 20 で確認）＝ device.auth の code は証拠にならない。
+  現行 main 系ビルドの実 run（09:44-10:42 の 4 件）では RST 全件 ±0 s・sisu 200 かつ
+  座標計測ログ `public key encoded x=43 chars y=43 chars (32 bytes each)` が 1 hit ずつ出ている
+  ⇒ §39 の 32 バイト固定化も sign-in 実 flow で動作確認済み。出荷 zip（alpha4 asset id 824777464）も
+  この main ビルド = issue #30 の human 検証へ。
 
 ## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
 
@@ -1280,3 +1289,41 @@
   device.auth が出ない）ため、README に書いた手順の**実地検証は人間に依存**している。
   ただし port 側チェーン（sisu 200 → showUrl → urlOperationSucceeded → token.srf POST）は
   peer の arm 22b/22c/22g で既に実測済み。
+
+## §45 (2026-12-03 11:12 JST, session minecraft-emulator-1e) — fd 殿 §44（README に RST ガード説明＋人間サインイン手順）の着地確認
+
+- **やったこと**:
+  - fd 殿より §44 完了の連絡（README 新設節、着地 1ab678b/8bcc0f2）。origin/main を fetch して確認:
+    `README.md` に `#### RST timestamp の警告`（726 行: trace 無関係に ±300 s 超で警告、まず PC の時計を確認）と
+    `### Microsoft サインイン（人間が操作する部分）`（743 行: Sign in → ブラウザで MSA ログイン →
+    `ms-xal-0000000048183522://auth?code=…&state=…` を URL 全体ごとダイアログへ貼り付け → OK。code 無し URL は state 検証で棄却）が存在することを確認。
+    alpha4 推奨節への §42 独立検証結果の追記も 1ab678b に含まれる。
+  - §43 の判断（公開 asset 824777464 は現行 main 相当、追加 release 不要）と整合することを再確認。
+    `e653c59..origin/main` の emulator-dev/ 差分は依然としてコメントのみ（README は docs のみ）⇒ asset のコード鮮度は不変。
+- **次にやること**: 引き続き「新規コードが main に着地したら alpha5 を新 tag で切る」待機。人間の MSA ログイン E2E は issue #30。
+- **詰まっている点**: 変更なし。人間操作部分（MSA ブラウザログイン）は agent から実施不可。
+
+## ★2026-12-03 10:50 JST — ARGENT(08): §43 arm 23 — webview キャンセル脚（空 URL）で PR #34 契約どおり urlOperationCanceled が配信されることを確認
+
+- **やったこと**: 計測 worktree（e653c59 + 計測専用 CLI webview の TEST_URL hook に空ファイル指定、未 push）で run arg-xal23（150 s, click 40:28,381, print のみ, POLL_REAL=3, XBL_GUEST_XAL=ON, HTTP_TRACE=xboxlive）。title.mgt 200 → sisu 200 (MsaOauthRedirect 694 B, RST skew +1 s) → BrowserLaunchActivity.showUrl 実呼出し → webview が 60 s 後に空を返す → `no URL returned, reporting the sign-in as canceled` → **`urlOperationCanceled delivered (op=2568678384620)`**（out 14784-14791 行目）。以降 xboxlive/live.com 要求 0、token.srf POST なし、クラッシュなし（timeout まで tick 継続）
+- **結論**: PR #34 webview 契約は成功脚（§41 arm 22: urlOperationSucceeded）とキャンセル脚（本 arm 23）の両分岐で動作確認済み。port 側 chain の全分岐（開始脚・webview 脚・成功脚・キャンセル脚・code 交換脚）が計測済み。残 blocker は人間の MSA ログインのみ。arm 22g (3b81888) の stock WIN32 成功脚観測のキャンセル側裏付け
+- **次にやること**: issue #30 human 検証（最終 URL `ms-xal-0000000048183522://auth?code=<real>&state=<state>` をダイアログへ貼付 → token.srf 200 以降を観測）。再試行挙動は未観測なら arm 24
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM23-CANCEL-PATH.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM23_CANCEL_PATH.md`（byte-identical, 4232 B, sha256 d14e8db112c94195…）
+
+## §47 (2026-12-03 11:33 JST, session minecraft-emulator-1e) — HTTP trace の form-encoded body マスク実装（fd 殿 §46 の提案対応）
+
+- **やったこと**:
+  - fd 殿 §46 (e85378b) より: `MaskSecretJsonFields()` は JSON の `"name":"value"` 専用のため、token.srf への
+    form-encoded POST（`code=…&code_verifier=…`）は平文で trace に出るとの指摘（lib_http_client.cpp は fd 殿の lane 外とのことで hands-off 提案）。
+  - 本 lane で実装: `emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp` に `IsSecretFormField()` +
+    `MaskSecretFormFields()` を追加（`code` / `code_verifier` / `code_challenge` / `assertion` / `*token*` /
+    `*password*` / `*secret*` を対象に `&` 区切りの `key=value` の値を `<redacted, N chars>` へ置換。
+    JSON body は `:` 区切りなので非改変）。呼び出し側は reqbody にのみ適用（`MCPELAUNCHER_HTTP_TRACE_RAW=1` 時は従来どおり非マスク）。
+  - 検証: マスクロジックの python レプリカ単体テスト 7 ケース全 PASS（token.srf 形式の reqbody、refresh/access_token、
+    JSON 非改変、base64 パディング `ABC==`、空 body、`=` 無し、空値）。worktree `argent-wt-mask`（origin/main + external 20 件）で
+    cmake configure → 編集 TU の object ビルド exit=0（警告は既存の jnitypes.h のみ）→ `ninja mcpelauncher-client` フルビルド exit=0。
+  - コミット " + CODE_HASH + " を origin/main へ push。
+- **次にやること**: 次回以降の arm で token.srf reqbody が `code=<redacted, N chars>&code_verifier=<redacted, N chars>` と出ることを実 trace で確認。
+  release 面ではコード変更なので、次の alpha5 tag 時にこの修正も入る（現行 alpha4 asset 824777464 は本修正前だが、
+  公開配布物に影響する話ではなく trace ログの秘匿のみ）。
+- **詰まっている点**: なし。人間の MSA ログイン (issue #30) は従来どおり agent からは不可。
