@@ -13,6 +13,8 @@
       スケンの取り込み / リソースパック / ワールドの取り込み・書き出しに対応
     - 「Please import a .png file of dimensions 64x64, 64x32, or 128x128」
       のエラーを根治
+    - パスの読み書きを UTF-16 変換する API に変更（日本語の名前のフォルダの
+      下にある PNG でもスキンを取り込める）
   根拠:
     AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md（§73）
     AGENT-COMMS/messages/2026-12-03-ARGENT69-SKIN-FILE-PICKER.md（§74）
@@ -86,6 +88,12 @@ APK ではバージョンが `0.0.0.0` と判定されていました。その�
   というエラーも直りました（選んだ画像が host 側まで届いていなかったため）。
 - リソースパック / ワールドの取り込みと、ワールド / スキンの書き出し
   （ファイルへ保存）も、同じダイアログで動きます。
+- **日本語（ASCII 以外）のフォルダ名の下でも読み込めます**。Windows の狭義の
+  ファイル API はパスを ANSI コードページとして読むため、それまでの実装では
+  `C:\Users\ユーザー\Pictures\skin.png` のような場所にある PNG が
+  「見つからない」扱いになり、同じ「Please import a .png file of dimensions
+  64x64, 64x32, or 128x128」エラーが出ていました。読み書きを UTF-16 変換する
+  API に切り替えて解決しています（ARGENT-69 §74）。
 
 ---
 
