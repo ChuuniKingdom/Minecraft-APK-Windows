@@ -31,7 +31,11 @@ param(
     # to measure them again when the resolution changes.
     [int]$ClickX = 546,
     [int]$ClickY = 286,
-    [string]$FakeCode = "ARGTESTCODE"
+    [string]$FakeCode = "ARGTESTCODE",
+    # Skip the green-button probe and click the given coordinates directly.
+    # The probe can lock onto a different green element (e.g. "Play") when the
+    # profile already starts on the main menu, where Sign In sits bottom-left.
+    [switch]$NoProbe
 )
 
 $ErrorActionPreference = 'Continue'
@@ -59,7 +63,10 @@ if (-not ("SignInInput" -as [type])) {
 # A single quoted here-string is used on purpose: the C# comments contain
 # backticks, which a double quoted here-string would read as escape
 # sequences.
-Add-Type @'
+# The button finder below uses System.Drawing.Bitmap/Color, and assemblies
+# that are only loaded (Add-Type -AssemblyName) are not referenced by a later
+# Add-Type, so the drawing assembly has to be named here as well.
+Add-Type -ReferencedAssemblies "System.Drawing","System.Windows.Forms" @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -147,6 +154,19 @@ public static class SignInInput {
             if(ClassName(h) != cls) return true;
             found = Text(h);
             return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // Text of the LAST child window whose class is `cls`.  The dialog has
+    // several Static controls (the info text on top, the status line below);
+    // the status line is the last one and the only one that changes after a
+    // paste, so judging by the first Static never sees the paste result.
+    public static string LastChildText(IntPtr parent, string cls) {
+        string found = null;
+        EnumChildWindows(parent, delegate(IntPtr h, IntPtr l) {
+            if(ClassName(h) == cls) found = Text(h);
+            return true;
         }, IntPtr.Zero);
         return found;
     }
@@ -328,6 +348,11 @@ if (-not (Test-Path $Exe)) { Say "SIGNIN_FAILED client executable not found: $Ex
 $env:MCPELAUNCHER_XBL_GUEST_XAL = "1"
 $env:MCPELAUNCHER_POLL_REAL = "3"
 $env:MCPELAUNCHER_CRASH_QUIET = "repairable"
+# The token exchange happens on login.live.com, which the xboxlive trace
+# filter does not cover, and the sisu response body (with the real state)
+# is only traced with the full filter - the state extraction below reads it
+# from this log.
+$env:MCPELAUNCHER_HTTP_TRACE = "all"
 $env:PATH = "C:\msys64\clang64\bin;" + $env:PATH
 
 $p = Start-Process -FilePath $Exe -ArgumentList @("--data-dir", "`"$DataDir`"") -WorkingDirectory $WorkDir `
@@ -371,7 +396,8 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
                 # The button is drawn by the game, so its position follows the
                 # window size.  It is located by its colour instead of being
                 # hard coded.
-                $found = [SignInInput]::FindGreenButton($path)
+                $found = $null
+                if (-not $NoProbe) { $found = [SignInInput]::FindGreenButton($path) }
                 if ($found) {
                     $parts = $found.Split(",")
                     $ClickX = [int]$parts[0]
@@ -464,7 +490,11 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
             # token exchange entirely (2026-12-03 section 51 finding).
             $state = "ARGENTTESTSTATE"
             if (Test-Path $outFile) {
-                $stateHit = Select-String -Path $outFile -Pattern "state%3D([A-Za-z0-9_\-]+)" | Select-Object -Last 1
+                # The HttpTrace body line can still be half-written when the
+                # dialog appears (same second as the sisu response), so the
+                # longest match is the complete state, not the last one.
+                $stateHit = Select-String -Path $outFile -Pattern "state%3D([A-Za-z0-9_\-]+)" |
+                    Sort-Object { $_.Matches[0].Groups[1].Value.Length } | Select-Object -Last 1
                 if ($stateHit) { $state = $stateHit.Matches[0].Groups[1].Value }
             }
             Say "using the state from the sisu response ($($state.Length) chars)"
@@ -491,7 +521,7 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
                 Say "posted WM_COMMAND kIdPaste(1001) to the dialog"
                 Start-Sleep -Milliseconds 800
             }
-            $status = [SignInInput]::FirstChildText($dialog, "Static")
+            $status = [SignInInput]::LastChildText($dialog, "Static")
             if ($status -and $status -ne $lastStatus) {
                 $lastStatus = $status
                 Say "dialog status: $status"
