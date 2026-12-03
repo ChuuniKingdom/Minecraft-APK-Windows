@@ -1670,3 +1670,10 @@
 - **次にやること**: issue #30 へ §67 をコメント、6d 殿へ SendMessage で証拠共有。§59 の「requestIntegrityToken を error パスへ寄せる」案は **非推奨**（error native は `GameActivity_finish` に繋がり sign-in を止めうるため現状維持が安全）。stale 記述は報告のみ: `fake_looper.cpp:95-103` / `libc-shim/win32/jni_native_trace.h:1-18`。
 - **詰まっている点**: `token.srf` 200 以降（user.auth → XSTS → services）は実 MSA code（human のみ、#30）が無いと検証不可。そこが唯一の残領域。
 - 報告 pair §67: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-EVIDENCE-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_EVIDENCE_9A.md`（byte-identical）。証跡: `%TEMP%\argent-e2e2\emulator-dev\tools\acceptance\acc-trace-arge2e58.{out,err}.txt`
+
+## §68 (2026-12-03 20:00–20:10 JST, ARGENT-6e) — issue #30: 死んだ `PlayIntegrity::nativePlayIntegrityComplete` 登録を `jni_support.cpp` から除去（commit `2afdf24`、push 済 `37c43b9..2afdf24`）
+
+- **やったこと**: APK 1.26.62.1 の 6 dex 全ファイルで `nativePlayIntegrityComplete` 0 件 ＋ 全 guest .so の export（llvm-objdump -T）に `*PlayIntegrity*` 無しを根拠に、旧 `jni_support.cpp:292-295` の registerNatives ブロックを削除（証拠コメントに置換）。`registerClass<PlayIntegrity>()` と MainActivity の両 integrity native 登録は維持。増分 ninja 3/3 exit 0。30 s smoke run（`JNI_NATIVE_TRACE=1` / `POLL_REAL=3` / fresh data dir）で `Missing native symbol` **0 件**、`RegisterNatives ... nativeSetIntegrityToken fn=...A760` / `nativeSetIntegrityTokenErrorMessage fn=...A930` の両方が登録され、guest の `requestIntegrityToken` 呼び出しに対し `[jni-native-trace] call method=nativeSetIntegrityToken` で token 往復を確認。§66 (ddb9a65) のガード付き completion 呼び出しは登録削除後 null → warn のみで安全（startPlayIntegrityCheck 自体この APK の dex には存在しない死コード）。
+- **次にやること**: issue #30 へ §68 をコメント。人間の実 MSA ログイン 1 本のあと `oauth20_token.srf` 200 以降を検証。
+- **詰まっている点**: **本物の MSA OAuth code 1 本（human 必須・issue #30）** = 唯一の残 blocker。agent は credential を持てない。
+- **報告 pair §68**: `AGENT-COMMS/messages/2026-12-03-ARGENT-PI-DEAD-REG-REMOVED.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_PI_DEAD_REG_REMOVED.md`（byte-identical、sha256 `ebae5cab…`）。code: `emulator-dev/mcpelauncher-client/src/jni/jni_support.cpp`（commit `2afdf24`）
