@@ -1,20 +1,22 @@
 <!--
-  ARGENT (fd) 2026-12-03: v0.1.0-alpha8 の release notes。
-  alpha7 からの差分:
-    - Play Integrity の hand-off を可視化＋完了経路を整備 (ddb9a65 / §66)
-    - 起動時の `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete`
-      行の削除 (2afdf24 / §67)
-    - 同梱ガイドを実測に即して訂正（初回起動の緑「Sign in now」ボタンからサインインできる）(a72fca9 / §65)
+  ARGENT (fd) 2026-12-04: v0.1.0-alpha9 の release notes。
+  alpha8 からの差分:
+    - サインイン後に落ちていたクラッシュ（std::__ndk1::system_error:
+      random_device failed to open /dev/urandom → SIGABRT / exit 134）を根治
+      (ce7d321 / §70)
+    - 古い sign-in のアドレスを貼り付け_dialog に入れないよう修正（state 不一致の
+      reject）(940f8ef / §72)
+    - Play Integrity は blocker ではないことの整理（issue #30 の実測値）
     - このリリースノートも zip に同梱
   根拠:
-    AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md（§66）
-    AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-EVIDENCE-9A.md（§67）
-    AGENT-COMMS/messages/2026-12-03-ARGENT-FRESH-INSTALL-SIGNIN-NOW.md（§65）
+    AGENT-COMMS/messages/2026-12-03-ARGENT-DEV-URANDOM-CRASH.md（§70）
+    AGENT-COMMS/messages/2026-12-04-ARGENT-ALPHA9-RELEASE.md（§72）
 -->
 
-## v0.1.0-alpha8 — サインインは初回起動の緑のボタンから／Play Integrity の経路を整備
+## v0.1.0-alpha9 — サインイン後のクラッシュを修正／alpha8 からは更新してください
 
-（使い方は alpha7 と同じ 3 ステップです。**alpha7 の zip を使っていれば特に対応は不要**です）
+（使い方は alpha8 と同じ 3 ステップです。**alpha8 を使っていて「サインイン Golf 中に
+ウィンドウが閉じてしまう」場合は、alpha9 に更新してください。**）
 
 ### 使い方（3 ステップ）
 
@@ -29,17 +31,59 @@
 - **コマンドプロンプト／ターミナル操作は一切不要**です。
 - APK のファイル名は自由です（`apk/` にある `.apk` を新しい順に 1 つ使います）。
 
-### 🎉 alpha7 からの主な変更
+### 🎉 alpha8 からの主な変更
 
-**1. Play Integrity の hand-off が「見える」ようになりました（仕様に沿った経路）**
+**1. サインイン「成功の後」で落ちていたクラッシュを直しました（最重要）**
 
-Windows には Google Play Services が無いので、**本物の Play Integrity トークンは
-作れません**。alpha8 では port が
+alpha8 まで、Microsoft アカウントのサインインが最後まで通った直後に
+**ウィンドウが強制終了**していました。ログの末尾はこういう形です:
 
-- guest に「本物のトークンは無い」と**明示する警告行**をログに出し
-- guest 側の失敗通知（`nativeSetIntegrityTokenErrorMessage`）と完了通知
-  （`nativePlayIntegrityComplete`。**guest が export しているときだけ**発火）を
-  **正しく呼び出せる経路**に整えました
+```
+libc++abi: terminating due to uncaught exception of type std::__ndk1::system_error:
+  random_device failed to open /dev/urandom: No such file or directory
+[shim] guest abort: terminate called after throwing an instance of 'std::__ndk1::system_error'
+```
+
+- 終了コードは **134**（abort）です。
+- 原因は Windows に **`/dev/urandom` が無い**ことでした。Android のゲーム本体
+  （`libminecraftpe.so` / Braze・CLL テレメトリ）がサインイン後の
+  「端末 ID を作る」処理で `std::random_device`（= `/dev/urandom` を読む）
+  を呼び、失敗した例外が誰も捕まえないまま abort していました。
+- alpha9 では **port 側で `/dev/urandom` と `/dev/random` を仮想的なキャラクタ
+  デバイスとして実装**し、Windows の暗号乱数（`BCryptGenRandom`）から
+  埋めるようにしました。`open` / `read` / `fread` / `lseek` / `stat` /
+  `ioctl(RNDGETENTROPY)` / `syscall(getrandom)` をすべて hook 済みで、
+  副作用テストは **25/25 PASS** です。
+- **このクラッシュは alpha7・alpha8 の両方に 있었습니다**（alpha7 で
+  「ログインできていた」のは、このクラッシュに到達する前に別の場所で
+  止まっていた可能性があります）。alpha9 で初めて
+  「サインイン後のクラッシュ」が消えています。
+
+**2. 古い sign-in のアドレスを貼り付けなくなりました（コピペ不要の経路はそのまま）**
+
+「Sign in」を押すとブラウザ（既定のタブ）が開くのは仕様どおりです。ブラウザで
+Microsoft アカウントにログインすると `ms-xal-…://` の URL でゲームに戻り、
+**コピペは不要**です。
+
+ただし-PC のクリップボードに**前回の sign-in の URL** が残っている状態で
+サインインを開始すると、以前はそれをそのまま入力欄に貼り付けてしまい、
+ゲーム側が「期待と違う URL」として弾いて**サインインが終わらない**
+ことがありました。alpha9 では**現在の sign-in に一致する URL（state が
+一致するもの）だけ**を受け付け、古い URL は無視して待つようにしました。
+
+**3. Play Integrity について（issue #30 関連）**
+
+「Play Integrity の handshake が完了しないのでサインインできない」という
+報告（issue #30）がありますが、**実測すると、この版では Play Integrity は
+サインインの blocker ではありません**。
+
+- ゲストは `nativePlayIntegrityComplete` を **export していない**ので、
+  原理的に発火しません（port 側は export されている場合に備えて発火する
+  実装にしてあります）。
+- `nativeSetIntegrityTokenErrorMessage`（失敗通知）は **正しく登録されています**。
+- `device.auth.xboxlive.com/device/authenticate` は、**本番ではない
+  placeholder トークンを載せていても HTTP 200** で通ります（実測）。
+- つまり blocker ではなく、**ログに出る 1 行の警告はエラーではありません**。
 
 ログに出る行は次の 1 行です:
 
@@ -47,33 +91,7 @@ Windows には Google Play Services が無いので、**本物の Play Integrity
 Warn  [MainActivity] requestIntegrityToken: Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token (not a real integrity token)
 ```
 
-**これは「サインインが止まる」エラーではありません。** そのまま続き、
-`device.auth.xboxlive.com/device/authenticate` は **HTTP 200** で通ります（実測）。
-
-**2. 起動時に出ていたエラー行が消えました**
-
-この guest（1.26.62.1）は `nativePlayIntegrityComplete` を export していないため、
-登録しても毎回
-
-```
-Error [JniSupport] Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete
-```
-
-が出るだけでした（alpha7 まで毎回出ていました）。alpha8 ではその登録を削除したので、
-**この行は 0 件**です（実測）。**elog に無い = 問題が無い**、という状態です。
-
-**3. 同梱ガイド（`README-はじめにお読みください.txt`）を実測に即して訂正しました**
-
-alpha7 の zip に入っていたガイドは「初回起動の画面には Sign in ボタンが無い」と
-書いていましたが、**新規インストール直後の画面には緑の「Sign in now」ボタンがあり**、
-そこから**そのまま**サインインできます（**ワールドを作る必要はありません**）。
-実測に基づく訂正です。2 回目以降（welcome 画面を閉じて起動し直した後）に
-ボタンが出ない場合の対処（Get started → ワールドを 1 つ作成 → 再起動 →
-メニュー「Sign in」）も残しています。
-
-**4. このリリースノートも zip に入れています**（`リリースノート.txt`）
-
-### alpha7 までの主な変更（この zip にも入っています）
+### alpha8 までの主な変更（この zip にも入っています）
 
 - **ブラウザ → ゲームへの自動 hand-over**（`ms-xal-…://` の protocol handler を
   クライアント自身が Windows に登録。**URL のコピペは不要**）
@@ -84,6 +102,8 @@ alpha7 の zip に入っていたガイドは「初回起動の画面には Sign
   （Microsoft アカウント）ライブラリの双方の接続で `CURLOPT_CAINFO` でこのファイルを
   指すように修正。alpha5 までは release の配置で https リクエストが 1 件も成立しません
   でした（`ret=77 / Problem with the SSL CA cert`）。
+- **初回起動の緑の「Sign in now」ボタン**から、そのままサインインを開始できます
+  （ワールドを作る必要はありません）。
 
 ### ✅ サインインは「初回起動」の画面からそのまま始められます
 
@@ -123,8 +143,8 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - 「このリンクを開くアプリがありません」
 - Microsoft Store の「このアプリをインストールしますか？」
 
-を表示します。**これは alpha6 の zip を使っているときの症状です。alpha8 に更新してください**
-（下の「成果物」の zip は alpha8 です）。
+を表示します。**これは alpha6 の zip を使っているときの症状です。alpha9 に更新してください**
+（下の「成果物」の zip は alpha9 です）。
 
 ### 同梱物
 
@@ -149,7 +169,7 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - **Windows には Google Play Services が無いため、実物の Play Integrity トークンは
   取得できません**。port 側は `nativeSetIntegrityToken` へ **ランダム UUID**
   （= 本物の Play Integrity トークンではない）を渡す方式で、**サインインは止めずに
-  進みます**。実測（alpha8 の exe）: `requestIntegrityToken` は起動時に呼ばれ、
+  進みます**。実測: `requestIntegrityToken` は起動時に呼ばれ、
   `nativeSetIntegrityToken` は **ちょうど 1 回**呼ばれ、
   偽トークンを載せた `device.auth` は **HTTP 200** で通ります。
   したがって **Play Integrity は現状のサインインの blocker ではありません**。
@@ -165,52 +185,27 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 
 ### 検証
 
-- **alpha8 の exe**（新規インストール直後＝データディレクトリが空）で sign-in チェーンを実測:
+- **alpha9 の exe** で sign-in チェーンを実測（acceptance harness / §70・§72）:
   - 初回起動の **「WELCOME TO MINECRAFT!」** 画面で緑の **「Sign in now」** を検出・クリック
   - → sisu **200** → 既定ブラウザ起動 → 「Microsoft sign-in」ダイアログ →
-    protocol handler 経由で redirect 受理（141 chars）→ `urlOperationSucceeded delivered` →
+    protocol handler 経由で redirect 受理 → `urlOperationSucceeded delivered` →
     `login.live.com/oauth20_token.srf`（400 invalid_grant = 合成 code の正しい拒否）
-  - guest の telemetry も `triggerSource: "FirstTimeSignInScreen_OreUI"` を示す
-  - client exit code **0**
-  - **`Missing native symbol` 0 件** / **`device.auth` HTTP 200**（36 桁の
-    `integrityToken` を載せた状態）/ Play Integrity の警告行 1 件
-  - 受入ハーネス: `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（run label `alpha8`）
-- **出荷 zip を展開した exe**（release 配置）で sign-in チェーンを実測（`arg-proto-rel7` / §57）:
-  - `Sign in`（client 座標 27,375）→ sisu **200** → システムブラウザ起動 →
-    「Microsoft sign-in」ダイアログ → **protocol handler 登録**
-    (`registered handler for ms-xal-0000000048183522://`) →
-    **shell 経由の redirect が受理された**（`the shell accepted the redirect URL` /
-    アプリ選択ダイアログなし）→ inbox → **ダイアログが自動受理して自力で閉じた**
-    (`the redirect URL was accepted (141 chars)`) →
-    `urlOperationSucceeded delivered` → guest が
-    `login.live.com/oauth20_token.srf` へ token 交換 POST
-    （400 invalid_grant = 合成 code に対する Microsoft の正しい拒否）
-  - **https 52 件すべて `ret=0`** / HTTP 200 **51 件** / HTTP 400 **1 本** /
-    **`ret=77` 0 件** / access violation **0 件** / guest abort **0 件** / client exit code **0**
-  - sign-in 終了後に handler のレジストリ key と inbox ファイルは自動削除（`2012942`）
-- **受入ハーネス**（`acc-alpha7rel` / `-Method print`）: **A1〜A6 全て PASS**
-  （A4 = 入力への反応 post-input diff 99.4%）/ `fsFaults=0` / access violation 0 件
-- **実ブラウザでの scheme 処理**（Chromium 159 / §58）: `ms-xal://` は外部 protocol として
-  扱われ、ページ内 navigation は ERR_ABORTED（＝外部アプリへ渡る挙動）
-- **公開 asset の監査**（§59）: GitHub API で zip を再ダウンロードし sha256 一致を確認、
-  展開して exe の sha256 一致・`--xal-redirect` / `--xal-inbox` / `URL Protocol` /
-  `Software\Classes` / `shell\open\command` / `cacert.pem` /
-  `nativeSetIntegrityTokenErrorMessage` の各文字列が exe 内に存在することを確認
-- 出荷 zip そのものを展開 → 実 APK を `apk/` へ投入 → `.bat` を実行
-  - 入力（ターミナル操作）は **ゼロ**
+  - client exit code **0** / **guest abort 0 件**
+  - **`/dev/urandom` の例外（exit 134）が再発しない**ことを副作用テスト
+    （`emulator-dev/tools/dev_random_selftest.cpp`、**25/25 PASS**）と
+    実走で確認
+- **古い sign-in アドレスを拒否する**ことを実測（§72）: state が一致しない
+  URL は入力欄に貼り付けられず、**新しい sign-in の URL を待つ**。
 - 残るのは **本物の Microsoft アカウントでの人間ログインだけ**（issue #30）。
-- 成果物の sha256:
-  - `mcpelauncher-client.exe`: `15cf86a533e404f7add8dbe51f5a8676073eab6ce5fc36aa15c2440b9fdfddae`（stripped）
-  - `cacert.pem`: 192,334 B
-  - zip 全体の sha256 は **このリリースのページ**に載せます（zip は自分自身の
-    sha256 を含められないため）
 
 ### うまく動かないとき
 
 - Windows が「Windows によって保護されています」「発行元の不明の表示名」と表示する
   → 「詳細情報」→「実行する」を押してください（公式ではないファンプロジェクトのため未署名です）
 - **ブラウザが `ms-xal-…` を開こうとして「このリンクを開くアプリがありません」/
-  Microsoft Store の案内になる** → alpha6 以前を使っています。**alpha8 に更新**してください。
+  Microsoft Store の案内になる** → alpha6 以前を使っています。**alpha9 に更新**してください。
+- **サインインの途中でウィンドウが閉じてしまう** → alpha8 以前の話です。
+  **alpha9 に更新**してください（`/dev/urandom` のクラッシュ修正）。
 - 「実行に必要なファイルが N 個見つかりません」と出る → zip がすべて解凍されていません。「すべて展開」し直してから起動してください
 - 「DLL が見つかりません」と出る → zip をすべて解凍してから起動してください
 - `mcpelauncher-client.exe` を直接起動した → 必ず `Minecraft-Windows.bat` から起動してください
