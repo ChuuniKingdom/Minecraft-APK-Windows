@@ -54,17 +54,28 @@ alpha7 では **クライアント自身がその URL の受け手として Wind
   `oauth20_token.srf` までです。400 `invalid_grant` は Microsoft による
   合成 code の正しい拒否で、実 code ならここで XSTS 取得へ進みます。
 
-### ⚠ 起動画面に「Sign in」ボタンが見えないとき（初回起動の「新プレイヤー」画面）
+### ✅ サインインは「初回起動」の画面からそのまま始められます
 
-初回起動では画面が「Get started / Open main menu」の新プレイヤー画面になり、
+新規インストール直後（初回起動）の画面は **「WELCOME TO MINECRAFT!」** で、
+その中の **緑の「Sign in now」** を押すだけで、そのままブラウザが開いて
+Microsoft アカウントのログインに進めます（**ワールドを作る必要はありません**）。
+
+実測（出荷 zip の exe ＋ 空のデータディレクトリ）: 「Sign in now」クリック →
+sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded` →
+`oauth20_token.srf` まで**人手ゼロで完走**（合成 code の 400 invalid_grant は正しい拒否）。
+
+### ⚠ 2 回目以降で「Sign in」ボタンが見えないとき
+
+初回起動の画面を閉じてから起動し直すと、画面は
+「Get started / More options」の新プレイヤー画面になり、
 **この画面には Sign in ボタン自体がありません**（その場所を押しても何も起きません）。
-**「サインインできない」ではなく、ボタンがまだ出ていない状態です。**
+**「サインインできない」のではなく、ボタンがまだ出ていない状態です。**
 
 1. 「Get started」を押して、**ワールドを 1 つ作成**してゲームに戻る
 2. ゲームを **一度終了して、もう一度起動する**
 3. 「Play / Settings / Marketplace / Sign in」のメニューで **「Sign in」** が押せます
 
-Sign in ボタンが出る条件は、**次のいずれか 1 つ**です（実測: §60 / §62）:
+このメニューの Sign in ボタンが出る条件は、**次のいずれか 1 つ**です（実測: §60 / §62）:
 
 - ① データディレクトリに **ワールドが 1 個以上ある**（`data/games/com.mojang/minecraftWorlds/`）
 - ② `data/games/com.mojang/minecraftpe/options.txt` の `has_dismissed_new_player_flow:1`
@@ -133,6 +144,14 @@ Sign in ボタンが出る条件は、**次のいずれか 1 つ**です（実�
 
 ### 検証
 
+- **新規インストール直後（データディレクトリが空）からの sign-in チェーンを実測**（§65）:
+  - 初回起動の **「WELCOME TO MINECRAFT!」** 画面で緑の **「Sign in now」** を検出・クリック
+  - → sisu **200** → 既定ブラウザ起動 → 「Microsoft sign-in」ダイアログ →
+    protocol handler 経由で redirect 受理（141 chars）→ `urlOperationSucceeded delivered` →
+    `login.live.com/oauth20_token.srf`（400 invalid_grant = 合成 code の正しい拒否）
+  -  guest の telemetry も `triggerSource: "FirstTimeSignInScreen_OreUI"` を示す
+  - client exit code **0**（access violation 0 件）
+  - 受入ハーネス: `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（run label `welcome`）
 - **出荷 zip を展開した exe**（release 配置）で sign-in チェーンを実測（`arg-proto-rel7` / §57）:
   - `Sign in`（client 座標 27,375）→ sisu **200** → システムブラウザ起動 →
     「Microsoft sign-in」ダイアログ → **protocol handler 登録**
