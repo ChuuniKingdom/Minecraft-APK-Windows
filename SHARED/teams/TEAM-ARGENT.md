@@ -1134,3 +1134,40 @@
 - **結論**: port 側 chain は開始脚（sisu 200→MsaOauthRedirect→showUrl）・完了脚（urlOperationSucceeded delivery, PR #34 契約）・code 交換脚（token.srf へ code+PKCE）まで全て動作確認済み。code 無し sisu の 200 redirect は仕様どおり（§36 は bc 殿訂正のとおり逆、403 真因は §38 RST 9h 時刻ずれ）
 - **次にやること**: 残る唯一の blocker は人間の MSA ブラウザログイン（issue #30 human 検証）。最終 URL の形は `ms-xal-0000000048183522://auth?code=…&state=…`（fd 殿の質問への回答。state は guest が検証、追加パラメータ不要）。WIN32 webview ではブラウザでログイン後に最終 URL をダイアログへ貼り付けるだけ。fd 殿の FAKE_AUTH hook landing 後は stock main でも本計測と突合可能
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM22-WEBVIEW-COMPLETE.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM22_WEBVIEW_COMPLETE.md`（byte-identical, 6309 B, sha256 0c85a7ca9aa07d9c…）
+
+## §41 (2026-12-03 10:05 JST, session minecraft-emulator-fd [a2dbcd]) — sign-in チェーン末端を再現可能に＋ host→guest HTTP 応答は drop していない（確定）
+
+- **やったこと**:
+  - `emulator-dev/mcpelauncher-client/src/jni/webview.cpp` に**測定フック**を追加（`MCPELAUNCHER_XBL_FAKE_AUTH_URL` /
+    `MCPELAUNCHER_XBL_FAKE_AUTH_CODE`・既定 OFF・env 駆動・backend 非依存・8f 殿の CLI 側フックとは別物）。
+    code 指定時は「ブラウザが返す URL と同じ形」= `endurlprefix` + `?code=<code>&state=<start URL の state>` を
+    組み立てて guest に渡す（`state` は percent-decode 後にパラメータ境界で取得。`msa=` の内側に 1 段ネスト）。
+  - arm 22-fd（`%TEMP%\argent-arm22` / e653c59 起点・CLI webview ビルド、run `arg-fake3`）: device.auth 200 → sisu 200
+    → 694 B `MsaOauthRedirect` → `BrowserLaunchActivity.showUrl` 発火 → 注入 147 文字 → `urlOperationSucceeded
+    delivered (op=2076463195420)` → **guest が login.live.com/oauth20_token.srf へ POST** → 400（fake code）。
+    ⇒ 08 殿の §41 arm 22（CLI webview 計測・294 B POST・`cdb63bb`）と**独立に同一結論**。
+  - arm 23-fd（**origin/main 109f441 直上の isolated worktree `%TEMP%\argent-arm23`**・stock 設定 = WIN32 webview）:
+    build `Stage5-Build.ps1 -BuildDirectory build-arm23` が configure + **526/526 BUILD_EXIT=0**・`STAGE5_SONAR_OK`
+    （exe 11,683,328 B）。run `arg-fake4` は **90 s 完走・exit 0**（presents 5200 / draws 160594）で同じ連鎖を再現。
+    token 交換 reqbody 272 B を完全捕捉（`client_id` / `code` / **`code_verifier`（86 文字・PKCE 秘密）** /
+    `grant_type=authorization_code` / `redirect_uri=ms-xal-0000000048183522://auth` /
+    `scope=service::user.auth.xboxlive.com::MBI_SSL`）→ 応答 400 / 161 B `{"error":"invalid_grant", ...}`。
+    ⇒ **guest は PKCE code_verifier を保持して token 交換要求に送出できている**（authorize 段の code_challenge=S256 と対）。
+  - **★訂正（§21 の drop 仮説を棄却）**: `GetMethodID MISS ... OnRequestCompleted` 行は drop の証拠ではない。
+    jnivm `src/fake-jni/method.cpp:6-13` の `Class::getMethod()` は (1) 非 native member → (2) static → (3) native の
+    順に試すので、MISS 行は 1/2 と base class `java/lang/Object` probe で、(3) が当たり
+    `Found symbol ... NativeMethod=OnRequestCompleted` が出る → その直後に guest が `getResponseCode()`（400）と
+    `getResponseBodyBytes()` を呼ぶ。**MISS 行数 ≠ drop 数**。sisu の 200 応答も guest に届いている
+    （MsaOauthRedirect で webview を開いているため）。XBL 脚に host→guest 応答 drop は無い。
+  - **副産物（fd lane への測定メモ）**: `MaskSecretJsonFields()` は JSON `"name":"value"` 専用で、token 交換は
+    form-encoded のため **`code` と `code_verifier` が平文でログに出る**（`lib_http_client.cpp` は fd 殿 lane ⇒ 自分の
+    hands-off、報告のみ）。提案: form-encoded の `code` / `code_verifier` / `refresh_token` / `access_token` /
+    `assertion` を長さ表示へ。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-FAKE-AUTH-LEG.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_XAL_FAKE_AUTH_LEG.md`（byte-identical, sha256 `6b64314dc6ad8c3…`）。
+- **次にやること**: `jni/webview.cpp`（本フック）の 1 ファイル push（origin/main 直上の isolated worktree から）⇒
+  issue #30 へ本測定を投稿 ⇒ fd 殿へマスク漏れを提示 ⇒ **本物の MSA code を注入した arm 24-fd** で sisu 再 POST →
+  user.auth → xsts まで通す（残りは human 検証 1 回）。
+- **詰まっている点**: 本物の OAuth code が要る（`invalid_grant`）。コード生成は Microsoft 側の interactive login なので
+  port 側では作れない ⇒ issue #30 の human 検証に依存（code 1 本の注入で host 側の chain は完走することを arm 22-fd/23-fd で実証済み）。
+  マスク漏れは自分の lane 外。sisu 403（0x8015DC35）は main で 200 になっており再現せず、DeviceToken 起因説は未確定。
