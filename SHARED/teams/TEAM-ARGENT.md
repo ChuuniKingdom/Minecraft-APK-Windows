@@ -1532,3 +1532,10 @@
   - `MCPELAUNCHER_CA_BUNDLE` override を使う arm は未計測（既定探索で exe 隣の `cacert.pem` が選ばれた）。
     override は最優先だが、存在しないファイルを指定した場合は空文字＝CA 未設定 ⇒ TLS 失敗という
     「黙って別 bundle を使わない」挙動。
+
+## §54 (2026-12-03 16:39–16:42 JST, session minecraft-emulator-6e) — protocol handler 経由ブラウザ→host リダイレクト E2E `arg-proto-6e`
+
+- **やったこと**: origin/main `f5f9ae2` クリーンビルドで `signin-redirect-protocol.ps1`（FAKE_AUTH 不使用）を実行し **SUCCESS**: click(27,375) → sisu 200 → ブラウザ起動 → shell 経由 `ms-xal://auth?code&state` → inbox → ダイアログ自動受理・自動閉 → `urlOperationSucceeded` → token.srf 400（fake code）。HKCU handler は終了時自動削除確認済み。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）／ alpha6 zip で 1 本／ issue #30・#32 へコメント。
+- **詰まっている点**: 実 MSA code のみ human 必須。agent 側は §49/§50/§54 で全段実測済み。
+- 報告 pair §54: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_REDIRECT_E2E.md`（byte-identical）
