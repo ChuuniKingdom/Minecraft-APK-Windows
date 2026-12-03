@@ -244,10 +244,21 @@ void* allocate_tcb() {
 // vectored handler, no unhandled filter, exit 139.
 //
 // SetThreadStackGuarantee commits an extra region below the stack so that the
-// overflow area is usable and the fault becomes deliverable. Windows accepts
-// at most half of the thread's reserved stack size, so the request is scaled
-// down until one is accepted. A request of 512 KiB covers the largest frame
-// ORION measured (312,648 bytes) with room for the exception record.
+// overflow area is usable and the fault becomes deliverable.
+//
+// The size that is asked for is derived from the thread's own reserved stack:
+// the landing zone has to fit below the committed stack and the overflow area
+// has to fit below the landing zone, so the usable descent is
+// min(guarantee, reserve - guarantee), which is maximised at
+// guarantee = reserve / 2. A fixed value is only right for a 1 MiB reserve,
+// which is what the port's own PE asks for by default. The guest's threads get
+// 8 MiB and the port can be built with a larger reserve, and in both cases a
+// fixed value leaves most of the reserve unused.
+//
+// The API's ceiling is the whole reserve, not half of it (measured: 960 KiB is
+// accepted against a 1 MiB reserve while 1024 KiB is rejected, and 62 MiB is
+// accepted against a 64 MiB reserve while 64 MiB is rejected), so the request
+// is scaled down until one is accepted.
 //
 // The guarantee is only ever grown. Windows itself does not shrink an
 // established guarantee (measured 2026-11-30 on an 8 MiB winpthreads stack: a
@@ -259,10 +270,119 @@ constexpr ULONG kDefaultStackGuarantee = 512 * 1024;
 constexpr ULONG kMinStackGuarantee = 128 * 1024;
 
 thread_local ULONG g_stack_guarantee = 0;
+// The reserve the shim knows for this thread. The shim creates the guest
+// threads itself and knows exactly how large it made their stacks; 0 means
+// "not known here", and the thread's own reservation is measured then.
+thread_local ULONG g_stack_reserve = 0;
+
+// ARGENT 2026-12-03: opt-in trace of the stack guarantee (issue #10).
+//
+//   MCPELAUNCHER_STACK_GUARANTEE_TRACE=1
+//     [stack-guarantee] granted tid=1234 reserve=8388608 target=4194304 granted=4194304
+//
+// The trace is what tells a derivation that did not happen apart from a
+// derivation that happened to produce the old fixed number.
+static bool stack_guarantee_trace_enabled() {
+    static const bool enabled = []() {
+        const char* value = getenv("MCPELAUNCHER_STACK_GUARANTEE_TRACE");
+        return value && value[0] && strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
+static void trace_stack_guarantee(const char* what, ULONG reserve, ULONG target, ULONG granted) {
+    if (!stack_guarantee_trace_enabled()) return;
+    fprintf(stderr, "[stack-guarantee] %s tid=%lu reserve=%lu target=%lu granted=%lu\n",
+            what, (unsigned long)GetCurrentThreadId(), (unsigned long)reserve,
+            (unsigned long)target, (unsigned long)granted);
+    fflush(stderr);
+}
+
+// The reserved size of the calling thread's stack, in bytes.
+//
+// A thread's stack is one virtual-memory reservation: the loader (or
+// CreateThread) reserves SizeOfStackReserve bytes and commits only a part of
+// them up front. The reservation's low end is the AllocationBase of the
+// region the stack lives in and its high end is the stack's high limit, so
+// the reserve is the distance between the two.
+static size_t measure_stack_reserve() {
+    MEMORY_BASIC_INFORMATION mbi;
+    // The address of a local is inside the calling thread's stack.
+    volatile char probe = 0;
+    if (VirtualQuery(const_cast<char*>(&probe), &mbi, sizeof(mbi)) == 0) return 0;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+    if (base == 0) return 0;
+
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
+    uintptr_t low = 0;
+    uintptr_t high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    if (high > base) return static_cast<size_t>(high - base);
+#endif
+
+    // Without the stack-limit API the reservation is measured by adding up
+    // the regions that share the stack's AllocationBase: the reserved part at
+    // the bottom and the committed part at the top are separate regions.
+    size_t total = 0;
+    uintptr_t address = base;
+    for (int guard = 0; guard < 8; ++guard) {
+        if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0) break;
+        if (reinterpret_cast<uintptr_t>(mbi.AllocationBase) != base) break;
+        total += mbi.RegionSize;
+        address += mbi.RegionSize;
+    }
+    return total;
+}
+
+// The PE header's SizeOfStackReserve for the running image, in bytes: the
+// reserve the loader asked for, which is the same number the main thread ends
+// up with. It is only consulted when the running thread's own reservation
+// cannot be measured.
+static size_t pe_stack_reserve() {
+#ifdef _WIN64
+    HMODULE image = GetModuleHandle(nullptr);
+    if (!image) return 0;
+    const auto* base = reinterpret_cast<const uint8_t*>(image);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    return nt->OptionalHeader.SizeOfStackReserve;
+#else
+    return 0;
+#endif
+}
+
+static ULONG internal_current_stack_reserve() {
+    if (g_stack_reserve != 0) return g_stack_reserve;
+    size_t reserve = measure_stack_reserve();
+    if (reserve == 0) reserve = pe_stack_reserve();
+    if (reserve > 0xffffffffull) reserve = 0xffffffffull;
+    return static_cast<ULONG>(reserve);
+}
+
+static ULONG internal_target_stack_guarantee() {
+    const ULONG reserve = internal_current_stack_reserve();
+    if (reserve == 0) {
+        // The reserve is not known: the conservative default is kept.
+        return kDefaultStackGuarantee;
+    }
+    // Half of the reserve is the optimum. The floor below is a preference for
+    // the descending fallback and not a requirement, so a reserve that is too
+    // small for it still gets half of what it has.
+    ULONG target = reserve / 2u;
+    if (target == 0) target = 1;
+    return target;
+}
 
 ULONG request_stack_guarantee(ULONG desired) {
+    if (desired == 0) return g_stack_guarantee;
     if (g_stack_guarantee >= desired) return g_stack_guarantee;
-    for (ULONG size = desired; size >= kMinStackGuarantee; size /= 2) {
+    // The descending fallback stops at the floor, but never below the request
+    // it started from: a thread with a tiny reserve would otherwise ask for a
+    // size the operating system can never accept.
+    const ULONG floor = desired < kMinStackGuarantee ? desired : kMinStackGuarantee;
+    for (ULONG size = desired; size >= floor && size != 0; size /= 2) {
         // Never ask for less than this thread already has.
         if (size <= g_stack_guarantee) break;
         ULONG guarantee = size;
@@ -270,9 +390,11 @@ ULONG request_stack_guarantee(ULONG desired) {
             // On success the parameter holds the previous guarantee size; the
             // new one is what was asked for.
             g_stack_guarantee = size;
+            trace_stack_guarantee("granted", internal_current_stack_reserve(), size, size);
             return size;
         }
     }
+    trace_stack_guarantee("failed", internal_current_stack_reserve(), desired, g_stack_guarantee);
     return g_stack_guarantee;
 }
 
@@ -312,7 +434,9 @@ LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
         // may not have gone through install_for_current_thread(). It is
         // requested before the repair write below, which has to stay the
         // handler's last action.
-        request_stack_guarantee(kDefaultStackGuarantee);
+        //
+        // The size is derived from the thread's own reserved stack (#10).
+        request_stack_guarantee(internal_target_stack_guarantee());
         tcb = allocate_tcb();
         if (!tcb) return EXCEPTION_CONTINUE_SEARCH;
         t_state.tcb = tcb;
@@ -341,6 +465,38 @@ LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
 
 uint32_t ensure_stack_guarantee(uint32_t desired_bytes) {
     return request_stack_guarantee(static_cast<ULONG>(desired_bytes));
+}
+
+// ARGENT 2026-12-03 (issue #10): the reserved size of the calling thread's
+// stack, and the guarantee that is derived from it.
+//
+// The value the shim recorded for the thread wins when it is known - the shim
+// creates the guest threads itself and knows exactly how large it made their
+// stacks - and the running thread's own reservation is measured otherwise.
+// Returns 0 when the size cannot be determined at all.
+uint32_t current_stack_reserve() {
+    return internal_current_stack_reserve();
+}
+
+// The stack guarantee to request for the calling thread, derived from the
+// thread's reserved stack size.
+//
+// The landing zone has to fit below the committed stack and the overflow area
+// has to fit below the landing zone, so the usable descent is
+// min(guarantee, reserve - guarantee), which is maximised at
+// guarantee = reserve / 2. The API's ceiling is the whole reserve rather than
+// half of it, so the request is scaled down until one is accepted.
+uint32_t target_stack_guarantee() {
+    return internal_target_stack_guarantee();
+}
+
+// Records the reserved size of the calling thread's stack.
+//
+// The shim creates the guest threads with a stack of its own choosing, so it
+// knows the reserve exactly. Recording it keeps the guarantee derivation
+// independent of what the thread's own runtime query can see.
+void set_stack_reserve(uint32_t reserve_bytes) {
+    g_stack_reserve = static_cast<ULONG>(reserve_bytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -565,7 +721,9 @@ bool install_for_current_thread() {
         // lazily, so make the overflow area usable before the guest runs. This
         // has to happen before the FS base write below, because the write is
         // the handler's last action.
-        request_stack_guarantee(kDefaultStackGuarantee);
+        //
+        // The size is derived from the thread's own reserved stack (#10).
+        request_stack_guarantee(internal_target_stack_guarantee());
         // The shim is about to publish its own TCB for the first time on
         // this thread, so the FS base the thread was created with is
         // captured now, before the write below.
