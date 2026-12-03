@@ -2,6 +2,9 @@
 
 #include <stdexcept>
 
+// Priority order: QT → CLI → WIN32 (explicit option wins)
+// This matches upstream behavior where explicit CMake option takes precedence
+
 #if defined(XAL_WEBVIEW_USE_QT)
 #include "xal_webview_qt.h"
 std::unique_ptr<XalWebView> XalWebViewFactory::createXalWebView() {
@@ -11,6 +14,11 @@ std::unique_ptr<XalWebView> XalWebViewFactory::createXalWebView() {
 #include "xal_webview_cli.h"
 std::unique_ptr<XalWebView> XalWebViewFactory::createXalWebView() {
     return std::unique_ptr<XalWebView>(new XalWebViewCli());
+}
+#elif defined(XAL_WEBVIEW_USE_WIN32)
+#include "xal_webview_win32.h"
+std::unique_ptr<XalWebView> XalWebViewFactory::createXalWebView() {
+    return std::unique_ptr<XalWebView>(new XalWebViewWindows());
 }
 #else
 std::unique_ptr<XalWebView> XalWebViewFactory::createXalWebView() {

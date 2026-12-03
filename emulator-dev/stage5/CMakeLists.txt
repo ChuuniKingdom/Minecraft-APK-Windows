@@ -10,14 +10,30 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---- Stage 1-4 runtime stack (identical to stage4\CMakeLists.txt) ----
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-linker mcpelauncher-linker)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../libc-shim libc-shim)
+# ARGENT 2026-12-02: the logger has to be added BEFORE jnivm.  jnivm's own
+# CMakeLists only wires HAVE_LOGGER + the logger library when the `logger`
+# target already exists (`if(TARGET logger)`); adding logger afterwards left
+# jnivm on its plain-printf fallback, which is block-buffered and loses the
+# last lines of a run.  The logger target itself has no dependencies, so
+# moving it up is safe.
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../jnivm jnivm-build)
+# ARGENT 2026-12-02: temporary sign-in measurement - jnivm's FindClass /
+# unresolved-symbol trace (the fix23 faillog) without editing jnivm sources.
+# NOTE: the trace code lives in the `jnivm` library itself
+# (src/jnivm/internal/method.cpp, internal/findclass.cpp, vm.cpp) - NOT in the
+# `baron` target, which is a single file (src/baron/jvm.cpp) with no JNI_TRACE
+# blocks.  Defining JNI_TRACE on `baron` therefore produced no trace output at
+# all, which made an earlier "JNIVM unresolved 0 lines" measurement worthless.
+target_compile_definitions(jnivm PRIVATE JNI_TRACE)
 # jnivm's `baron` target (its combined baron/fake-jni flavor, what the client's
 # <baron/baron.h> + <fake-jni/*.h> resolve against) sets no PUBLIC includes, so
 # point it at jnivm's header dir. NOTE: the standalone baron/ and fake-jni/
 # repos in the tree define the SAME target names - never add them here
 # (stage4 also builds from jnivm alone).
 target_include_directories(baron PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../jnivm/include)
-add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../logger logger)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/base64 base64)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/rapidxml rapidxml)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../file-util file-util)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../mcpelauncher-common mcpelauncher-common)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../minecraft-imported-symbols minecraft-imported-symbols)
@@ -47,22 +63,29 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/filepicker filepicker)
 set(USE_SDL3_AUDIO ON CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/sdl3 sdl3)
 
+# ---- MSA stack dependencies (for Xbox Live sign-in) ----
+# msa library only (no daemon - we'll implement Windows-compatible auth in client)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/nlohmann-json nlohmann-json)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/msa msa)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemetry)
+# simpleipc, daemon-utils, msa-daemon, msa-daemon-client are Unix-only - not built on Windows
+
 # ---- lite-build switches (BETA patch series; flip OFF when ports mature) ----
-set(MCPELAUNCHER_NO_XBOXLIVE ON CACHE BOOL "" FORCE)
+set(MCPELAUNCHER_NO_XBOXLIVE OFF CACHE BOOL "" FORCE)
 set(MCPELAUNCHER_NO_DAEMON  ON CACHE BOOL "" FORCE)
 set(XAL_WEBVIEW_USE_QT      OFF CACHE BOOL "" FORCE)
+if (WIN32)
+    set(XAL_WEBVIEW_USE_CLI     OFF CACHE BOOL "" FORCE)
+    set(XAL_WEBVIEW_USE_WIN32   ON  CACHE BOOL "" FORCE)
+else()
+    set(XAL_WEBVIEW_USE_CLI     ON  CACHE BOOL "" FORCE)
+endif()
 set(ENABLE_ERROR_WINDOW     OFF CACHE BOOL "" FORCE)
-# avoid find_package(OpenSSL REQUIRED); jni_support.cpp guards Ecdsa/ShaHasher with
-# the same define (verified jni_support.cpp:81-109). Flip OFF once msys2 openssl is wired.
-set(NO_OPENSSL ON CACHE BOOL "" FORCE)
-if(NOT MCPELAUNCHER_NO_DAEMON)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/simpleipc simpleipc)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/daemon-server-utils daemon-server-utils)
-endif()
-if(NOT MCPELAUNCHER_NO_XBOXLIVE)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/msa-daemon-client msa-daemon-client)
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../external/cll-telemetry cll-telemetry)
-endif()
+# OpenSSL is wired now (msys2 clang64 libssl.a/libcrypto.a; msa already links it).
+# jni_support.cpp guards Ecdsa/EcdsaPublicKey/ShaHasher with the same define -
+# with OFF they register the guest XAL crypto surface (com/microsoft/xal/crypto/*).
+set(NO_OPENSSL OFF CACHE BOOL "" FORCE)
 
 # mcpelauncher-client\CMakeLists.txt calls git_commit_hash() from the upstream
 # manifest's cmake modules; provide a minimal stand-in for this standalone build.

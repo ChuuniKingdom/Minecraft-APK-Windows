@@ -23,6 +23,8 @@
 #include "sdl3audio.h"
 #endif
 #include "accounts.h"
+#include "activity_thread.h"
+#include "android_stubs.h"
 #ifndef NO_OPENSSL
 #include "ecdsa.h"
 #endif
@@ -38,6 +40,7 @@
 #endif
 #include "securerandom.h"
 #include "android_log.h"
+#include "xal_stubs.h"
 #include "../settings.h"
 #include "../main.h"
 #include <thread>
@@ -50,6 +53,19 @@
 #include <filesystem>
 #endif
 #include "fake_looper.h"
+
+std::shared_ptr<Context> Application::contextDelegate;
+
+#ifdef MCPELAUNCHER_NO_XBOXLIVE
+std::shared_ptr<FakeJni::JString> LocalStorageStub::getPath(std::shared_ptr<Context> context) {
+    if (context) {
+        auto dir = context->getFilesDir();
+        if (dir)
+            return dir->getPath();
+    }
+    return std::make_shared<FakeJni::JString>("");
+}
+#endif
 
 void JniSupport::registerJniClasses() {
     vm.registerClass<File>();
@@ -65,7 +81,45 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<HardwareInfo>();
     vm.registerClass<Activity>();
     vm.registerClass<NativeActivity>();
+    vm.registerClass<Application>();
+    vm.registerClass<ActivityThread>();
+    vm.registerClass<AgsdkConfig>();
+    vm.registerClass<HashMap>();
     vm.registerClass<NetworkMonitor>();
+    vm.registerClass<NetworkObserver>();
+    vm.registerClass<Intent>();
+    vm.registerClass<IBinder>();
+    vm.registerClass<View>();
+    vm.registerClass<Window>();
+    vm.registerClass<Insets>();
+    vm.registerClass<WindowInsetsCompatType>();
+    vm.registerClass<LocaleList>();
+    vm.registerClass<Configuration>();
+    vm.registerClass<MotionEvent>();
+    vm.registerClass<KeyEvent>();
+    vm.registerClass<DateTimeHelper>();
+    vm.registerClass<AchievementsClient>();
+    // LYRA 2026-12-02: PlayGames.getGamesSignInClient() returns one of these.
+    vm.registerClass<GamesSignInClient>();
+    // LYRA 2026-12-02: the GMS task API (classes.dex).
+    vm.registerClass<Task>();
+    vm.registerClass<OnCompleteListener>();
+    vm.registerClass<OnSuccessListener>();
+    vm.registerClass<OnFailureListener>();
+    vm.registerClass<OnCanceledListener>();
+    vm.registerClass<NativeOnCompleteListener>();
+    vm.registerClass<JavaException>();
+    vm.registerClass<PlayGames>();
+    vm.registerClass<HttpResponseMultiplayer>();
+    vm.registerClass<BrazeManager>();
+    vm.registerClass<AppExitInfoHelper>();
+    vm.registerClass<CrashManager>();
+    vm.registerClass<ThermalMonitor>();
+    vm.registerClass<BatteryMonitor>();
+    vm.registerClass<AudioDeviceInfo>();
+#ifdef MCPELAUNCHER_NO_XBOXLIVE
+    vm.registerClass<LocalStorageStub>();
+#endif
     vm.registerClass<MainActivity>();
     // android/util/Log - see android_log.h
     vm.registerClass<AndroidLog>();
@@ -117,6 +171,11 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<WebView>();
     // Minecraft 1.16.220+
     vm.registerClass<BrowserLaunchActivity>();
+    // XAL Java surface - see xal_stubs.h (guest XAL init chain requires these)
+    vm.registerClass<XalInitTelemetry>();
+    vm.registerClass<XalDeviceInfo>();
+    vm.registerClass<XalPresenceManager>();
+    vm.registerClass<XalLogger>();
 
     vm.registerClass<JBase64>();
     vm.registerClass<Arrays>();
@@ -159,10 +218,22 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
     // produced a "Missing native symbol" error on every start.
     registerNatives(MainActivity::getDescriptor(), {{"nativeWaitCrashManagementSetupComplete", "()V"}, {"nativeShutdown", "()V"}, {"nativeStopThis", "()V"}, {"nativeOnDestroy", "()V"}, {"nativeResize", "(II)V"}, {"nativeSetTextboxText", "(Ljava/lang/String;II)V"}, {"nativeBackPressed", "()V"}, {"nativeReturnKeyPressed", "()V"}, {"nativeOnPickImageSuccess", "(JLjava/lang/String;)V"}, {"nativeOnPickImageCanceled", "(J)V"}, {"nativeOnPickFileSuccess", "(Ljava/lang/String;)V"}, {"nativeOnPickFileCanceled", "()V"}, {"nativeProcessIntentUriQuery", "(Ljava/lang/String;Ljava/lang/String;)V"}, {"nativeSetIntegrityToken", "(Ljava/lang/String;)V"}, {"nativeRunNativeCallbackOnUiThread", "(J)V"}}, symResolver);
     registerNatives(NetworkMonitor::getDescriptor(), {{"nativeUpdateNetworkStatus", "(ZZZ)V"}}, symResolver);
+    // The DEX declares all ten StoreListener callbacks twice: a public shape
+    // that the guest's native code calls, and a native shape that also takes
+    // the listener's native pointer.  libminecraftpe.so exports all ten
+    // Java_com_mojang_minecraftpe_store_NativeStoreListener_* symbols, so the
+    // native shapes are registered here against the guest and the public
+    // shapes are implemented by the port (see jni_descriptors.cpp).
     registerNatives(NativeStoreListener::getDescriptor(), {
                                                               {"onStoreInitialized", "(JZ)V"},
+                                                              {"onPurchaseCanceled", "(JLjava/lang/String;)V"},
                                                               {"onPurchaseFailed", "(JLjava/lang/String;)V"},
+                                                              {"onPurchasePending", "(JLjava/lang/String;)V"},
+                                                              {"onPurchasePlatformStoreFailed", "(JLjava/lang/String;Ljava/lang/String;)V"},
+                                                              {"onPurchaseSuccessful", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"},
+                                                              {"onQueryProductsFail", "(J)V"},
                                                               {"onQueryProductsSuccess", "(J[Lcom/mojang/minecraftpe/store/Product;)V"},
+                                                              {"onQueryPurchasesFail", "(J)V"},
                                                               {"onQueryPurchasesSuccess", "(J[Lcom/mojang/minecraftpe/store/Purchase;)V"},
                                                           },
                     symResolver);
@@ -174,12 +245,20 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
     // native implementation with it would pass garbage to it.
     registerNatives(HttpClientRequest::getDescriptor(), {{"OnRequestCompleted", "(JLcom/xbox/httpclient/HttpClientResponse;)V"}, {"OnRequestFailed", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"}}, symResolver);
     registerNatives(HttpClientWebSocket::getDescriptor(), {{"onMessage", "(Ljava/lang/String;)V"}, {"onBinaryMessage", "(Ljava/nio/ByteBuffer;)V"}, {"onOpen", "()V"}, {"onClose", "(I)V"}, {"onFailure", "()V"}}, symResolver);
+    // The guest .so only exports the BrowserLaunchActivity_* variants of the
+    // XAL browser natives (verified with llvm-nm on libminecraftpe.so); the
+    // WebView class' urlOperationSucceeded is implemented by the same native.
+    // Binding WebView's entry to the WebView_* name made RegisterNatives fail
+    // with "Missing native symbol" and the sign-in result could never be
+    // handed back to the guest.
     registerNatives(WebView::getDescriptor(), {
-                                                  {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},
+                                                  {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V",
+                                                   "Java_com_microsoft_xal_browser_BrowserLaunchActivity_urlOperationSucceeded"},
                                               },
                     symResolver);
     registerNatives(BrowserLaunchActivity::getDescriptor(), {
                                                                 {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},
+                                                                {"checkIsLoaded", "()Z"},
                                                             },
                     symResolver);
     registerNatives(NativeInputStream::getDescriptor(), {
@@ -238,7 +317,12 @@ void JniSupport::registerNatives(std::shared_ptr<FakeJni::JClass const> clazz,
 
     std::vector<JNINativeMethod> javaEntries;
     for(auto const& ent : entries) {
-        auto cppSymName = std::string("Java_") + cppClassName + "_" + ent.name;
+        // 2026-12-02: the guest's WebView class is a thin Java wrapper around
+        // BrowserLaunchActivity's natives, so "Java_com_microsoft_xal_browser_
+        // WebView_urlOperationSucceeded" does not exist in the guest .so.  The
+        // NativeEntry can name the concrete guest symbol explicitly.
+        auto cppSymName = ent.symbol ? std::string(ent.symbol)
+                                     : std::string("Java_") + cppClassName + "_" + ent.name;
         auto cppSym = symResolver(cppSymName.c_str());
         if(cppSym == nullptr) {
             Log::error("JniSupport", "Missing native symbol: %s", cppSymName.c_str());
@@ -263,6 +347,7 @@ void JniSupport::startGame(ANativeActivity_createFunc* activityOnCreate, void* g
 
     activity = std::make_shared<MainActivity>();
     activityRef = vm.createGlobalReference(activity);
+    Application::contextDelegate = activity;
 
     activity->textInput = &textInput;
     activity->quitCallback = [this]() { requestExitGame(); };

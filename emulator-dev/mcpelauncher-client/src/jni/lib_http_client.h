@@ -55,6 +55,10 @@ public:
         auto *self = static_cast<HttpClientRequest *>(userdata);
         return self->header_callback(ptr, size, nmemb);
     }
+    static size_t read_callback_wrapper(char *ptr, size_t size, size_t nmemb, void *userdata) {
+        auto *self = static_cast<HttpClientRequest *>(userdata);
+        return self->read_callback(ptr, size, nmemb);
+    }
 
 private:
     void *curl;
@@ -62,12 +66,26 @@ private:
     std::vector<signed char> response;
     std::vector<ResponseHeader> headers;
     std::vector<char> body;
+    // ARGENT 2026-12-03: bounded copy of the response body, only filled
+    // when MCPELAUNCHER_HTTP_TRACE=1 (see lib_http_client.cpp).
+    std::vector<char> traceBody;
+    // ARGENT 2026-12-03: bounded copy of the *request* body plus the request
+    // headers, only filled when MCPELAUNCHER_HTTP_TRACE is set. A 403 on the
+    // sisu endpoint does not say which ticket is missing - the request does.
+    std::vector<char> traceReqBody;
+    size_t traceReqBodyTotal = 0;
+    std::vector<std::string> traceReqHeaders;
     std::string method;
+    // ARGENT atfix13: CURLOPT_URL does not copy the string, so the URL must
+    // outlive setHttpUrl until curl_easy_perform.
+    std::string urlStr;
     FakeJni::JLong call_handle;
 
     size_t write_callback_old(char *ptr, size_t size, size_t nmemb);
     size_t write_callback(char *ptr, size_t size, size_t nmemb);
     size_t header_callback(char *buffer, size_t size, size_t nitems);
+    size_t read_callback(char *ptr, size_t size, size_t nmemb);
+    void TraceReqHeader(const std::string &line);
 };
 
 class HttpClientResponse : public FakeJni::JObject {
