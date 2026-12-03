@@ -3,6 +3,7 @@
 // reads/writes them (tm, rusage, utsname, rlimit, utimbuf, cpu_set_t,
 // sigset_t, cmsghdr, mallinfo).
 #include "abi.h"
+#include "dev_random.h"
 #include "errno_shim.h"
 #include "guest_futex.h"
 #include "guest_tcb.h"
@@ -566,6 +567,9 @@ SHIM_SYSV char* api_strptime(const char* input, const char* format, BionicTm* ou
 
 // ----------------------------------------------------------------- file io
 SHIM_SYSV int api_access(const char* path, int mode) {
+    // ARGENT 2026-12-03: the guest checks the random device before it opens
+    // it.  The device is always there.
+    if (dev_random::is_random_device_path(path)) return 0;
     std::wstring wide = path_to_wide(path);
     if (wide.empty()) { errno = EINVAL; return -1; }
     DWORD attributes = GetFileAttributesW(wide.c_str());
@@ -902,11 +906,21 @@ SHIM_SYSV int api_uname(BionicUtsname* name) {
     strncpy(name->domainname, "(none)", sizeof(name->domainname) - 1);
     return 0;
 }
-SHIM_SYSV int api_ioctl(int, unsigned long long request, void* argument) {
+SHIM_SYSV int api_ioctl(int fd, unsigned long long request, void* argument) {
     // TIOCGWINSZ: give the guest a plausible console size.
     if (request == 0x5413 && argument) {
         unsigned short* winsize = static_cast<unsigned short*>(argument);
         winsize[0] = 40; winsize[1] = 120; winsize[2] = 0; winsize[3] = 0;
+        return 0;
+    }
+    // ARGENT 2026-12-03: RNDGETENTROPY on the random device.
+    //
+    // The guest's std::random_device::entropy() asks the device how many bits
+    // of entropy it can promise.  Linux answers 128 for /dev/urandom, and the
+    // guest clamps the answer to 32 (see the disassembly of
+    // std::__ndk1::random_device::entropy() in the guest's libc++_shared.so).
+    if (request == dev_random::kRndGetEntropy && argument && dev_random::is_random_device(fd)) {
+        *static_cast<int*>(argument) = 128;
         return 0;
     }
     errno = ENOTTY;
@@ -914,7 +928,7 @@ SHIM_SYSV int api_ioctl(int, unsigned long long request, void* argument) {
 }
 SHIM_SYSV int64_t api_syscall(long number, long long a1, long long a2, long long a3,
                               long long a4, long long a5) {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    (void)a4; (void)a5;
     // VOLTA2: the census of the guest's own syscall() traffic.  It answers
     // whether the guest reaches this function at all (gettid has to show up)
     // and which Linux syscalls the port leaves unanswered.
@@ -940,6 +954,23 @@ SHIM_SYSV int64_t api_syscall(long number, long long a1, long long a2, long long
             return static_cast<int64_t>(GetCurrentThreadId());
         case 39:   // SYS_getpid
             return static_cast<int64_t>(GetCurrentProcessId());
+        case 318:  // SYS_getrandom (x86_64)
+        case 384:  // SYS_getrandom (aarch64)
+            // ARGENT 2026-12-03: the guest's libc asks the kernel for random
+            // bytes with getrandom(2).  Answering it here keeps the guest's
+            // own getentropy() off the /dev/urandom fallback, which aborts
+            // when the device cannot be opened.
+            {
+                void* buffer = reinterpret_cast<void*>(static_cast<uintptr_t>(a1));
+                size_t length = static_cast<size_t>(a2);
+                if (length == 0) return 0;
+                int written = dev_random::fill_random(buffer, length);
+                if (written < 0) {
+                    errno = EIO;
+                    return -1;
+                }
+                return written;
+            }
         case guest_futex::kNrFutex: {
             // VOLTA2: the guest's futex.  The census runs either way; the
             // implementation is opt-in (MCPELAUNCHER_FUTEX=1), so the default

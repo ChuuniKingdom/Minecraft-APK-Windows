@@ -1,5 +1,5 @@
 // ARGENT 2026-12-02: opt-in trace of the guest JNI natives the port
-// registers - and of the one it does not register.
+// registers.
 //
 // Why this exists
 // ---------------
@@ -8,8 +8,10 @@
 // symbol with linker::dlsym (main.cpp:674), so the pointer that is handed to
 // RegisterNatives is the guest's own definition at libminecraftpe.so+0x8e5a760.
 // The sibling native nativeSetIntegrityTokenErrorMessage
-// (libminecraftpe.so+0x8e5a930) is NOT in that list - and that is the only
-// guest function that calls GameActivity_finish.
+// (libminecraftpe.so+0x8e5a930) is registered as well: since 6532284 ("Enable
+// Play Integrity error path for Windows sign-in") jni_support.cpp registers it
+// next to the token native.  It is the only guest function that calls
+// GameActivity_finish, i.e. the guest's quit path.
 //
 // This tracer answers three questions at runtime:
 //   * is the guest's nativeSetIntegrityToken registered at all?
@@ -19,10 +21,14 @@
 //
 //   MCPELAUNCHER_JNI_NATIVE_TRACE=1
 //     [jni-native-trace] jni_native_trace=on
-//     [jni-native-trace] base=0x2c25ff40000 token_def=0x2c2e4dea760 \
-//         token_hits=2 token_patched=2 error_def=0x2c2e4dea930 \
-//         error_hits=0 error_patched=0 scanned=0x12345678
+//     [jni-native-trace] base=0x219ba340000 token_def=0x219c319a760 \
+//         token_hits=6 token_patched=2 error_def=0x219c319a930 \
+//         error_hits=6 error_patched=2 scanned=1639481344
 //     [jni-native-trace] call method=nativeSetIntegrityToken env=0x... obj=0x... arg=0x...
+//
+// (measured 2026-12-03: both natives are registered - "error_patched=2" - so
+// the tracer patches two slots for each of them.  The old comment here said
+// the error native was NOT registered; that was true before 6532284 only.)
 //
 // How it works
 // ------------

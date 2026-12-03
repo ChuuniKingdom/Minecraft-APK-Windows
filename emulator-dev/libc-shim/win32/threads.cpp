@@ -247,6 +247,9 @@ static_assert(sizeof(bionic_sem) == 40, "Android x86_64 sem_t ABI changed");
 struct thread_start {
     guest_start_routine routine;
     void* argument;
+    // The size of the stack the thread was created with, in bytes. The shim
+    // knows it exactly, and the stack guarantee is derived from it (#10).
+    uint32_t stack_size;
 };
 
 // Android x86_64 exposes pthread_mutexattr_t as an eight-byte long. The
@@ -362,9 +365,15 @@ void* thread_entry(void* raw) {
     // The request goes through the shim's helper so that it is scaled down
     // when the thread's reserved stack is too small to accept it, and so that
     // it can never shrink a guarantee that was already granted to this thread.
-    // Measured on an 8 MiB winpthreads stack: 1 MiB is accepted (Windows
-    // allows at most half of the reserved size, i.e. 4 MiB here).
-    guest_tcb::ensure_stack_guarantee(1024 * 1024);
+    //
+    // The size asked for is derived from the thread's own reserved stack
+    // (issue #10): the usable descent is min(guarantee, reserve - guarantee),
+    // which is maximised at reserve / 2. The shim created this thread's stack
+    // itself, so it records the reserve here and the derivation does not have
+    // to guess it. On the default 8 MiB guest stack this asks for 4 MiB
+    // instead of the old fixed 1 MiB.
+    guest_tcb::set_stack_reserve(start.stack_size);
+    guest_tcb::ensure_stack_guarantee(guest_tcb::target_stack_guarantee());
     // The guest thread needs its own bionic TCB: wrfsbase only affects the
     // thread that executes it, so it has to be published from inside the new
     // thread, before any guest code runs on it.
@@ -375,14 +384,14 @@ void* thread_entry(void* raw) {
 
 SHIM_SYSV int api_pthread_create(bionic_pthread_t* thread, const void* attr,
                                  guest_start_routine routine, void* argument) {
-    auto* start = new (std::nothrow) thread_start{routine, argument};
-    if (!start) return ENOMEM;
     size_t requested = 0;
     if (attr) {
         const auto* guest = static_cast<const bionic_pthread_attr*>(attr);
         requested = guest->stack_size;
     }
     const size_t chosen = choose_stack_size(attr);
+    auto* start = new (std::nothrow) thread_start{routine, argument, static_cast<uint32_t>(chosen)};
+    if (!start) return ENOMEM;
     pthread_attr_t host_attr;
     pthread_attr_init(&host_attr);
     pthread_attr_setstacksize(&host_attr, chosen);

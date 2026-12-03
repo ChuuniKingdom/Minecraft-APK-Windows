@@ -2,6 +2,7 @@
 // _FORTIFY_SOURCE checks; the buffer length arrives as an extra argument and
 // the safe path forwards to the plain operation.
 #include "abi.h"
+#include "dev_random.h"
 #include "path_rewrite.h"
 #include "guest_tcb.h"
 
@@ -255,6 +256,13 @@ static void trace_open_2(const char* path, int flags, int result) {
 }
 
 SHIM_SYSV int api_open_2(const char* path, int flags) {
+    // ARGENT 2026-12-03: the guest's random device has no file behind it,
+    // but opening it must succeed (see dev_random.h).
+    if (dev_random::is_random_device_path(path)) {
+        int random_fd = dev_random::open_random_device();
+        trace_open_2(path, flags, random_fd);
+        return random_fd;
+    }
     if (flags & 0x40) {
         errno = EINVAL;
         trace_open_2(path, flags, -1);

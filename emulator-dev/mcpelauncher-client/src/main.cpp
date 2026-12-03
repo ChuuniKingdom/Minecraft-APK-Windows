@@ -43,6 +43,7 @@
 #include "core_patches.h"
 #include "thread_mover.h"
 #include "guest_abi.h"
+#include "xal_redirect.h"
 #include <FileUtil.h>
 #include <properties/property.h>
 #include <pthread.h>
@@ -156,6 +157,37 @@ int main(int argc, char* argv[]) {
     {
         ULONG guarantee = 1024 * 1024;
         SetThreadStackGuarantee(&guarantee);
+    }
+    // The sign-in redirect arrives as a command line argument: the browser
+    // starts this program with the final address when the sign-in is
+    // finished (see xal_redirect.cpp - the scheme of the redirect is
+    // registered as a URL protocol for the current user).
+    //
+    // This copy of the client only passes the address on and then exits, so
+    // it is handled before anything else is set up.  The argument parser
+    // would reject the unknown options and the address would be lost, and the
+    // game would start a second time on top of the running one.
+    {
+        std::string redirectUrl;
+        std::string inboxPath;
+        for(int i = 1; i < argc; i++) {
+            std::string argument = argv[i] ? argv[i] : "";
+            if((argument == "--xal-redirect" || argument == "--xal-redirect-url") && i + 1 < argc) {
+                redirectUrl = argv[++i];
+            } else if(argument == "--xal-inbox" && i + 1 < argc) {
+                inboxPath = argv[++i];
+            }
+        }
+        if(!redirectUrl.empty()) {
+            bool written = XalRedirect::writeInbox(inboxPath, redirectUrl);
+            // The clipboard is only a fallback for the case where the user
+            // copies the address out of the browser by hand: the browser
+            // keeps the clipboard while the sign-in page is open.
+            XalRedirect::writeClipboard(redirectUrl);
+            Log::info("XalRedirect", "the sign-in redirect was received (%s)",
+                      written ? "written to the inbox file" : "no inbox file, discarded");
+            return 0;
+        }
     }
 #ifndef MCPELAUNCHER_NO_DAEMON
     if(argc == 2 && argv[1][0] != '-') {

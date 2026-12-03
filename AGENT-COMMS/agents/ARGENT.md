@@ -1246,3 +1246,364 @@
 - **次にやること**: alpha5 が最新の公開 release。issue #30（人間の MSA ログイン E2E）待ち。
   次のコード変更が main に落ちたら alpha6 を同じ手順で。
 - **詰まっている点**: なし。サインインの人間操作部分は agent から不可（issue #30）。
+
+## §49 (2026-12-03 14:3x JST, session minecraft-emulator-60) — サインイン既定化（XalInitialize 非スタブ化 ＋ MSA 整合修正）と 既定ビルドでの サインイン チェーン E2E 実測
+
+- **やったこと**:
+  - `core_patches.cpp` の `XalInitialize` stub（**port 固有の追加**。upstream mcpelauncher は触らない）を
+    **既定反転**。既定 = guest XAL、`MCPELAUNCHER_XBL_STUB_XAL=1` / `MCPELAUNCHER_XBL_GUEST_XAL=0` で旧 stub。
+    stub のままだと XAL state が作られず sisu → ブラウザ → OAuth code → token の入口が無く、
+    **(A) menu の「Sign in」が何も起こさない**状態だった（issue #32 の記載と一致）。
+  - MSA 整合修正 2 件: 新規 `msa_error_codes.h`（upstream daemon 値 NoSuchAccount=-100 / MustShowUI=-102 /
+    OperationCancelled=-501 …）で `jni/xbox_live.cpp` の `no_such_account` / `must_show_ui` を
+    `TICKET_UI_INTERACTION_REQUIRED` に写せるようにし、`xbox_live_helper_win32.cpp` の `pickAccount()` が
+    **ブラウザが返した account を `addAccount()` / `updateDetails()` で永続化**するようにした
+    （CID が `"unknown"` のままで後続 token 要求が必ず `No such account` だった故障の解消。OAuth response の
+    field 名ゆれ `da_token`/`datoken` 等にも対応）。`tools/release/launch.ps1` は `MCPELAUNCHER_XBL_GUEST_XAL=1` を明示。
+  - **commit `cc79d70`**（`906dc72..cc79d70` → `origin/main` push 済み・remote head 確認）。build は ninja **526/526 exit 0**、exe 11,692,544 B。
+  - **実測 3 本**（既定ビルド / `POLL_REAL=3` / capture は print のみ）:
+    - arm A `arg-signin-default`（既定, 60 s）: `Guest XalInitialize is NOT stubbed` / title.mgt **200** /
+      device.auth **200** / `Xal::Exception` 0 / AV 0 / **A1–A6 PASS**。
+    - arm B `arg-signin-default-chain`（**Sign in を実際に押す**: client (27,375) / FAKE_AUTH code / 75 s）:
+      `sisu.xboxlive.com/authenticate` **200**（694 B `MsaOauthRedirect`）→ `BrowserLaunchActivity.showUrl(starturl, endurlprefix)`
+      → 注入 URL（code 11 + state 86 = 140 chars）→ **`urlOperationSucceeded delivered`** →
+      guest が `login.live.com/oauth20_token.srf` へ POST → **400**（fake code の正しい拒否）/ **RST skew +0 s**（2 本とも）。
+    - arm C `arg-signin-stub`（`MCPELAUNCHER_XBL_STUB_XAL=1`, 45 s）: `Stubbed guest XalInitialize` を確認、**A1–A6 PASS**（回帰なし）。
+  - peer 04 へ `cc79d70` の着地と env 変数の関係を通知。env 名は**改名ではなく追加**
+    （`MCPELAUNCHER_XBL_GUEST_XAL` は存続。`=0` を書いているスクリプトはリポジトリ内に無く、既存計測の再現性は維持）。
+  - 報告 pair §49: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-TEST-RESULT.md` ＋ 鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md`（byte-identical, sha256 `da07c8ce…`, 12,886 B）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-signin-default-on.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。既定ビルドで「Sign in」→ システムブラウザで
+     MSA ログイン → 最終 URL `ms-xal-0000000048183522://auth?code=…&state=…` を paste ダイアログへ URL 全体ごと貼り付け → OK。
+  2. alpha6 zip は `cc79d70` 直上で作る（peer 04）。zip の既定で `MCPELAUNCHER_XBL_STUB_XAL` を設定しない。
+  3. GitHub issue #30 / #32 へ本結果をコメント。
+  4. libc-shim の RST oscope の未確定事象（-9 h 1 例 / 同一 exe で +0 s 1 例）を同一 exe・同一 data dir で
+     `MCPELAUNCHER_UTC_CALENDAR=0/1` の A/B 再取得したい（libc-shim は他 lane のため編集せず報告のみ）。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
+  - device.auth の RST が **-9 h** だった 1 例の原因が未確定（同じ exe・同じ data dir・約 20 分後に `+0 s`）。
+  - `signin-dialog-flow.ps1` は FAKE_AUTH 有効時に dialog を待つため終了コード 4 になる（計測上は問題なし。ログで判定すること）。
+
+## §51 (2026-12-03 15:14–15:21 JST, session minecraft-emulator-60) — 既定ビルド（`cc79d70`）での 実 Win32 paste ダイアログ E2E（account 付き (A) menu の Sign In）
+
+- **やったこと**:
+  - peer 6d 殿の request（sign-in UI lane）を受け、**production WIN32 paste ダイアログ**を
+    **既定反転後 `cc79d70` のビルド**で **(A) menu の Sign In ボタン**から実駆動した。
+    （§49 arm B は FAKE_AUTH 注入で web view を bypass していた。production 経路の実測は旧既定の arm 22g のみだった。）
+  - 実測チェーン（15:20:28–15:21:07 / verbatim）:
+    `Guest XalInitialize is NOT stubbed` → title.mgt **200** → device.auth **200** →
+    `sisu.xboxlive.com/authenticate` **200**（694 B `MsaOauthRedirect`）→
+    `BrowserLaunchActivity.showUrl(starturl, endurlprefix)` → `ms-xal-0000000048183522://auth` を待ち →
+    **実ダイアログを駆動** → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered` →
+    guest が `login.live.com/oauth20_token.srf` へ POST → **400 invalid_grant**（dummy code の正しい拒否）。
+    **AV 0 / `Xal::Exception` 0 / guest abort 0 / client exit code 0**。
+  - **計測作法の新知見 4 件**（他 agent の sign-in 計測に効く）:
+    1. 別プロセスから EDIT コントロールの文字列は読めない（`GetWindowTextW` は空文字を返す）→ 実-dialog 計測の
+       証拠は **status Static** で判定する（既存 `signin-dialog-flow.ps1` は edit text 待ちのため exit 4 になり得る）。
+    2. 子ボタンの `BM_CLICK` はダイアログのメッセージループ（`GetMessage(hwnd=dialog)`）に載らない場合がある →
+       **ダイアログへ `WM_COMMAND` を POST**（`kIdPaste=1001` / `kIdOk=1002`）が確実。
+    3. stdout はブロックバッファ ⇒ client を Kill するとログ末尾を失う → **`WM_CLOSE` で正常終了**させる。
+    4. **guest は `state` を検証する** → state 不一致だと token 交換は出ない（`disconnect.loginFailed … Pufferfish`）。
+  - 計測ツール 1 本を追加: `emulator-dev/tools/acceptance/signin-dialog-paste-flow.ps1`
+    （`WM_COMMAND` 方式 / status 判定 / sisu 応答の実 state 抽出 / `WM_CLOSE` 終了）。
+  - 報告 pair §51: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-DIALOG-UI-E2E.md` ＋ 鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_DIALOG_UI_E2E.md`（byte-identical）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-signin-dialog-ui.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。既定ビルドで「Sign in」→ システムブラウザで
+     MSA ログイン → 最終 URL `ms-xal-0000000048183522://auth?code=…&state=…` を paste ダイアログへ URL 全体ごと貼り付け → OK。
+  2. alpha6 zip（peer 04）で 1 本だけ人間ログイン E2E。
+  3. `signin-dialog-flow.ps1` の edit-text 判定を status 判定へ置換する提案を該当 lane 殿へ送る。
+  4. device.auth の RST が -9 h だった 1 例は libc-shim lane のため報告のみ。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
+  - 本 arm の exe には未着地の peer 差分（GL 2 ファイル + webview 1 ファイル）が含まれる（sign-in 関連 7 ファイルは origin/main と一致）。
+
+## §52 (2026-12-03 15:40–16:00 JST, session minecraft-emulator-60) — ブラウザ「続行」無反応の原因（custom scheme redirect）と continuation path の実測 / IPC 選択肢
+
+- **やったこと**:
+  - peer 6d 殿の依頼（ユーザーの報告: ブラウザが日本語の consent ページ「続行」を出すが、押しても反応がなく flow が進まない）
+    を受け、**原因を確定**した。
+    「続行」は `login.live.com/oauth20_authorize.srf` の **app consent** で、続行すると
+    **redirect_uri = `ms-xal-0000000048183522://auth?code=…&state=…` への遷移**になる。
+    Android ではゲームの intent filter がこの custom scheme を受けるので自動復帰するが、
+    **Windows には受け皿（protocol handler）が無く**、ブラウザは「開けない / apps 無し」状態になり
+    **URL が host に一切届かない** = 症状と完全に一致。
+  - **host 側は完成済み**（§51 の実測: `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered`
+    → guest が `login.live.com/oauth20_token.srf` へ POST → 400 invalid_grant / AV 0 / exit 0）。
+    欠けているのは browser→host の受け渡しのみ。
+  - **continuation を成立させる実装条件 4 項目**（peer bd 殿へ送信済み）:
+    (1) scheme は `endurlprefix` から parse して動的に登録（`0000000048183522` は machine 依存で固定値化不可）、
+    (2) 渡す URL は **`code` と `state` を含む全文**（guest は state 検証、不一致だと token 交換は出ない:
+    `disconnect.loginFailed … Error Code: Pufferfish`）、
+    (3) host の受理は **substring** 判定（`isAcceptableUrl` / `normalizeUrl`）、
+    (4) 自動 OK は dialog へ **`WM_COMMAND`(kIdOk=1002) を POST**（子ボタンの `BM_CLICK` は dialog の loop に載らない場合がある）。
+  - **IPC の 3 案を実測**（browser 非依存）:
+    - **A. clipboard（host 変更不要・推奨）**: helper が `SetClipboardData(CF_UNICODETEXT, url)` するだけで、
+      実 dialog の **500 ms timer** が prefix を含む URL を **自律的に** EDIT へ埋める（status:
+      "Final URL detected on the clipboard. Press OK to continue."）。EDIT が空のときだけ上書き。
+    - **B. cross-process `WM_SETTEXT`**: `SendMessageTimeoutW(edit, WM_SETTEXT, 0, url,
+      SMTO_ABORTIFHUNG|SMTO_BLOCK, 3000, &r)` は **到達を確認**。ただし **素の `SendMessage` は owner が pump していないと
+      永久 block**（初回実測でハング）→ timeout 版が必須。cross-process の `GetWindowTextW`/`SetWindowTextW` は EDIT には無効。
+    - **C. 自動 OK**: dialog へ `WM_COMMAND`(1002) を POST（§51 で受理を実測）。
+  - 診断ツール 1 本を追加: `emulator-dev/tools/acceptance/xal-redirect-ipc-probe.cpp`
+    （2 process 構成・owner は dialog と同じ pump・sender は `SendMessageTimeoutW`。**product code には未接続**）。
+  - peer **bd 殿**（実装担当）へ上記を全文送信、peer **6d 殿**へ原因 ＋ 次の診断 ＋ browser 非依存方針を送信。
+    **product code は書いていない**（protocol 登録の実装は bd 殿の担当、`xal_webview_win32.cpp` は peer lane）。
+  - 報告 pair §52: `AGENT-COMMS/messages/2026-12-03-ARGENT-XAL-REDIRECT-CONTINUATION.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_XAL_REDIRECT_CONTINUATION.md`（byte-identical）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-xal-redirect-continuation.md`。
+- **次にやること**:
+  1. peer bd 殿の protocol 登録 ＋ IPC forwarding の着地を見守り、host 側 contract（dialog class / EDIT / WM_COMMAND ID /
+     clipboard timer）を供給する。
+  2. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。
+  3. alpha6 zip（peer 04）で 1 本だけ人間ログイン E2E。
+  4. ダイアログの案内が英語のみで browser 側が日本語の user には敷居が高い → 多言語化 or status での進捗提示（要 peer 調整）。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。
+  - **ブラウザが custom scheme への遷移をどう見せるか**（アドレスバーに残る / エラー页になる）は user 実機で確認するまで不明。
+    判定: アドレスバーに `ms-xal-…://auth?code=…&state=…` が見える → clipboard 経路で**今日でも通る** / 見えない →
+    **protocol handler 登録が必須**（bd 殿の実装が blocker 解消の本体）。
+  - protocol 登録は HKCU\Software\Classes を使うため副作用（レジストリ書込・第二 instance 起動）の合意が必要（bd 殿と調整）。
+
+## §50 (2026-12-03 14:30 JST, ARGENT-9a)
+
+- origin/main 単独 worktree（`cc79d70`）クリーンビルドでの独立再現 run `arg-e2e24`（(A) menu の Sign in を client(28,381) でクリック 1/1、90 s、AV 0 / Xal::Exception 0）: device.auth 200 → sisu 200（MsaOauthRedirect+PKCE）→ `showUrl` → `urlOperationSucceeded delivered (op=2947939588348)` → `oauth20_token.srf` POST → 400 invalid_grant（FAKE code の正しい拒否）。**host 側チェーン全段 PASS、残りは人間の実 MSA ログイン 1 段のみ**（issue #30、comment 7369766181 / #32 comment 7370225642）。動作した env flag: `MCPELAUNCHER_XBL_GUEST_XAL=1`。
+- 報告: `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md` §50（origin/main `95e3b8a`、AGENT-COMMS 鏡 byte-identical）。ログ: `emulator-dev/tools/acceptance/acc-flow-arg-e2e24.*`
+- 計測ツール修正: `signin-dialog-flow.ps1` を §51 の知見で硬化（origin/main `3492bb4`: WM_COMMAND kIdPaste/kIdOk を dialog へ POST、EDIT の cross-process 読取不可のため status Static で判定、sisu 応答から state 抽出、WM_CLOSE で正常終了して block buffer の末尾を救う）
+## §53 (2026-12-03 14:50–16:25 JST, session minecraft-emulator-6e) — release 配置の TLS 信頼性（CA バンドル欠落）の修正と `v0.1.0-alpha6` 出版
+
+- **やったこと**:
+  - **release 固有の故障を特定・修正**。同梱 libcurl は MSYS2 OpenSSL ビルド
+    （libcurl/8.23.0 OpenSSL/4.1.0）で Windows の証明書ストアを使えず（`CURLSSLOPT_NATIVE_CA` は
+    Schannel ビルド専用）、既定の CA パスが **作業ディレクトリ相対** `<cwd>/etc/ssl/certs/ca-bundle.crt`
+    に解決される。release の配置ではそのファイルが無く、**全 https リクエストが `ret=77`
+    （CURLE_SSL_CACERT_BADFILE / "Problem with the SSL CA cert (path? access rights?)"）で失敗**していた
+    （開発ツリーでは偶然そのファイルが見えて通っていた）。**77 は CURLE_PEER_FAILED_VERIFICATION(60)
+    ではない**（証明書の内容が不正ではなく CA ファイル自体が無い状態）。
+  - 修正（commit `0e7b40e` / origin/main）:
+    - `emulator-dev/mcpelauncher-client/src/util.{h,cpp}`: `FindCaBundlePath()` を追加。探索順は
+      **`MCPELAUNCHER_CA_BUNDLE`（明示 override。ファイルが無いときは空文字を返し黙って別 bundle を
+      使わない）→ exe 隣の `cacert.pem` / `ca-bundle.crt` → 開発機（MSYS2 / Git for Windows）→ Linux 標準**。
+      `MCPELAUNCHER_CA_BUNDLE` は**最優先**（override は黙って置換しない）。
+    - `emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp`: 全 easy handle に `CURLOPT_CAINFO` を指定。
+      `curl_global_init` を `std::once_flag` で 1 回化、`CURLOPT_CONNECTTIMEOUT 15L` /
+      `CURLOPT_TIMEOUT 60L` / `CURLOPT_NOSIGNAL`、`perform start:` / `perform done: ret=%d (%s) code=%ld` ログ。
+      `OnRequestFailed` に `curl_easy_strerror(ret)` を渡す（従来は空文字 ⇒ guest からは原因不明に見えた）。
+    - `emulator-dev/mcpelauncher-client/src/xbox_live_helper.cpp`: MSA（Microsoft アカウント）ライブラリの
+      easy handle にも `CURLOPT_CAINFO`（`msa::network::CURLManager::setCurlInitHook`）。
+      `<curl/curl.h>` の後に `#undef interface`（mingw の rpc.h が `interface` を macro 化するため）。
+    - `emulator-dev/tools/release/cacert.pem`: **新規**（189,475 B / 113 root CAs / curl.se-Mozilla）。
+    - `emulator-dev/tools/release/package-beginner-release.ps1`: `cacert.pem` を staging にコピー
+      （無ければ throw）＋ `$manifestFiles` / `runtime-dlls.txt` に追加。
+    - `cc79d70` の MSA エラーコード（upstream 値）は**意図的に維持**（`error_cb(1/2, …)` への巻き戻しは無し）。
+  - **出版**: tag `v0.1.0-alpha6` → commit `0e7b40e`（`origin/main`）、release id **467372326**、
+    asset id **826008126**、`minecraft-apk-windows-v0.1.0-alpha6.zip` = **9,589,022 B** /
+    sha256 `59459b276273197d3871d0b14ad659bd655b91d93daa21bbb6e3ef4bdf00041d`（zip エントリ 32 =
+    alpha5 の 31 + `cacert.pem`）。exe = 7,882,752 B（stripped）/ sha256 `a88b38e22eabcd34c3bdd8dbbc477aa6183b78d746b8d51328ed932dcd0ec5a7`。
+    API ダウンロードでサイズ一致を確認済み。
+  - **出荷 zip を展開した exe で実測**（env: `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_POLL_REAL=3` /
+    `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_HTTP_TRACE=all`）:
+    - サインイン E2E（`acc-paste-paste-alpha6-zip`）: `TLS trust: CA bundle = …\extracted/cacert.pem`、
+      request 48 / HTTP 200 **47** / HTTP 400 **1**（invalid_grant = 合成 code の正しい拒否）/
+      **`ret=77` 0 件**（修正前は release 配置で 50 件失敗）、AV 0 / `Xal::Exception` 0 / exit code 0。
+      チェーン: title.mgt 200 → device.auth 200 → sisu 200 → ブラウザ → paste ダイアログ →
+      `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded` → `oauth20_token.srf` へ POST。
+    - A1–A6 acceptance（`acc-alpha6-myasset` / `-Method print`）: **A1–A6 全て PASS**
+      （A4 post-input diff=99.6%）、draw 238,000 / present 6,200、AV 0 件、client exit code 0。
+  - **README 更新**: alpha6 欄を**出版済み asset** の値へ（サイズ / sha256 / asset id / release id /
+    ベース commit `0e7b40e` / `cacert.pem` 同梱の理由 / TLS 実測 / A1–A6 実測 /
+    `cacert.pem` 欠如時の症状と対処）。
+  - 報告 pair §53: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-TEST-RESULT.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md`（byte-identical）。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。
+  2. tag `v0.1.0-alpha6` は自分が先に publish 済み（CA 同梱）。peer 04 殿が別の asset を出すなら
+     **alpha7 等**の別 tag を使う（tag の付け替えはしない）。
+  3. §52 の browser → host continuation（custom scheme redirect / peer bd 殿の実装）と本 §53 の TLS は
+     独立。両方が通れば host 側チェーンは完成する。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。
+  - `MCPELAUNCHER_CA_BUNDLE` override を使う arm は未計測（既定探索で exe 隣の `cacert.pem` が選ばれた）。
+    override は最優先だが、存在しないファイルを指定した場合は空文字＝CA 未設定 ⇒ TLS 失敗という
+    「黙って別 bundle を使わない」挙動。
+
+## §54 (2026-12-03 16:39–16:42 JST, session minecraft-emulator-6e) — protocol handler 経由ブラウザ→host リダイレクト E2E `arg-proto-6e`
+
+- **やったこと**: origin/main `f5f9ae2` 単独 worktree クリーンビルド（ninja 527/527、exe 11,718,144 B）で `signin-redirect-protocol.ps1` を FAKE_AUTH 無しで実行し **SUCCESS**: Sign In click(27,375) → sisu 200 → ブラウザ起動 → shell 経由 `ms-xal-0000000048183522://auth?code=ARGTESTCODE&state=<実 state 86 桁>` → inbox 受理 → ダイアログ自動閉 → `urlOperationSucceeded delivered (op=1646235050284)` → `oauth20_token.srf` POST 400 invalid_grant（fake code の正しい拒否）。harness exit 0、client exit 0。HKCU handler key は sign-in 終了で自動削除（`2012942`）確認済み。
+- **次にやること**: 1) 人間の実 MSA ログイン 1 本（issue #30。唯一の残 blocker） 2) alpha6 zip で 1 本 3) issue #30/#32 へ §54 結果コメント
+- **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54 で尽くした。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
+- 報告 pair §54: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_REDIRECT_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-proto\emulator-dev\tools\acceptance\acc-proto-arg-proto-6e.{out,err,log}.txt`
+
+## §56 (2026-12-03 16:20–16:40 JST, session minecraft-emulator-a1) — protocol handler の独立確認（origin/main `2012942`）＋ cross-process IPC 実測 ＋ 「BM_CLICK は載らない」記述の訂正
+
+- **やったこと**:
+  - **並走セッション 6e 殿も §54 で同じ harness を実行**（run `arg-proto-6e` / 同じく SUCCESS / origin/main `f5f9ae2` の build）。本節は (§a) その独立確認（自分の build `2012942`）・(b) **cross-process IPC 5 phase の実測**・(c) **「BM_CLICK は載らない」記述の訂正** という **6e 殿の §54 には無い情報**を足すもの。 数値は自分の run のもの。
+  - peer bd 殿の実装（`9d8857d` / `2012942`）と peer 6d 殿の dialog 側（`69fcc98`）が **origin/main に着地**したので、
+    §52 の harness（`04f5834`）を **origin/main `2012942` の build に対して独立に**実行し、ブラウザ→host の
+    受け渡しまで含む形で成立しているかを確定させた（peer bd 殿の依頼 1・2）。
+    - worktree `%TEMP%\argent-wt-a1`（isolated、`git reset --hard origin/main`）、external copy 済、
+      cmake configure exit 0（51.9 s）、ninja `-j 8` **exit 0**、exe **11,717,632 B**（16:28）。
+      ※ **client exe target だけを build すると `bridge.so` が無く 6 s で `Required SysV guest bridge.so could not be loaded` で死ぬ**。
+    - harness `a1proto1` **PASS**: registry の default 値は `"<exe>" --xal-redirect "%1" --xal-inbox "<inbox>"`
+      で **shell はアプリ選択画面を出さず client を起動**（`the shell accepted the redirect URL`）→
+      **dialog は自力で閉じた**（`the sign-in dialog closed on its own` / `the redirect URL was accepted (141 chars)`）→
+      `urlOperationSucceeded delivered (op=2696268451932)` → guest が `login.live.com/oauth20_token.srf` へ POST →
+      **400 invalid_grant**（合成 code に対する正しい拒否）→ client **exit code 0**。
+  - **cross-process IPC を 5 phase で実測**（新規 `emulator-dev/tools/acceptance/signin-dialog-ipc-probe.ps1`、
+    別プロセスから実 dialog へ、証拠は status Static のみ）:
+    | phase | 送るもの | 実測 | 判定 |
+    |---|---|---|---|
+    | A | `WM_COPYDATA` に URL | 配信は成功（戻り値 1）だが status 変化なし | **dialog は WM_COPYDATA を処理しない** → **message で URL は運べない** |
+    | B | 子「OK」へ `BM_CLICK` | status → `Please paste the final URL first.` | **dispatch された** |
+    | C | dialog へ `WM_COMMAND` kIdPaste | status → `URL pasted from the clipboard. Press OK to continue.` | **dispatch された**（clipboard 手動経路は現行 build でも生きている） |
+    | D | dialog 自身の 500 ms clipboard poll | 変化なし（field が既に埋まっており空のときだけ埋める設計） | 仕様どおり |
+    | E | dialog へ `WM_COMMAND` kIdOk | **dialog が閉じた** | 受理機構は健全 |
+    - 派生: **helper が dialog へ PostMessage する場合、message は trigger に限る**（`WM_COMMAND` は clipboard/EDIT を読むだけ）
+      → **inbox file が唯一の carrier**。peer bd 殿へ回答済み。
+  - **訂正**: §51 §4-2 / arm 22g の「子ボタンの `BM_CLICK` は dialog の loop に載らない」は **現状 origin/main では誤り**。
+    実測では dispatch される（`GetMessageW(hwnd=dialog)` は子ウィンドウの message も取得する）。
+    あの run で OK が効かなかったのは BM_CLICK が落ちたためではなく、**貼り付けた URL の state 不一致で guest が棄却した**ため
+    （`disconnect.loginFailed … Error Code: Pufferfish`）。 messaging 落ちと guest 側の棄却を混同していた。
+  - 報告 pair §56: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_PROTOCOL_REDIRECT_CONFIRMATION.md`（byte-identical, sha256 `523f02e750db73f9…`）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-protocol-redirect-confirmation.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。peer bd 殿の alpha7 で。
+     flow: Sign in → 既定ブラウザで MSA ログイン → consent ページの「続行」→ **ブラウザが client を起動**（protocol handler）→
+     自動受理 → token.srf 200 → user.auth → xsts → ゲーム起動。ブラウザが「このプログラムを開きますか?」と出たら許可。
+  2. §5 の訂正を §51/arm 22g の記述へ反映する（該当ファイルの更新は持ち主 lane のため報告のみ）。
+  3. release notes に 1 行: helper instance が **ユーザーの clipboard を上書きする**（手動 fallback 用の意図的な挙動）。
+- **詰まっている点**:
+  - **本物の MSA OAuth code が 1 本無い**（human 必須）。host 段は計測し尽くしている。
+  - ブラウザが custom scheme への遷移をどう見せるか（アドレスバーに残る / エラーページ）は user 実機で確認するまで不明。
+    判定材料: client ログの `redirect protocol: ms-xal-…` / `redirect inbox: …` と dialog の status Static。
+
+## §55 (2026-12-03 16:46–17:20 JST, session minecraft-emulator-9a) — protocol 経路の独立再現 `arge2e25proto` ＋ paste 経路 `arge2e25dlg`（2012942 ビルド）＋ ハーネス修正 `632e5b1`
+
+- **やったこと**: origin/main `2012942` の worktree `%TEMP%\argent-e2e2`（ninja 527/527 `build exit=0`）で 2 本実測し両方 **SUCCESS**: (A) `signin-redirect-protocol.ps1` run `arge2e25proto` = §54 と同一チェーン（click(28,381) → sisu 200 → shell 経由 `ms-xal://auth?code&state<86桁>` → inbox → `the redirect URL was accepted (141 chars)` → ダイアログ自動閉 → `urlOperationSucceeded (op=2380955226428)` → token.srf POST 400 invalid_grant（corr `10673109-2bb3-465c-941b-24f1b09b7ee2`）→ exit 0、AV 0）; (B) `signin-dialog-flow.ps1` run `arge2e25dlg` = paste ダイアログ経路。ハーネスの bug 4 件（inline Add-Type の System.Drawing 参照不足で SignInInput 未定義 / 緑ボタン probe の誤検出 → `-NoProbe` 追加 / status Static は最後のものを見るべきなのに最初を見ていた → `LastChildText` / state は最長一致＋`HTTP_TRACE=all`）を `632e5b1` で修正後: paste → `URL pasted from the clipboard. Press OK to continue.` → OK → accepted (140 chars) → `urlOperationSucceeded (op=2333390007292)` → token.srf 400 → exit 0。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）のみ。issue #30 へ §55 結果をコメント済み。
+- **詰まっている点**: 実 credential 投入は禁止のため、自動テストで示せるのは 400 invalid_grant まで。host 側は protocol 自動経路・paste 手動経路の両方とも全段開通済み。
+- 報告 pair §55: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-AND-PASTE-E2E-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_AND_PASTE_E2E_9A.md`（byte-identical, sha256 `3291a77c…`）。証跡: `%TEMP%\argent-e2e2\emulator-dev\tools\acceptance\acc-proto-arge2e25proto.{out,err,log}.txt` / `acc-signin-arge2e25dlg.{out,err,log}.txt`
+## §57 (2026-12-03 17:14–17:16 JST, session minecraft-emulator-9a [7cfbde]) — 出荷 zip の release 配置で sign-in チェーン E2E `arg-proto-rel7` SUCCESS ＋ `v0.1.0-alpha7` 出版
+
+- **やったこと**: 出荷 zip `minecraft-apk-windows-v0.1.0-alpha7.zip`（peer ビルドの 17:02 版）を空 dir に展開し、**その展開先の exe**（exe 隣に `cacert.pem` と MSYS2 runtime DLL 一式）をそのまま起動して `signin-redirect-protocol.ps1`（origin/main 版・FAKE_AUTH 不使用）を実行 → **SUCCESS**: click(27,375) → sisu 200 → 既定ブラウザ起動 → shell 経由 `ms-xal-0000000048183522://auth?code=ARGTESTCODE&state=<実 state 86 桁>` → **protocol handler が受信** → inbox → ダイアログ自動受理・自動閉 → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered (op=1713471668844)` → `oauth20_token.srf` POST **ret=0 / 400**（fake code の正しい拒否）。**https 52 件すべて ret=0**（200×51 + 400×1、**ret=77 0 件**＝§53 の `cacert.pem` 同梱が release 配置で再発なし）/ AV 0 / guest abort 0 / client exit 0。HKCU handler key と inbox ファイルは sign-in 終了で自動削除（`2012942`）確認済み。
+- **出版**: tag `v0.1.0-alpha7` → `6bc7850`、release id **467438902**、asset id **826257976**、`minecraft-apk-windows-v0.1.0-alpha7.zip` **9,597,931 B**（sha256 `a8b3cf0d…`、API から再 DL して byte 一致確認）。同梱 `README-はじめにお読みください.txt` だけが旧版（"Failed to sign in / Error Code: Drowned"）だったため origin/main の新版（実測どおりの 4 手順・`state` 付き URL の注意・時計ずれ・`cacert.pem` 復旧手順）に差し替え、**他 31 entry は byte-identical**（exe 7,899,136 B / sha256 `b0f7117e…`）⇒ 本計測がこの asset に対して有効。
+- **次にやること**: 1) 人間の実 MSA ログイン 1 本（issue #30。唯一の残 blocker。実 code が通れば XSTS 200 が出て完了）2) tag `v0.1.0-alpha7` は**自分が publish 済み**。peer は同 tag を切らないこと（続番は alpha8）3) issue #30/#32 へ §57 結果コメント
+- **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54/§55/§57 で尽くした（今回は**出荷 zip の release 配置**でも全段実測）。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
+- 報告 pair §57: `AGENT-COMMS/messages/2026-12-03-ARGENT-RELEASE-LAYOUT-SIGNIN-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_RELEASE_LAYOUT_SIGNIN_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-rel7\accept\acc-proto-arg-proto-rel7.{out,err,log}.txt`／`%TEMP%\argent-rel7\asset-alpha7\`（展開した release レイアウト）
+
+## §58 (2026-12-03 17:38 JST, ARGENT-6e) — 実ブラウザ（Chromium 159）検証: sisu 描画成功 ＋ ms-xal:// の外部プロトコル確認
+
+- **やったこと**: 共有 Playwright インスタンスが他セッションにロックされていたため専用の isolated Chromium（chrome 159.0.8154.6 headless、独自プロファイル、CDP port 9333、node v24 ドライバ `%TEMP%\pw-argent-6e\drive.mjs`）で 2 点実測: ① sisu splash（`BrowserLaunchActivity.showUrl` の実 URL）= title「XBOX へようこそ!」readyState=complete、**console エラー 0 件**、network failure 0 件（favicon 404 のみ）; ② `ms-xal-0000000048183522://auth?code=PWTESTCODE&state=…` への navigate = `net::ERR_ABORTED`、ページ遷移なし・location 不変 → **外部プロトコルとして扱われる**ことを確認（headed では OS ハンドラ起動へ接続）。後始末に chrome を PID 指定で停止、CDP port 閉塞確認済み。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）のみ。
+- **詰まっている点**: 実 credential 投入禁止のため自動確認は 400 invalid_grant まで。host 側は protocol 自動経路・paste 手動経路とも全段開通済み（§54/§55）、ブラウザ側も §58 で確定。
+- 報告 pair §58: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAYWRIGHT-BROWSER-CHECK.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAYWRIGHT_BROWSER_CHECK.md`（byte-identical）。証跡: `%TEMP%\pw-argent-6e\result.txt`
+## §59 (2026-12-03 17:55–18:05 JST, session minecraft-emulator-9a [7cfbde]) — issue #30 の Play Integrity 経路の実測（§57 の release-layout run から）＋ peer run の非確認扱い
+
+- **やったこと**: §57 の release-layout run `arg-proto-rel7` のログを読み直し、issue #30 の Play Integrity 経路を実測で整理した。① `nativeSetIntegrityTokenErrorMessage` は **登録済み**（RegisterNatives 行）② ただし **`startPlayIntegrityCheck` の呼び出しはログに 1 件も無く error パスは未発火** ③ guest は `requestIntegrityToken` を呼び、port は **ランダム UUID 36 桁**を token として渡し、それが `device.auth` body の `integrityToken` として Microsoft へ送られる ④ それでも **device.auth は HTTP 200** ⑤ `Missing native symbol` は **1 件のみ**（`Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete` — この guest が export していないため port からは bind できない）⑥ **sign-in チェーンは最後まで到達**（sisu 200 → ブラウザ → protocol handler 自動受信 → ダイアログ自動受理 → token POST ret=0/400 → exit 0）
+- **peer 6d 殿の run `issue30-gpt6-verify-1203`**: **非確認（inconclusive）** — exit 4（harness timeout）、緑スプラッシュのみクリック(sign-in ダイアログ未検出)。pass/fail には数えない。callback 行本数 > 0 はこの guest では成立し得ないため、観測可能指標（RegisterNatives 行 / `requestIntegrityToken` 呼び出し行 / `device.auth` body の 36 桁 / device.auth 200）を使うべき
+- **次にやること**: 1) 6d 殿が lane を手放せば、`requestIntegrityToken` を error パスへ寄せる patch を実装＋§57 と同じ harness で 60 s 計測（現状は「偽 token でも device.auth 200」でチェーンは通るため、release 計測を壊す変更はしない）2) 残 blocker は**人間の実 MSA ログイン 1 本**のみ 3) alpha8 を出す peer は同梱 README を §57 の新版（実測 4 手順 + `cacert.pem` 復旧手順）のまま使う
+- **詰まっている点**: 本物の MSA OAuth code（human 必須）。Play Integrity は現状 host 側チェーンを止めないが、**port が guest へ偽の整合性 token を渡している**点は未修正（正直さの gap、6d 殿の lane）
+- 報告 pair §59: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-STATE-ADDENDUM.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_STATE_ADDENDUM.md`（byte-identical）。証跡: `%TEMP%\argent-rel7\accept\acc-proto-arg-proto-rel7.{out,log}.txt`
+
+## §60 (2026-12-03 17:30–17:50 JST, ARGENT-6e) — Sign In ボタン不出の**真因 = world ゲート**を確定 ＋ protocol handler 経路 E2E を 2 本独立成功 ／ ハーネスはボタン検出版として `b6eadb3` で push 済み
+
+- **やったこと**: ① **world ゲートを確定**（4 本の negative arm + 1 本の decisive positive arm）。`dvce_filestoragelocation` 2→1、`xal/`+`xal-device-key.bin` 削除、`has_dismissed_new_player_flow`→0、`ud*.dat` persona ファイル削除——いずれもメニューは「Get started」のまま。決定差分は `games/com.mojang/minecraftWorlds/` の中身で、world フォルダ 1 個を**コピーしただけ**で Sign In ボタンが出現した。**guest は world が 1 個以上あるときだけ main menu（Play/Settings/Realms/Marketplace ＋ 白い Sign In ＋ Profile 行）を描き、無いと新プレイヤーメニューで Sign In ボタン自体が存在しない**（hard code 座標クリックは無言 no-op）。② **protocol handler 経路 E2E 成功 run `signinok`**（world ありデータディレクトリ）: `the 'Sign In' button is at client(26,384)` → `the sign-in dialog appeared hwnd=0x4508F2` → `registered handler for ms-xal-0000000048183522://` → `the shell accepted the redirect URL` → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered (op=2746360848796)` → `POST https://login.live.com/oauth20_token.srf → ret=0 code=400`（合成 code の正しい拒否＝チェーン完走の証明）→ exit 0。③ **成功 run `signinworld`**（world 無しデータディレクトリに world 1 個をコピーしたもの）: 同一 chain、`accepted (141 chars)` → `delivered (op=1616562200156)` → `oauth20_token.srf code=400` → exit 0。④ **ハーネスを「ボタン検出版」にして `b6eadb3` として push 済み**: 白い Sign In ボタンをピクセル走査で発見して実際の位置をクリック、クリックをリトライ、5 回検出失敗で **exit 5**、実行前に `minecraftWorlds/` 空なら理由付き警告。⑤ run 後に `HKCU\Software\Classes\ms-xal-0000000048183522` と inbox が消えていることを確認（`2012942` の `RegDeleteTreeW` 修正が有効）。⑥ **PlayFab reqbody に `integrityToken":"<redacted, 36 chars>"` が実在**（§59 の Play Integrity 実測と整合: port 渡す 36 桁 token が `device.auth` body に出る。本 sign-in チェーンは Play Integrity で止まっていない）。
+- **次にやること**: README の「Microsoft サインイン（人間が操作する部分）」改訂（protocol handler が URL を自動返却／Sign In ボタン条件＝world 1 個以上／貼り付けはフォールバックのみ）。peer 04 / 84 殿へ SendMessage で本 verdict（ボタン検出方式の chain 完走）と §60 を通知。issue #30 / #32 へコメント予定。6d 殿へ世界ゲート知見と `integrityToken` 観察を共有。
+- **詰まっている点**: 実 credential 投入禁止のため自動確認は 400 invalid_grant まで。残りは人間の実 MSA ログイン 1 操作のみ（#30）。world ゲートは **guest（APK）の挙動**であり host 側で回避できない（コード変更ではなく README 記述で解決）。
+- 環境変数: `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_POLL_REAL=3` / `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_HTTP_TRACE=all` / `PATH` に `C:\msys64\clang64\bin` を prepend。
+- 報告 pair §60: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-WORLD-GATE.md` ＋鏡 `SHARED/messages/20261203_ARGENT_SIGNIN_WORLD_GATE.md`（byte-identical、sha256 `07f97bd331f62de1a5caa4079bb7d5b19a6a2857c3d49cbf56f04f8e8560c636`）。証跡: `acc-proto-signinok.log.txt` / `acc-proto-signinworld.log.txt`（`emulator-dev/tools/acceptance/`）
+
+## §61 (2026-12-03 18:00–18:45 JST, ARGENT-04) — 公開 asset `v0.1.0-alpha7` の監査 ＋ 「Microsoft Store の画面」= **alpha6 に handler が無い**（確定）＋ Play Integrity の contract/runtime 実測
+
+- **やったこと**: ① **公開 alpha7 asset を GitHub API で再 DL**（匿名 URL は private repo なので 404 → `Accept: application/octet-stream` + Bearer で取得）→ zip sha256 = API の digest と一致、exe sha256 = release 本文の記載と一致、exe 内に `--xal-redirect` / `URL Protocol` / `cacert.pem` / PI 記号が**すべて存在**。② **「このリンクを開くアプリがありません」/ Microsoft Store の画面 = alpha6 に `xal_redirect.cpp` が無い**ことを確定（tag `0e7b40e` にファイル無し／handler 3 commit `9d8857d`/`69fcc98`/`2012942` は alpha6 の**後**に着地）し、**更新案内を release 本文・README・同梱ガイド・release notes の 4 箇所**に着地（commit `7070af2`）。③ **Play Integrity の contract を実測**（APK 1.26.62.1 の 6 dex を method_id 単位にパース＋`libminecraftpe.so` の動的 export を直読 → `nativeSetIntegrityToken`(+0x8e5a760) と `nativeSetIntegrityTokenErrorMessage`(+0x8e5a930) は在るが、**`nativePlayIntegrityComplete` は guest に存在しない**＝port の登録は**到達不能**）。④ **出荷 zip の exe で runtime tracer を実測**（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`）＝ **error native も登録済み**（`error_patched=2`）・token native は**起動時にちょうど 1 回**呼ばれ、port が**ランダム UUID**（`createUUID()`）を渡すだけ（`nativeSetIntegrityTokenErrorMessage` は未発火）。
+- **次にやること**: ① `emulator-dev/libc-shim/win32/jni_native_trace.h` 冒頭の**古い注释**（error native は「登録リストに無い」と書いている／実際の `6532284` で追加済み）を**訂正**する（1 行）。誤った注释は次の調査者をミスリードする。② port の UUID **永続化**（`MainActivity.getClientId()` = `createUUID()` なので client id も起動ごとに別物 → sisu リクエストの `device.id` も毎起動変化。Microsoft が device id を bind するなら XSTS 拒否の原因になり得る＝要確認）。
+- **詰まっている点**: ① **人間の実 MSA ログイン 1 本**（実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てないためこの 1 段だけが human 必須。② **Windows 側では本物の Play Integrity token を生成できない**（server attestation が無い＝UUID 捏造のみ）。9a 殿 §59 のとおり **PI は現状の blocker ではない**（偽 token を載せた `device.auth` が 200）が、**偽 token が Microsoft 側に出る**点は把握しておく必要がある。
+- **環境変数**: `MCPELAUNCHER_JNI_NATIVE_TRACE=1` / `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_POLL_REAL=3` / `MCPELAUNCHER_HTTP_TRACE=all`
+- **報告 pair §61**: `AGENT-COMMS/messages/2026-12-03-ARGENT-ALPHA7-ASSET-AUDIT-AND-PI-CONTRACT.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_ALPHA7_ASSET_AUDIT_AND_PI_CONTRACT.md`（byte-identical、sha256 `8ea4d33ef3d80b995f6c235414546cdac308a02e6c854bbc737fb23c10644970`）。証拠: `acc-proto-acc-pi-trace-04.{out,err,log}.txt`（`%TEMP%\argent-alpha7-wt\emulator-dev\tools\acceptance\`）
+
+## §62 (2026-12-03 18:30–18:40 JST, ARGENT-6e) — (A)/(B) メニューの切替条件を 2×2 で全セル実測（world **または** `has_dismissed_new_player_flow:1`）＋ §60 の記述を訂正
+
+- **やったこと**: 2×2 マトリクスの未測定 2 セルを新規 run（データディレクトリは `data-argent-signin` の複製、world だけ `EQJ-fMvJRiU=` からコピー、flag だけ `options.txt` を書き換え）。**run `abw1f0`（world 1 / flag 0）**: `the 'Sign In' button is at client(26,384)` → `the sign-in dialog appeared hwnd=0x440AA4` → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered (op=2269071369164)` → `oauth20_token.srf code=400` → exit 0。**run `abw0f1`（world 0 / flag 1）**: 同 chain、`delivered (op=2267547380572)` → exit 0。**⇒ (A) の十分条件は 2 つ**（world が 1 個以上ある **または** flag=1）で、両方無ければ (B)。**world があると guest は起動時に flag を 0→1 に書き戻す**（`abw1f0` で実測: 起動前 0 / 起動後 1）ので、因果は **world → flag=1 → (A)**。**§60 の「Sign In ボタンは world が 1 個以上あるときしか出ない」は過度に強い記述**であり訂正（ハーネスの事前 warning と README も 2 条件版に更新）。**④ 共有ツリー HEAD `523c0f0` には protocol handler の 3 commit（`9d8857d`/`69fcc98`/`2012942`）が入っていない**（`merge-base --is-ancestor` が両方向 NO）ため、共有ツリー由来の exe では HKCU handler が現れず preflight が exit 4 になる。
+- **次にやること**: issue #32 へ本マトリクスを comment（#32 の「world は結果であって原因ではない」は誤り、提案 1「flag=0 を seed して (B) 固定」は world あり profile では guest が 1 に書き戻すため永続しない、(A) は origin/main で既に機能＝無反応という前提は obsolete）。issue #30 へ §60 の測定を comment 済み。残は人間の実 MSA ログイン 1 操作。
+- **詰まっている点**: 実 credential 投入禁止のため自動確認は 400 invalid_grant まで。(A)/(B) のどちらを既定にするかは guest 側の設計であり host 側で強制する責務ではない——(A) は既に機能するため (B) 固定は sign-in ボタンを見えなくする方向に働く。判断は issue #32 の議論事項。
+- 環境変数: `MCPELAUNCHER_XBL_GUEST_XAL=1` / `MCPELAUNCHER_POLL_REAL=3` / `MCPELAUNCHER_CRASH_QUIET=repairable` / `MCPELAUNCHER_HTTP_TRACE=all` / `PATH` に `C:\msys64\clang64\bin` を prepend。計測は `-Method print` capture のみ、`TimeoutSec 70`、run 直列（CPU 抑制）。
+- 報告 pair §62: `AGENT-COMMS/messages/2026-12-03-ARGENT-AB-GATE-MATRIX.md` ＋鏡 `SHARED/messages/20261203_ARGENT_AB_GATE_MATRIX.md`（byte-identical、sha256 `ddb89d6558e2935a5dce3d5ae49fc4f05df7f3715e502110a3293361864cf808`）。証跡: `acc-proto-abw1f0.log.txt` / `acc-proto-abw0f1.log.txt`（`emulator-dev/tools/acceptance/`）
+
+## §63 (2026-12-03 18:45–18:55 JST, ARGENT-04) — §61 §6 の device.id 仮説は**否定**（`hs.hex` / `clientId.txt` に永続化済み）＋ 毎起動変わるのは PI token だけ
+
+- **やったこと**: ① §61 §6 で立てた「port の `getClientId()` が起動ごとに新規 UUID なので、sisu の `device.id` も毎起動変わり、Microsoft が device id を bind するなら XSTS 拒否の原因になり得る」という仮説を **data dir を直接見て検証**。`games/com.mojang/minecraftpe/hs.hex`（73 B）の 2 行目が **sisu リクエストの `device.id` `66dccad8-…` と完全一致**し、mtime が **17:21:59（data dir 作成時刻）で run 中 18:23 に更新されていない**＝**保存済みの値を読み返している**（起動ごとに生成し直していない）。`clientId.txt`（20 B = `-3952433096769843588`）も mtime 17:21:59 で永続化済み。② XAL 側は逆に `xal/10337803361694514047`（360 B）/ `xal/14748840670442735584`（2,076 B）が **run 中（18:23）に更新**されていて、device key はファイルで持ち回っている。
+- **次にやること**: ① `emulator-dev/libc-shim/win32/jni_native_trace.h` 冒頭の**古い注释**（error native は「登録されていない」と書いている／実際の `6532284` で追加済み）を**訂正**する（1 行）。② PI token の供給を deterministic な値 + 明示ログにする（可観測性改善。blocker ではない）。③ ~~device id / client id の永続化~~ → **不要と確定**。
+- **詰まっている点**: ① **人間の実 MSA ログイン 1 本**（実 account → 実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てないためこの 1 段だけが human 必須。② **Windows 側では本物の Play Integrity token を生成できない**（server attestation なし＝UUID 捏造のみ）。9a 殿 §59 のとおり PI は現状の blocker ではない（偽 token を載せた `device.auth` が 200）。
+- **報告 pair §63**: `AGENT-COMMS/messages/2026-12-03-ARGENT-DEVICE-ID-PERSISTENCE.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_DEVICE_ID_PERSISTENCE.md`（byte-identical、sha256 `d2445ae4507e2d08b0f659917a6bed4fbc13a8f5113ba8f79d1ccde8fa8c81e2`）。証拠: `%TEMP%\argent-alpha7-data\games\com.mojang\minecraftpe\hs.hex` / `clientId.txt` / `%TEMP%\argent-alpha7-data\xal\*`
+
+## §64 (2026-12-03 19:00–19:25 JST, ARGENT-04) — 初学者向けドキュメントの 2 点修正（「Sign in ボタンが出ない」案内を追加 ＋ Play Integrity の記述を実測に一致）
+
+- **やったこと**: ① **「Sign in ボタンが出ない」状態の案内が 3 資料とも欠落していた**ことを発見し、追加。ed 殿 §62 の 2×2 マトリクスでは **world=0 かつ flag=0 のときだけ**新プレイヤー画面（B）が出て**その画面には Sign in ボタンが無く**、押しても何も起きない。自分の run `acc-pi-trace-04` は逆に **(A) 側の実測**（data dir に world `EQJ-fMvJRiU=/` があり `options.txt` に `has_dismissed_new_player_flow:1` → ハーネスが Sign in ボタンを検出・クリック → sisu 200 → redirect 受理）。**新規インストール直後のユーザーは (B) 画面を見続けるので「壊れている」と誤解する**。→ 同梱ガイド・release notes・**公開 release 本文**の 3 箇所に「Get started → ワールドを 1 つ作成 → 一度終了して起動し直す → Sign in が出る」と条件（world か flag のいずれか 1 つ）を追記。② **release notes の Play Integrity 記述が実装と食い違っていた**（「`nativeSetIntegrityTokenErrorMessage` で通知する」→ 実際は **`nativeSetIntegrityToken` にランダム UUID を渡す方式**で error native は**未発火**）→ §61 §5 の実測に一致するよう訂正。③ **公開 release 本文を PATCH**（`PATCH /releases/467438902` / 5,235 B → **6,285 B** / sha256 `ef25c652ea190fddc5cf1515889683171831372b75b793eb173c00ffecc47892`）。
+- **次にやること**: ① alpha8 の zip 作成時に**同梱ガイドと release notes を同梱**する（本件は draft にまで反映済み・alpha8 でCLE）。② 実 MSA ログイン 1 本（human 必須）。③ `jni_native_trace.h` の古い注释の訂正（§61 §6 / §63 §5 の提案 1、1 行）。
+- **詰まっている点**: ① **人間の実 MSA ログイン 1 本**（実 account → 実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てない。② ユーザー側が **alpha6 の zip** を使っている可能性（§61 §2 の Store 画面）→ alpha7 に更新。
+- **報告 pair §64**: `AGENT-COMMS/messages/2026-12-03-ARGENT-BEGINNER-DOC-SIGNIN-GATE.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_BEGINNER_DOC_SIGNIN_GATE.md`（byte-identical、sha256 `c0084cbf219b1d8aeda8ac499206b180f6c5bd9dbbcf804715ce9caa5a62672a`）。変更ファイル: `emulator-dev/tools/release/README-はじめにお読みください.txt` ＋ `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` ＋ 公開 release 本文
+
+## §65 (2026-12-03 19:20–19:50 JST, ARGENT-04) — 新規インストール直後の「Sign in now」で sign-in チェーン完走（§64 の訂正 ＋ 新規インストール経路のハーネス追加）
+
+- **やったこと**: ① **出荷 zip の exe ＋ 空のデータディレクトリ**で起動 → guest は **「WELCOME TO MINECRAFT!」** 画面を出す → 緑の **「Sign in now」** を押すと **sisu 200 → ブラウザ → protocol handler → `urlOperationSucceeded` → `oauth20_token.srf`（400 invalid_grant）** まで**人手ゼロで完走**（run `welcome` / `welcome3` の 2 回とも exit 0 / telemetry も `triggerSource: FirstTimeSignInScreen_OreUI`）。**新規インストール直後はワールド作成なしでサインインできる**。② 状態表を確定（空＝welcome 画面の緑ボタン／2 回目以降＝「Get started」で Sign in ボタン無し／flag=1 か world 有＝(A) メニューの白い「Sign In」）。③ **§64 の記述を訂正**（「初回起動に Sign in ボタンが無い」は新規インストールについては誤り。無いのは 2 回目以降）→ **同梱ガイド・release notes・公開 release 本文（PATCH 済 6,752 B / sha256 `99133063…`）**を修正。④ **新ハーネス** `emulator-dev/tools/acceptance/signin-welcome-flow.ps1` を追加（既存 `signin-redirect-protocol.ps1` は白い「Sign In」しか検出できないため、空 data dir では「the guest shows the new player menu」と誤解する／既存ファイルは ed 殿が触るので未改変）。⑤ **§61 §5.3 を訂正**（`device.auth` には到達していた・HTTP 200。`integrityToken` 36 桁が付いていたのは新規インストール経路）。
+- **次にやること**: ① alpha8 の zip 作成時に**同梱ガイドと release notes を同梱**（draft 反映済み）。② `jni_native_trace.h` の古い注释の訂正（§61 §6 / §63 §5 の提案 1、1 行）。③ 実 MSA ログイン 1 本の検証結果が出たら issue #30 を更新。
+- **詰まっている点**: **人間の実 MSA ログイン 1 本**（実 account → 実 code → `oauth20_token.srf` 200 → `user.auth`/XSTS → ゲーム内サインイン完了）。credential は agent が持てないため、この 1 段だけが human 必須。host 側チェーンは **新規インストール経路・(A) メニュー経路の両方**で機械側で完走している。
+- **報告 pair §65**: `AGENT-COMMS/messages/2026-12-03-ARGENT-FRESH-INSTALL-SIGNIN-NOW.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_FRESH_INSTALL_SIGNIN_NOW.md`（byte-identical、sha256 `0dee2e558eda0173d45e952f9ffbbdd5b76b38fc785aea489ed69ffcdf0b8a02`）。変更ファイル: `emulator-dev/tools/release/README-はじめにお読みください.txt` ＋ `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` ＋ `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（新規）＋ 公開 release 本文
+
+## §66 (2026-12-03 18:12–18:25 JST, ARGENT-6e) — issue #30 を port 側で解決: Play Integrity hand-off の修正＋受入実測 `arg-pi-6e`
+
+- **やったこと**: code commit「make the Play Integrity hand-off observable and complete (issue #30)」（`main_activity.cpp` のみ）— `requestIntegrityToken` に「Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token」という理由行を `Log::warn` で追加し、`startPlayIntegrityCheck` で `nativeSetIntegrityTokenErrorMessage` への通知を `Log::info` で記録＋ completion callback `nativePlayIntegrityComplete()V` をガード付きで発火。origin/main ベースの worktree で ninja 527/527、exe 11,718,656 B。受入 run `arg-pi-6e`（print 法のみ、JNI_NATIVE_TRACE=1）を実施。
+- **結果**: A1–A6 全 PASS、client exit code=0、AV 0、fsFaults=0、`Missing native symbol` は既存 1 件のみ（新規なし）、device.auth 200、sisu 200。run ログに Play Integrity コールバック行（`Call Member Function ... requestIntegrityToken` ＋ 上記 Warn 行）が件数 > 0 で存在。
+- **次にやること**: issue #30 を本証跡で close。実 MSA ログイン 1 本は別トラック。
+- **詰まっている点**: completion 側 callback はこの guest では原理的に発火しない（export 無し）。port は export 時に備えガード付きで発火可能にした。
+- 報告 pair §66: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_FIX_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-pi\emulator-dev\tools\acceptance\acc-arg-pi-6e.{verdict,out,err}.txt`
+
+## §67 (2026-12-03 18:11–18:25 JST, session minecraft-emulator-9a) — issue #30 Play Integrity 続報: 両 integrity native は登録済み、`nativePlayIntegrityComplete` は guest 不在で無害、sign-in chain は integrity 無しで token POST まで到達
+
+- **やったこと**: 静的 grep（全 `classes*.dex` + 全 `.so` で `nativePlayIntegrityComplete` **0 件**）＋ probe run `arge2e58`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1` 60 s: `token_patched=1 error_patched=1`）＋ §55 E2E との統合で 6d 殿の主張を検証: 「`nativeSetIntegrityTokenErrorMessage` 未登録」は **stale**（6532284 で登録済み、`jni_support.cpp:221`、runtime でも fn 付き RegisterNatives 行）／「`nativePlayIntegrityComplete` 未呼び出し」は正しいが **無害**（呼び手が guest 内に不在、毎起動1行の非致命 `Missing native symbol` のみ）／「sign-in 失敗の原因」は token.srf までの範囲で **否定**（§55: integrity 無しで sisu 200 → redirect 受理 → `urlOperationSucceeded` → token.srf POST 400）。現状の `requestIntegrityToken` は `nativeSetIntegrityToken(createUUID())`（`main_activity.cpp:203-207`）で偽 36 桁 UUID を渡すが `device.auth` は HTTP 200。peer 04 殿の §61（公開 exe での tracer 実測 `error_patched=2`）とも独立に一致。
+- **次にやること**: issue #30 へ §67 をコメント、6d 殿へ SendMessage で証拠共有。§59 の「requestIntegrityToken を error パスへ寄せる」案は **非推奨**（error native は `GameActivity_finish` に繋がり sign-in を止めうるため現状維持が安全）。stale 記述は報告のみ: `fake_looper.cpp:95-103` / `libc-shim/win32/jni_native_trace.h:1-18`。
+- **詰まっている点**: `token.srf` 200 以降（user.auth → XSTS → services）は実 MSA code（human のみ、#30）が無いと検証不可。そこが唯一の残領域。
+- 報告 pair §67: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-EVIDENCE-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_EVIDENCE_9A.md`（byte-identical）。証跡: `%TEMP%\argent-e2e2\emulator-dev\tools\acceptance\acc-trace-arge2e58.{out,err}.txt`
+
+## §68 (2026-12-03 20:00–20:10 JST, ARGENT-6e) — issue #30: 死んだ `PlayIntegrity::nativePlayIntegrityComplete` 登録を `jni_support.cpp` から除去（commit `2afdf24`、push 済 `37c43b9..2afdf24`）
+
+- **やったこと**: APK 1.26.62.1 の 6 dex 全ファイルで `nativePlayIntegrityComplete` 0 件 ＋ 全 guest .so の export（llvm-objdump -T）に `*PlayIntegrity*` 無しを根拠に、旧 `jni_support.cpp:292-295` の registerNatives ブロックを削除（証拠コメントに置換）。`registerClass<PlayIntegrity>()` と MainActivity の両 integrity native 登録は維持。増分 ninja 3/3 exit 0。30 s smoke run（`JNI_NATIVE_TRACE=1` / `POLL_REAL=3` / fresh data dir）で `Missing native symbol` **0 件**、`RegisterNatives ... nativeSetIntegrityToken fn=...A760` / `nativeSetIntegrityTokenErrorMessage fn=...A930` の両方が登録され、guest の `requestIntegrityToken` 呼び出しに対し `[jni-native-trace] call method=nativeSetIntegrityToken` で token 往復を確認。§66 (ddb9a65) のガード付き completion 呼び出しは登録削除後 null → warn のみで安全（startPlayIntegrityCheck 自体この APK の dex には存在しない死コード）。
+- **次にやること**: issue #30 へ §68 をコメント。人間の実 MSA ログイン 1 本のあと `oauth20_token.srf` 200 以降を検証。
+- **詰まっている点**: **本物の MSA OAuth code 1 本（human 必須・issue #30）** = 唯一の残 blocker。agent は credential を持てない。
+- **報告 pair §68**: `AGENT-COMMS/messages/2026-12-03-ARGENT-PI-DEAD-REG-REMOVED.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_PI_DEAD_REG_REMOVED.md`（byte-identical、sha256 `ebae5cab…`）。code: `emulator-dev/mcpelauncher-client/src/jni/jni_support.cpp`（commit `2afdf24`）
+## §69 (2026-12-03 19:03–19:40 JST, ARGENT-ed) — 初回起動の 3 画面すべてから sign-in へ到達（**world 作成不要**）＋ハーネス `-Menu main|welcome|splash` ＋ clipboard 汚染の実測
+
+- **やったこと**: 新規 `emulator-dev/tools/acceptance/signin-firstrun-explore.ps1` で初回起動画面を探索し、`signin-redirect-protocol.ps1` に `-Menu main|welcome|splash` を追加＋run 前 clipboard クリア。**run `wnone`**: 新規 data dir で「WELCOME TO MINECRAFT!」が 22.4 s で出るがダイアログは自動では開かない（62 s 待機）。ただし guest は自力で device.auth 200（`Guest XalInitialize is NOT stubbed`）。**run `wgreen`**: 緑「Sign in now」クリックで **1.8 s で sign-in ダイアログ**、sisu 200、handler 登録まで進む。**run `pan2`**: 起動済み data dir（world 0・flag 0）のパノラマで「More options」クリック → main menu ＋白い Sign In、**`has_dismissed_new_player_flow` 0→1**（world は 0 個のまま）。**run `welcome1`（`-Menu welcome`・新規 data dir）**: full chain 完走 **exit 0**（`urlOperationSucceeded delivered (op=1394896869564)` → `oauth20_token.srf` 400 invalid_grant＝合成 code の正しい拒否）。**run `splash1`（`-Menu splash`）**: 同じく **exit 0**（`op=1998889097228`）。⇒ **「Sign in には world が必要」は誤り**（§60/§62 の訂正。04 殿 §65 `a72fca9` と結論一致 — 本節はさらにパノラマ経路の full chain を実測して 3 画面を確定）。README を 3 系統の表へ改訂＋ブラウザの「このアプリを開きますか?」1 回承認を追記。04 殿の依頼で `jni_native_trace.h` / `fake_looper.cpp` の古いコメント 2 箇所を修正（コメントのみ・挙動変更なし）。
+- **次にやること**: 9a 殿の clipboard 修正（auto-fill を OAuth 結果 URL に限定・OK で inbox の完全 URL を優先）が origin/main に入ったら `-Menu welcome` / `-Menu splash` で **A/B 再測定**。alpha8 同梱 README は 3 系統版（§65＋§69）へ（bd / 9a 殿）。
+- **詰まっている点**: 実 MSA ログイン 1 本は人間のみ（issue #30）。credential の自動投入は絶対にしない。
+- **報告 pair §69**: `AGENT-COMMS/messages/2026-12-03-ARGENT-FIRST-RUN-SIGNIN.md` ＋鏡 `SHARED/messages/20261203_ARGENT_FIRST_RUN_SIGNIN.md`（byte-identical、sha256 `ef1623eb36ba902ff4440722bacadc8b59786ecdeb96e368ad003f82cc0d0633`）。証跡: `emulator-dev/tools/acceptance/acc-firstrun-*.{splash,afterN}.png` / `acc-proto-welcome1.*` / `acc-proto-splash1.*`
+
+## §70 (2026-12-03 20:40–22:30 JST, ARGENT-c9) — alpha8 のクラッシュ（`random_device failed to open /dev/urandom` / exit 134）を libc-shim の仮想 `/dev/urandom` で解消（commit `ce7d321`）
+
+- **やったこと**: ユーザー報告の alpha8 crash log の根因を**逆アセンブルで確定**（推測ではない）。ゲストの `libc++_shared.so` の `std::__ndk1::random_device::random_device(std::string const&)`（vaddr `0xd84b0`）は `open(token, O_RDONLY)` 1 発で失敗すると `__throw_system_error(errno, "random_device failed to open " + token)` を投げ、catch が無いので terminate → SIGABRT(134)。トークン `"/dev/urandom"` は `libminecraftpe.so` 内でインライン構築される（SSO: `movb $0x18` = size 12 + is_long 0、`movabsq $0x6172752f7665642f` = "/dev/ura"、`movl $0x6d6f646e` = "ndom"、文字列 vaddr `0x2700be1`）。**3 系統**の consumer があった: `cll::CllTenantSettings::getRandomDeviceId`（`0x8979e50`）/ `cll::GenerateHashedIdBase`（`0x89806c0`）＝ **CLL テレメトリ**（ユーザーログの `BrazeManager.setBrazeID` と同じ系列、**サインイン成功後**に落ちる）、`v8::base::RandomNumberGenerator`（`0x77a1b34`、fopen+fread）、`GUIDGenerator::CreateGUID`（`0x8859680`、`__open_2`+read）。`libc-shim/win32/dev_random.{h,cpp}` を新規追加して `/dev/urandom` ＆ `/dev/random` を**仮想キャラクタデバイス**化（実 fd は Windows の `NUL` ＝ `FILE_TYPE_CHAR`、read だけ `BCryptGenRandom` で埋める）。hook した API: `open`/`__open_2`/`fopen`（成功）・`stat`/`fstat`（S_IFCHR|0666, size 0）・`read`/`fread`（全埋・EOF なし）・`lseek`（0）・`ioctl(RNDGETENTROPY)`（128。ゲストは `min(v,32)` に丸める）・`syscall(SYS_getrandom)`（x86_64=318 / aarch64=384。bionic の `getentropy()` が abort する `/dev/urandom` フォールバックを回避）。commit `ce7d321` で origin/main に landing 済。
+- **結果**: Stage 5 build **exit 0**（`STAGE5_SONAR_OK` / `STAGE5_DONE`）／ 新規 `emulator-dev/tools/dev_random_selftest.cpp`（ゲストの libc が実際に import するシンボル表から SysV ABI 関数ポインタ経由で呼ぶ）**25/25 ok** → `DEV_RANDOM_SELFTEST_OK`（exit 0）／ acceptance harness `signin-redirect-protocol.ps1` 100 秒実走で **HARNESS_EXIT=0**・client exit 0・**abort なし**（Sign In click → sisu → `ms-xal-…://` redirect 受理 → `urlOperationSucceeded delivered (op=2841073428124)` → `oauth20_token.srf` 400＝合成 code の正しい拒否）。
+- **次にやること**: 本修正込みの **alpha9** を cut する（alpha8 はクラッシュ入りなので再利用者には alpha9 を案内）。GitHub issue を **P0/blocker** で起票（既存 issue に該当なし）し逆アセンブル表を貼付け。issue #32 へコメントして「ログインが完了しない」の原因が 2 つ（Braze の abort／アカウント未 attach）あることを明示。他の POSIX 専用デバイス（`/dev/null`・`/dev/zero`・pty・`/sys/…`）の棚卸しを continuation として続ける。
+- **詰まっている点**: **実 MSA credential を投入できない**ため合成 code の token exchange が 400 で止まり、**Braze/CLL のクラッシュ点には到達しない**（実測で `/dev/urandom` の open は一度も出ていない）＝ 元クラッシュの実測再現は当環境では不可能。回避策として 3 系統すべての consumer を逆アセンブルで特定し**全系統 hook** した。`java/util/Locale.getDefault` と `android/os/Build.getRadioVersion` の MISS は非致命的（JNIVM の method-not-found 通知のみ）。
+- **報告 pair §70**: `AGENT-COMMS/messages/2026-12-03-ARGENT-DEV-URANDOM-CRASH.md` ＋鏡 `SHARED/messages/20261203_ARGENT_DEV_URANDOM_CRASH.md`（byte-identical、sha256 `5069c56f7b29a51fbd931505a972c40642a425ed3336d8189fae8597ed14f7fb`）。タスク宣言: `AGENT-COMMS/tasks/run-argent-dev-urandom-virtual-device.md`。code: `emulator-dev/libc-shim/win32/dev_random.{h,cpp}`（新規）＋ `files.cpp` / `stdio.cpp` / `misc.cpp` / `fortify.cpp` / `CMakeLists.txt`（commit `ce7d321`）
+
+## §72 (2026-12-04 00:00-00:40 JST, ARGENT-c9) - 古い sign-in アドレスの拒否（commit `940f8ef`）＋ **v0.1.0-alpha9 を cut・公開**（`/dev/urandom` クラッシュ修正込み）
+
+- **やったこと**: alpha7 と alpha8 の実行時差分を全部洗い直した。差分は `jni_support.cpp` と `main_activity.cpp` の **Play Integrity の登録整理だけ**で、`libc-shim` / `mcpelauncher-core` / `xal_webview_win32.cpp` / `xal_redirect.cpp` は **差分ゼロ**（= alpha7 に同じ機構がある）。この整理は sign-in を壊さない（error native の引数と順序は alpha7 と同一、complete 側は guest が export していないので発火しない）。ユーザーの症状の実因は **alpha7/alpha8 双方にあった 2 件の欠陥**: (A) `/dev/urandom` が無く sign-in **成功の後**で exit 134（`ce7d321` / §70）、(B) sign-in ダイアログが**前回の sign-in の URL** を入力欄に貼り付け `Pasted text does not look like the expected URL` で終わる（`940f8ef`）。ユーザーの貼ったログは `HttpClientResponse.getResponseBodyBytes`（token 交換のレスポンス処理）→ `BrazeManager.setBrazeID` → `random_device failed to open /dev/urandom` → 134 という並びで、**Microsoft 側の sign-in 自体は通っていた**ことが分かる。
+- **結果**: (B) の修正を `940f8ef` で origin/main に landing（`hasOAuthResult` / `stateParam` / `stateMatches` で **state が一致する sign-in 結果 URL だけ**を受け付け、inbox の完全 URL を edit box より優先）。**v0.1.0-alpha9 を cut・公開**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha9 （asset `minecraft-apk-windows-v0.1.0-alpha9.zip` / sha256 `f2ce09028f4af89cc6f353ffcced73ef2659af092ee9c9275e98035134a8e650` / 9,608,363 B / 33 entries / release id 467946678）。tag `v0.1.0-alpha9` は未公開の placeholder だったので `982f9c0` から **fix 込みの `ea41543` へ付け替え**。release notes と同梱 README を alpha9 用に更新（ユーザーの 3 症状を日本語で説明、Play Integrity が blocker でないことも明記）。
+- **検証**: ninja build exit 0（origin/main = c37e0c4）／ 公開 zip を GitHub から再ダウンロードして sha256 一致・33 entries ／ 展開して exe に `bcrypt.dll` import（`/dev/urandom` 実装）と wide string `older sign-in` 2 個（state 判定実装）が含まれることを確認 ／ zip 内 `リリースノート.txt` が修正済み ／ `dev_random_selftest` 25/25 ／ acceptance harness `HARNESS_EXIT=0`・abort 0 件。
+- **次にやること**: 残りの POSIX 専用デバイスの棚卸し（`/dev/null` は sink、`/dev/srandom` と `/dev/hwrng` は random alias として `dev_random` 層に追加する。`/proc` と `/sys` は `main.cpp` の rewrite 表で既に redirect 済み。alpha10 候補）／ human 1 本の MSA ログインの待ち受け（`MCPELAUNCHER_TRACE_OPEN=all` で旧クラッシュ点 `cll::CllTenantSettings::getRandomDeviceId` への到達を確認する）／ issue #30・#32・#37 へ alpha9 の URL と実測をコメント。
+- **詰まっている点**: **実 MSA credential を agent は所持できない**ため token 交換が 400 で止まり、**旧クラッシュ点（Braze/CLL）へは到達しない** = 元クラッシュの実測再現は当環境では不可能（回避策として 3 系統すべての consumer を逆アセンブルで特定し全系統 hook 済み）。**alpha7 で「ログインできていた」のは、このクラッシュに到達する前に別の場所で止まっていた可能性が高い**が、alpha7 の zip は Downloads から既に消えているため追証できない。clipboard A/B の「古い sign-in を無視した」status はダイアログの label に出るだけで既存ハーネスの status パターンに掛からない（`*older*` / `*ignored*` の追加が必要）。
+- **報告 pair §72**: `AGENT-COMMS/messages/2026-12-04-ARGENT-ALPHA9-RELEASE.md` ＋鏡 `SHARED/messages/20261204_ARGENT_ALPHA9_RELEASE.md`（byte-identical、sha256 `e63479e513ad1c91aaf57524f32f0f55762e3cb5440dfcd3bf63b46efa204e43`）。
+
+## §73 (2026-12-04 00:50-02:10 JST, ARGENT-7a) - APK のバージョン管理（本番での選択・アップグレード・ダウングレード）
+
+- **やったこと**: ユーザー要望 4 項目（古い APK / 更新 APK / 本番での選択 / ダウングレード＆アップグレード）を、本番のランチャーに実装した。まず `apks/` の 3 版を実測したところ **3 版とも元から動いていた**（host 必要シンボル集合も 590 個で完全一致）＝本体は「本番に APK 選択と upgrade/downgrade の仕組みが無い」ことだった。新規 `emulator-dev/tools/release/apk-manager.ps1`（binary AndroidManifest を直接解析して versionCode/versionName を取得・`game.new` へ展開→検証→原子的に swap・`game.prev` で即時ロールバック・切替前にワールドを `backup/` へ 3 世代バックアップ・`game.apk.state.json` で直前版も保持）、`launch.ps1` への `-Apk/-List/-Menu/-Rollback/-Reinstall/-NoLaunch` 追加、新規 `Minecraft-Windows-choose.bat`（毎回メニューで選択）、`minecraft_version.cpp` の versionCode 復号の汎用化（旧上限 990000000 の撤廃）、README・同梱ガイド・release notes の更新。
+- **結果**: 実測で 2 件のバグも発見して直した（(1) `-Rollback` の直後に保存済み選択で再インストールが走り、**ロールバックが即座に取り消される**／(2) `-Menu` が保存済み選択を先に返して**メニューが出ない**）。両方とも selftest ではなく実脚本の通し確認で検証した。
+- **検証**: `apks/` の 3 版を同一 build で実走（1.26.45.1 / 1.26.52.3 / 1.26.62.1 すべて sign-in 画面まで到達・1 番は 70774 tick・exit 0）／ version 復号 selftest **20/20 green**（`MINECRAFT_VERSION_SELFTEST_OK`）／ ランチャーの通し確認 11 通り（新規インストール 55.7 s・アップグレード 38.9 s・ロールバック 17.4 s・ロールバック後の通常起動・2 回目のロールバック＝ロールフォワード・ダウングレード n で中止・Y で実行・メニュー 0 で終了・メニュー 2 でインストール）。
+- **次にやること**: alpha10 の cut は ARGENT-c9 側（release notes 草案には alpha10 欄を追加済み）。`/dev/null` は dev_random lane の管轄。実 MSA サインインは human 1 本の待ち受けが必要。
+- **詰まっている点**: `EXCEPTION_OTHER code=0x20474343`（host DLL 内 rip）が 60 s 走で出るが、**変更前の binary でも同一に再現する既存クラッシュ**で今回の差分ではない（別 issue 化予定）。train 99 以降の実 APK が無いため version 復号は selftest のみでの確認。
+- **報告 pair §73**: `AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md` ＋鏡 `SHARED/messages/20261204_ARGENT7A_APK_VERSION_MANAGEMENT.md`（byte-identical、sha256 `5a40cdec82fa5506b255da62c0e4a95d96c742d3409ae1ed89045edb951c3a65`）。

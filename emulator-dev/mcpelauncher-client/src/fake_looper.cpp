@@ -97,10 +97,10 @@ static void hookTraceGameActivityFinish() {
 //
 // MCPELAUNCHER_JNI_NATIVE_TRACE=1 -> [jni-native-trace] lines, see
 // jni_native_trace.h.  The port hands the guest's own implementation of
-// MainActivity.nativeSetIntegrityToken to RegisterNatives and does not
-// register nativeSetIntegrityTokenErrorMessage - the only guest function that
+// MainActivity.nativeSetIntegrityToken to RegisterNatives and, since 6532284,
+// nativeSetIntegrityTokenErrorMessage as well - the only guest function that
 // calls GameActivity_finish.  This probe answers at runtime whether the
-// registered native is ever called.
+// registered natives are ever called.
 //
 // The registration happens while the JVM is initialised, which is before the
 // guest calls ALooper_prepare, so the first pass normally finds it.  A short

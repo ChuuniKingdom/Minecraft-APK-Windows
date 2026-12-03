@@ -37,4 +37,10 @@ public:
     // Opens `url` with the default browser. Returns false when the shell
     // refuses to open it.
     static bool openInDefaultBrowser(const std::string& url);
+
+    // Deliver a custom-scheme redirect to the active sign-in dialog. The URL
+    // is accepted only while a flow is active and only when it matches that
+    // flow's expected redirect prefix. This can be called from the launcher
+    // instance handling a browser protocol callback.
+    static bool submitRedirectUrl(const std::string& url);
 };

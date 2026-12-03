@@ -1,18 +1,79 @@
 <!--
-  ARGENT (fd) 2026-12-03: 初学者パッケージ用 release notes のドラフト。
-  release lane（1e 殿）が alpha4 の notes に転記するためのもの。
-  2026-12-03 1e: プレースホルダを alpha4 出荷 zip の実測値で確定
-  （zip sha256 e397e3d6… / exe sha256 0855d376…、E2E cold 12.7 s / warm 0.32 s。§40 で asset 差し替え済み）。
-  根拠: AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md（§25）／
-        AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md（§27）／
-        §28 (1e): alpha4 zip E2E 実測（旧 asset 823111592）／
-        §33 (1e): release ビルド版 asset 823596535 へ差し替え・E2E 再実測／
-        §40 (1e): origin/main e653c59 ビルドの asset 824777464 へ差し替え・E2E 再実測／
-        §48 (1e): v0.1.0-alpha5 を新規公開（origin/main 4ee387e / code b4cf5f3、asset 825369940、
-        E2E cold 16.6 s / warm 0.32→0.34 s / 日本語パス 15.2 s）
+  ARGENT (7a) 2026-12-04: APK のバージョン管理（選択・更新・ダウングレード）を追加。
+  alpha9 からの差分:
+    - apk/ フォルダに複数の APK を置いて、起動するバージョンを選べるようにした
+      （Minecraft-Windows-choose.bat / 対話メニュー）
+    - アップグレード（新しい APK への自動切替）とダウングレード
+      （警告 + 確認）を実装
+    - 1 つ前のバージョンへのロールバック（launch.ps1 -Rollback）を実装
+    - versionCode の復号を汎用化（train 99 以降の APK でもバージョン判定が壊れない）
+  根拠:
+    AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md（§73）
 -->
 
-## v0.1.0-alpha5 — はじめての方へ（3 ステップで起動）
+## v0.1.0-alpha10（次回リリース）— APK を複数入れて選べるように／更新とダウングレードに対応
+
+（使い方は alpha9 と同じ 3 ステップです。）
+
+### 🎉 APK フォルダに **何個でも** APK を置けるようになりました
+
+「apk」フォルダに古い APK と新しい APK を **両方** 置いておくだけで、
+起動するバージョンを **選んで** 起動できます。
+
+- **Minecraft-Windows-choose.bat**（新規）をダブルクリックすると、**毎回**
+  バージョンを選ぶメニューが出ます。番号で選び、`0` で起動せずに終了します。
+- **Minecraft-Windows.bat** は今まで通り、**前回選んだバージョン**をそのまま
+  起動します（`apk/` に 1 個だけ APK があるときは自動でそれを使います）。
+- バージョンは **ファイル名ではなく APK の中身（AndroidManifest.xml）を直接
+  読んで**判定します。お好きな名前でリネームして構いません。
+
+### アップグレードとダウングレード
+
+- **新しい APK を置く** → 次回起動時に「バージョン更新: 1.26.45.1 -> 1.26.62.1」
+  のように表示して **自動で入れ替えます**。ワールド（セーブデータ）は残ります。
+- **古い APK を選ぶ** → 「[注意] ダウングレードします」と表示し、
+  「続行しますか? [Y/n]」で確認します。**n を押せば何もしません**。
+  新しいバージョンで作ったワールドは古いバージョンでは読み込めないことが
+  あるので、取り消すときは n を押してください。
+- **切替のたびに** ワールドデータを `backup/` フォルダへバックアップします
+  （最新 3 世代まで保持）。
+- **1 つ前のバージョンに戻す**:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File launch.ps1 -Rollback`
+  戻した後の起動は戻したバージョンのままです（自動で元には戻りません）。
+  もう一度 -Rollback を実行すると、また 1 つ前へ進みます。
+- 展開は別フォルダ（`game.new`）で行い、検証を通してから本体と入れ替えるので、
+  **壊れた APK を入れても起動できなくなった状態が残りません**。
+  直前のバージョンは `game.prev` に残ります。
+
+### 今後の APK（train 99 以降）でもバージョン判定が壊れません
+
+`versionCode` の復号に上限（`versionCode < 990000000`）があり、train 99 以降の
+APK ではバージョンが `0.0.0.0` と判定されていました。その結果:
+
+- バージョンで分岐する回避策（NVIDIA の volumetric fog 対策など）が
+  **動いていませんでした**
+- **Xbox Live に送るバージョン文字列が誤り**で、サインインが壊れる可能性が
+  ありました
+
+この上限を撤廃し、**どの train でも正しく復号**するようにしました。
+自検 20 項目（`MINECRAFT_VERSION_SELFTEST_OK`）。
+
+### 実測した 3 版（すべて sign-in 画面まで到達・起動継続）
+
+| APK | versionCode | 結果 |
+|---|---|---|
+| 1.26.45.1 | 982604501 | sign-in 画面まで到達・exit 0 |
+| 1.26.52.3 | 982605203 | sign-in 画面まで到達・exit 0 |
+| 1.26.62.1 | 982606201 | sign-in 画面まで到達・70 秒時点でも動作継続 |
+
+3 版で **host が必要とするシンボルは完全に同一（590 個）**でした。
+
+---
+
+## v0.1.0-alpha9 — サインイン後のクラッシュを修正／alpha8 からは更新してください
+
+（使い方は alpha8 と同じ 3 ステップです。**alpha8 を使っていて「サインイン中に
+ウィンドウが閉じてしまう」場合は、alpha9 に更新してください。**）
 
 ### 使い方（3 ステップ）
 
@@ -27,11 +88,128 @@
 - **コマンドプロンプト／ターミナル操作は一切不要**です。
 - APK のファイル名は自由です（`apk/` にある `.apk` を新しい順に 1 つ使います）。
 
+### 🎉 alpha8 からの主な変更
+
+**1. サインイン「成功の後」で落ちていたクラッシュを直しました（最重要）**
+
+alpha8 まで、Microsoft アカウントのサインインが最後まで通った直後に
+**ウィンドウが強制終了**していました。ログの末尾はこういう形です:
+
+```
+libc++abi: terminating due to uncaught exception of type std::__ndk1::system_error:
+  random_device failed to open /dev/urandom: No such file or directory
+[shim] guest abort: terminate called after throwing an instance of 'std::__ndk1::system_error'
+```
+
+- 終了コードは **134**（abort）です。
+- 原因は Windows に **`/dev/urandom` が無い**ことでした。Android のゲーム本体
+  （`libminecraftpe.so` / Braze・CLL テレメトリ）がサインイン後の
+  「端末 ID を作る」処理で `std::random_device`（= `/dev/urandom` を読む）
+  を呼び、失敗した例外が誰も捕まえないまま abort していました。
+- alpha9 では **port 側で `/dev/urandom` と `/dev/random` を仮想的なキャラクタ
+  デバイスとして実装**し、Windows の暗号乱数（`BCryptGenRandom`）から
+  埋めるようにしました。`open` / `read` / `fread` / `lseek` / `stat` /
+  `ioctl(RNDGETENTROPY)` / `syscall(getrandom)` をすべて hook 済みで、
+  副作用テストは **25/25 PASS** です。
+- **このクラッシュは alpha7・alpha8 の両方に 있었습니다**（alpha7 で
+  「ログインできていた」のは、このクラッシュに到達する前に別の場所で
+  止まっていた可能性があります）。alpha9 で初めて
+  「サインイン後のクラッシュ」が消えています。
+
+**2. 古い sign-in のアドレスを貼り付けなくなりました（コピペ不要の経路はそのまま）**
+
+「Sign in」を押すとブラウザ（既定のタブ）が開くのは仕様どおりです。ブラウザで
+Microsoft アカウントにログインすると `ms-xal-…://` の URL でゲームに戻り、
+**コピペは不要**です。
+
+ただし-PC のクリップボードに**前回の sign-in の URL** が残っている状態で
+サインインを開始すると、以前はそれをそのまま入力欄に貼り付けてしまい、
+ゲーム側が「期待と違う URL」として弾いて**サインインが終わらない**
+ことがありました。alpha9 では**現在の sign-in に一致する URL（state が
+一致するもの）だけ**を受け付け、古い URL は無視して待つようにしました。
+
+**3. Play Integrity について（issue #30 関連）**
+
+「Play Integrity の handshake が完了しないのでサインインできない」という
+報告（issue #30）がありますが、**実測すると、この版では Play Integrity は
+サインインの blocker ではありません**。
+
+- ゲストは `nativePlayIntegrityComplete` を **export していない**ので、
+  原理的に発火しません（port 側は export されている場合に備えて発火する
+  実装にしてあります）。
+- `nativeSetIntegrityTokenErrorMessage`（失敗通知）は **正しく登録されています**。
+- `device.auth.xboxlive.com/device/authenticate` は、**本番ではない
+  placeholder トークンを載せていても HTTP 200** で通ります（実測）。
+- つまり blocker ではなく、**ログに出る 1 行の警告はエラーではありません**。
+
+ログに出る行は次の 1 行です:
+
+```
+Warn  [MainActivity] requestIntegrityToken: Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token (not a real integrity token)
+```
+
+### alpha8 までの主な変更（この zip にも入っています）
+
+- **ブラウザ → ゲームへの自動 hand-over**（`ms-xal-…://` の protocol handler を
+  クライアント自身が Windows に登録。**URL のコピペは不要**）
+- **Microsoft サインインが既定で有効**
+- **guest GL import table を guest ABI（SysV）型付き forwarder へ修正**
+  （access violation の真因だった引数 1 レジスタずれの修正）
+- **CA バンドル `cacert.pem`（192,334 B）を exe の隣に同梱**し、client と MSA
+  （Microsoft アカウント）ライブラリの双方の接続で `CURLOPT_CAINFO` でこのファイルを
+  指すように修正。alpha5 までは release の配置で https リクエストが 1 件も成立しません
+  でした（`ret=77 / Problem with the SSL CA cert`）。
+- **初回起動の緑の「Sign in now」ボタン**から、そのままサインインを開始できます
+  （ワールドを作る必要はありません）。
+
+### ✅ サインインは「初回起動」の画面からそのまま始められます
+
+新規インストール直後（初回起動）の画面は **「WELCOME TO MINECRAFT!」** で、
+その中の **緑の「Sign in now」** を押すだけで、そのままブラウザが開いて
+Microsoft アカウントのログインに進めます（**ワールドを作る必要はありません**）。
+
+実測（出荷 zip の exe ＋ 空のデータディレクトリ）: 「Sign in now」クリック →
+sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded` →
+`oauth20_token.srf` まで**人手ゼロで完走**（合成 code の 400 invalid_grant は正しい拒否）。
+
+### ⚠ 2 回目以降で「Sign in」ボタンが見えないとき
+
+初回起動の画面を閉じてから起動し直すと、画面は
+「Get started / More options」の新プレイヤー画面になり、
+**この画面には Sign in ボタン自体がありません**（その場所を押しても何も起きません）。
+**「サインインできない」のではなく、ボタンがまだ出ていない状態です。**
+
+1. 「Get started」を押して、**ワールドを 1 つ作成**してゲームに戻る
+2. ゲームを **一度終了して、もう一度起動する**
+3. 「Play / Settings / Marketplace / Sign in」のメニューで **「Sign in」** が押せます
+
+このメニューの Sign in ボタンが出る条件は、**次のいずれか 1 つ**です（実測: §60 / §62）:
+
+- ① データディレクトリに **ワールドが 1 個以上ある**（`data/games/com.mojang/minecraftWorlds/`）
+- ② `data/games/com.mojang/minecraftpe/options.txt` の `has_dismissed_new_player_flow:1`
+
+**ワールドが 1 個あるだけで十分**です——ゲームは起動時に ② を 1 に書き戻します。
+（さらに確実にするなら ① と ② の両方を満たす状態を作ってください。）
+
+### ⚠ alpha6 を使っていて「続行」の後に Store の画面になる場合
+
+`v0.1.0-alpha6` の exe には **URL を受け取る仕組み（protocol handler）が入っていません**
+（`xal_redirect.cpp` が alpha6 の tag `0e7b40e` に存在しないため）。そのため、ブラウザが
+`ms-xal-…://` へ戻そうとすると Windows が
+
+- 「このリンクを開くアプリがありません」
+- Microsoft Store の「このアプリをインストールしますか？」
+
+を表示します。**これは alpha6 の zip を使っているときの症状です。alpha9 に更新してください**
+（下の「成果物」の zip は alpha9 です）。
+
 ### 同梱物
 
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
+- **TLS 用の `cacert.pem`**（192,334 B / 113 root CAs / curl.se-Mozilla）
 - MSYS2 runtime DLL 一式（依存閉包 19 個・`dllclosure.py` で検証済み）
 - `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`
+- **`リリースノート.txt`**（本ファイル）
 - `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt`
 - `apk/README-ここにAPKを入れてください.txt`
 
@@ -40,37 +218,51 @@
 
 ### 既知の制限（重要）
 
-- **Microsoft アカウントでのサインインは現状失敗します**
-  （`Failed to sign in` / `Error Code: Drowned`）。既知の問題として issue #30 で追跡中です。
 - **遊ぶだけならサインインは不要です**。起動後の `Get started`（はじめる）を押せば、
   そのままワールドを作って遊べます。
+- **本物の Microsoft アカウントでの最終完了（サインイン後のゲーム内アカウント反映）は
+  人手による 1 本の確認が必要**です（GitHub issue #30 で追跡中）。ブラウザまでの流れと
+  token 交換の送信までは機械側で実測済みです。
+- **Windows には Google Play Services が無いため、実物の Play Integrity トークンは
+  取得できません**。port 側は `nativeSetIntegrityToken` へ **ランダム UUID**
+  （= 本物の Play Integrity トークンではない）を渡す方式で、**サインインは止めずに
+  進みます**。実測: `requestIntegrityToken` は起動時に呼ばれ、
+  `nativeSetIntegrityToken` は **ちょうど 1 回**呼ばれ、
+  偽トークンを載せた `device.auth` は **HTTP 200** で通ります。
+  したがって **Play Integrity は現状のサインインの blocker ではありません**。
+  なお完了通知 `nativePlayIntegrityComplete` は、**この guest が export していない
+  ため原理的に発火しません**（port 側は export されている場合に備えて発火する実装に
+  してあります）。
+- **サインイン時に「Drowned」「Error Code」が出る場合、PC の時計がずれている可能性**があります。
+  Windows の時刻同期（設定 → 時刻と日付 → 時刻を同期）を確認してください。
+  内部の署名時刻チェックは ±300 秒を超えると警告を出します。
+- **署名が無しの Microsoft アカウント（Microsoft アカウントGov / 組織アカウント）は
+  Xbox Live 側で弾かれる**ことがあります。個人用 Microsoft アカウントをお使いください。
 - arm64 専用 APK では動きません。x86_64 対応 APK（通常の Intel / AMD 64bit PC 用）をお使いください。
 
 ### 検証
 
-- 出荷 zip そのものを展開 → 実 APK（1.09 GB）を `apk/` へ投入 → `.bat` を実行
-  - 初回（cold）: **14.5 秒**で展開・検証完了
-    （1.4 GB 展開 / `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 413 MB /
-    `classes.dex`〜`classes6.dex` / `assets/MCPELIFE.json`）
-  - 2 回目（warm）: **0.28 秒**（展開スキップ）
-  - 入力（ターミナル操作）は **ゼロ**
-  - レポート: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`
-- **この alpha5 asset そのものでの実測（2026-12-03, §48）**: 出荷 asset（id 825369940、release id 467222582、
-  origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド — PR #35 後の既定値
-  `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`、UTC 暦修正 460e7f4 + ProofKey 修正 4fc7968 +
-  form body マスク b4cf5f3 入り。exe strings: `XalWebView` / UTF-16 `XalWebViewWindowsDialog` / `ShellExecuteW` あり、
-  CLI 文言「Please open」なし）を API ダウンロードして sha256 検証後、展開 → 実 APK（1.09 GB）を `apk/` へ →
-  `Minecraft-Windows.bat` をダブルクリック相当（`MCPELAUNCHER_NOGAME=1` で起動前検証まで）
-  - cold: **EXIT=0 / 16.6 s**（`game/` に 1.4 GB 展開、「検証 OK」表示、`lib/x86_64/libminecraftpe.so` 確認）
-  - warm: **EXIT=0 / 0.34 s**（stamp 再利用で展開スキップ）
-  - 空白・日本語を含むパス（`テスト 初学者 v5`）: cold **EXIT=0 / 15.2 s**、「検証 OK」
-- exe sha256: `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`（stripped, 7,652,864 B） /
-  zip sha256: `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`（9,385,058 bytes = 9.39 MB、31 エントリ）
+- **alpha9 の exe** で sign-in チェーンを実測（acceptance harness / §70・§72）:
+  - 初回起動の **「WELCOME TO MINECRAFT!」** 画面で緑の **「Sign in now」** を検出・クリック
+  - → sisu **200** → 既定ブラウザ起動 → 「Microsoft sign-in」ダイアログ →
+    protocol handler 経由で redirect 受理 → `urlOperationSucceeded delivered` →
+    `login.live.com/oauth20_token.srf`（400 invalid_grant = 合成 code の正しい拒否）
+  - client exit code **0** / **guest abort 0 件**
+  - **`/dev/urandom` の例外（exit 134）が再発しない**ことを副作用テスト
+    （`emulator-dev/tools/dev_random_selftest.cpp`、**25/25 PASS**）と
+    実走で確認
+- **古い sign-in アドレスを拒否する**ことを実測（§72）: state が一致しない
+  URL は入力欄に貼り付けられず、**新しい sign-in の URL を待つ**。
+- 残るのは **本物の Microsoft アカウントでの人間ログインだけ**（issue #30）。
 
 ### うまく動かないとき
 
 - Windows が「Windows によって保護されています」「発行元の不明の表示名」と表示する
   → 「詳細情報」→「実行する」を押してください（公式ではないファンプロジェクトのため未署名です）
+- **ブラウザが `ms-xal-…` を開こうとして「このリンクを開くアプリがありません」/
+  Microsoft Store の案内になる** → alpha6 以前を使っています。**alpha9 に更新**してください。
+- **サインインの途中でウィンドウが閉じてしまう** → alpha8 以前の話です。
+  **alpha9 に更新**してください（`/dev/urandom` のクラッシュ修正）。
 - 「実行に必要なファイルが N 個見つかりません」と出る → zip がすべて解凍されていません。「すべて展開」し直してから起動してください
 - 「DLL が見つかりません」と出る → zip をすべて解凍してから起動してください
 - `mcpelauncher-client.exe` を直接起動した → 必ず `Minecraft-Windows.bat` から起動してください

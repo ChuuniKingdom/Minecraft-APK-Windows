@@ -11,6 +11,7 @@
 //     long is 4 bytes; casting through it would truncate).
 //   - int arguments arrive in 8-byte slots; narrow to the exact width.
 #include "abi.h"
+#include "dev_random.h"
 #include "mce-bridge.h"
 #include "path_rewrite.h"
 
@@ -183,6 +184,17 @@ SHIM_SYSV void* api_fopen(const char* path, const char* mode) {
         errno = EINVAL;
         return nullptr;
     }
+    // ARGENT 2026-12-03: the guest's random device has no file behind it.
+    // Opening it must succeed, because a guest that fails to open it aborts
+    // (see dev_random.h).
+    if (dev_random::is_random_device_path(path)) {
+        int random_fd = dev_random::open_random_device();
+        if (random_fd < 0) return nullptr;
+        auto* random_file = static_cast<ShimFILE*>(std::malloc(sizeof(ShimFILE)));
+        if (!random_file) { _close(random_fd); dev_random::forget_random_device(random_fd); errno = ENOMEM; return nullptr; }
+        *random_file = {stream_flags_for(flags), random_fd, -1, kGuestWEOF};
+        return random_file;
+    }
     int host = _O_BINARY | _O_NOINHERIT | flags;
     if (truncate) host |= _O_CREAT | _O_TRUNC;
     if (append) host |= _O_CREAT | _O_APPEND;
@@ -219,7 +231,13 @@ SHIM_SYSV int api_fclose(void* handle) {
         errno = EBADF;
         result = EOF;
     } else {
-        if (file->fd >= 0) result = _close(file->fd);
+        if (file->fd >= 0) {
+            // ARGENT 2026-12-03: the virtual random device is forgotten
+            // before its descriptor is closed, because the number can be
+            // handed out again afterwards.
+            if (dev_random::is_random_device(file->fd)) dev_random::forget_random_device(file->fd);
+            result = _close(file->fd);
+        }
         file->fd = -1;
         file->flags = 0;
         file->ungetch = -1;
@@ -279,6 +297,14 @@ SHIM_SYSV size_t api_fread(void* output, size_t size, size_t count, void* handle
         *static_cast<unsigned char*>(output) = static_cast<unsigned char>(file->ungetch);
         file->ungetch = -1;
         done = 1;
+    }
+    // ARGENT 2026-12-03: a read from the random device never reaches end of
+    // file: every byte is fresh entropy.
+    if (dev_random::is_random_device(file->fd)) {
+        int filled = dev_random::fill_random(static_cast<char*>(output) + done, total - done);
+        if (filled < 0) { file->flags |= kError; return done / size; }
+        done += static_cast<size_t>(filled);
+        return done / size;
     }
     while (done < total) {
         intptr_t got = _read(file->fd, static_cast<char*>(output) + done,

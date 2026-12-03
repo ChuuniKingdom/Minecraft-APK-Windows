@@ -53,6 +53,10 @@
 #include <filesystem>
 #endif
 #include "fake_looper.h"
+// ARGENT 2026-12-03 (issue #9): the guest's function pointers have to carry
+// the guest calling convention. The macro is a no-op off Windows, where the
+// host and the guest share the same convention.
+#include "../guest_abi.h"
 
 std::shared_ptr<Context> Application::contextDelegate;
 
@@ -289,10 +293,19 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
                                                           {"Log", "(Ljava/lang/String;)V"},
                                                       },
                     symResolver);
-    registerNatives(PlayIntegrity::getDescriptor(), {
-                                                        {"nativePlayIntegrityComplete", "()V"},
-                                                    },
-                    symResolver);
+    // NOTE (issue #30): do NOT register PlayIntegrity::nativePlayIntegrityComplete.
+    // The guest APK 1.26.62.1 does not declare it: none of classes.dex..classes6.dex
+    // contains the string "nativePlayIntegrityComplete", the DEX class
+    // Lcom/mojang/minecraftpe/PlayIntegrity; declares only the Java-level
+    // requestIntegrityToken(Context,String)Task (no native method), and no guest
+    // .so exports a *PlayIntegrity* symbol (checked with llvm-objdump -T on every
+    // .so under android-root/game/lib).  Registering it only produced a
+    // "Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete"
+    // error on every start and bound nothing.  The real Play Integrity callbacks
+    // the guest supports are MainActivity::nativeSetIntegrityToken and
+    // MainActivity::nativeSetIntegrityTokenErrorMessage (registered above); the
+    // latter is the documented "check unavailable" path used when the port cannot
+    // produce an attested token.
 }
 
 JniSupport::JniSupport() : textInput([this](std::string const& str) { return onSetTextboxText(str); }, [this](int pos) { return onCaretPosition(pos); })
@@ -310,7 +323,14 @@ JniSupport::JniSupport() : textInput([this](std::string const& str) { return onS
                                    return;
                                }
                                *GetJMethodIDSignature = (void*)jnivm::GetJMethodIDSignature;
-                               void (*PatchJNINativeInterface)(JNINativeInterface& interface) = (void (*)(JNINativeInterface& interface))linker::dlsym(lib, "PatchJNINativeInterface");
+                               // ARGENT 2026-12-03 (issue #9): the pointer comes
+                               // out of the guest, so it has to carry the
+                               // guest calling convention. The argument is a
+                               // reference (a pointer), so under SysV it has to
+                               // arrive in RDI rather than RCX, and the guest
+                               // may clobber xmm6-xmm15 without the host
+                               // knowing. Both are fixed by the ABI type.
+                               void (*MCPE_CLIENT_GUEST_ABI PatchJNINativeInterface)(JNINativeInterface& interface) = (void (*MCPE_CLIENT_GUEST_ABI)(JNINativeInterface& interface))linker::dlsym(lib, "PatchJNINativeInterface");
                                if(PatchJNINativeInterface == nullptr) {
                                    Log::error("LAUNCHER", "Failed to get PatchJNINativeInterface Original Error: %s", linker::dlerror());
                                    return;

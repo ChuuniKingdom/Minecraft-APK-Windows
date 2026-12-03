@@ -1,22 +1,40 @@
-﻿# Minecraft-APK-Windows: beginner launcher (ARGENT 2026-12-02)
+﻿# Minecraft-APK-Windows: beginner launcher (ARGENT 2026-12-02, APK versions 2026-12-04)
 #
 # Zip layout this script expects (next to this file):
 #   mcpelauncher-client.exe
 #   *.dll                 (runtime DLL closure - shipped in the zip)
 #   apk/                  <- user puts their legally obtained .apk here
 #   game/                 (auto-created: extracted APK = --game-dir)
+#   game.prev/            (auto-created: the version that was installed before)
 #   data/                 (auto-created: --data-dir, worlds/settings live here)
+#   backup/               (auto-created: world data copies taken on a switch)
 #
-# Behavior: find apk/*.apk -> extract to game/ when stale -> run
-#   mcpelauncher-client.exe --game-dir game --data-dir data
+# Behavior:
+#   1. collect every apk/*.apk and read its version out of the manifest
+#   2. let the user pick one (menu, or the last pick, or -Apk)
+#   3. install it into game/ when it differs from the installed one
+#      (the world data is backed up first, so a downgrade is reversible)
+#   4. run mcpelauncher-client.exe --game-dir game --data-dir data
 #
 # Options:
-#   -NoLaunch   extract/validate only, do not start the game (for tests)
-#   -Apk <path> override APK discovery (used by tests)
+#   -NoLaunch    install/validate only, do not start the game (for tests)
+#   -Apk <path>  override APK discovery (used by tests)
+#   -List        list the APKs and their versions, then exit
+#   -Version     print the installed version, then exit
+#   -Menu        always ask which APK to run
+#   -NoMenu      never ask, use the last pick (or the newest file)
+#   -Rollback    go back to the version that was installed before
+#   -Reinstall   unpack the APK again even if it is already installed
 
 param(
     [switch]$NoLaunch,
-    [string]$Apk = ''
+    [string]$Apk = '',
+    [switch]$List,
+    [switch]$Version,
+    [switch]$Menu,
+    [switch]$NoMenu,
+    [switch]$Rollback,
+    [switch]$Reinstall
 )
 
 # test/CI hook: MCPELAUNCHER_NOGAME=1 behaves like -NoLaunch (extract+validate only)
@@ -43,7 +61,7 @@ if (-not (Test-Path $exe)) {
 # A partial unzip makes Windows pop up "The code execution cannot proceed
 # because <dll> was not found", which a beginner cannot connect to "unzip the
 # whole thing".  The packager writes the runtime DLL list into the zip, so we
-# can say it in plain Japanese instead.
+# can say that in plain Japanese instead.
 $required = @('bridge.so', 'bridge-libc.so')
 $manifest = Join-Path $root 'runtime-dlls.txt'
 if (Test-Path $manifest) {
@@ -59,84 +77,208 @@ foreach ($f in $required) {
 if ($missing.Count -gt 0) {
     Fail ("実行に必要なファイルが " + $missing.Count + " 個見つかりません:" + [char]10 +
           "  " + ($missing -join ', ') + [char]10 +
-          "zip がすべて解凍されていない可能性があります。zip をすべて展開してから、もう一度起動してください。")
+          "zip がすべて展開されていない可能性があります。zip をすべて展開してから、もう一度起動してください。")
 }
 
-# ---- 1. find the APK -------------------------------------------------------
-$apk = $Apk
-if (-not $apk) {
-    $candidates = @(Get-ChildItem -Path (Join-Path $root 'apk') -Filter *.apk -File -ErrorAction SilentlyContinue)
-    if ($candidates.Count -eq 0) {
-        # convenience: also accept an apk dropped next to the bat file
-        $candidates = @(Get-ChildItem -Path $root -Filter *.apk -File -ErrorAction SilentlyContinue)
+# the APK version helpers (manifest reader, catalog, installer)
+$manager = Join-Path $root 'apk-manager.ps1'
+if (-not (Test-Path $manager)) {
+    Fail "apk-manager.ps1 が見つかりません。zip をすべて解凍してから、もう一度起動してください。"
+}
+. $manager
+
+$gameDir   = Join-Path $root 'game'
+$dataDir   = Join-Path $root 'data'
+$stateFile = Join-Path $root 'game.apk.state.json'
+$choiceFile = Join-Path $root 'apk-choice.txt'
+$stampFile = Join-Path $root 'game.apk.stamp'
+$backupRoot = Join-Path $root 'backup'
+
+# ---- 1. collect the APKs ----------------------------------------------------
+$apkPaths = @()
+$candidates = @(Get-ChildItem -Path (Join-Path $root 'apk') -Filter *.apk -File -ErrorAction SilentlyContinue)
+if ($candidates.Count -eq 0) {
+    # convenience: also accept an apk dropped next to the bat file
+    $candidates = @(Get-ChildItem -Path $root -Filter *.apk -File -ErrorAction SilentlyContinue)
+}
+foreach ($c in $candidates) { $apkPaths += $c.FullName }
+
+# ---- 2. what is installed right now ----------------------------------------
+$state = Get-ApkInstallState -StateFile $stateFile
+$installedName = ''
+if ($state) { $installedName = [string]$state.apkFile }
+
+if ($Version) {
+    if ($state) {
+        Write-Host ("インストール済み: {0}  ({1})" -f $state.VersionName, $state.apkFile)
+    } else {
+        Write-Host 'まだ APK がインストールされていません。'
     }
-    if ($candidates.Count -eq 0) {
+    exit 0
+}
+
+if ($List) {
+    if ($apkPaths.Count -eq 0) {
         Fail ("apk フォルダに Minecraft の .apk が見つかりません。" + [char]10 +
               "Android 版 Minecraft（正規に購入・入手したもの）の .apk を apk フォルダにコピーしてから、もう一度起動してください。")
     }
-    $apk = ($candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-    if ($candidates.Count -gt 1) {
-        Write-Host "[注意] apk が複数あります。新しい方を使います: $(Split-Path -Leaf $apk)" -ForegroundColor Yellow
+    $catalog = Get-ApkCatalog -ApkPaths $apkPaths
+    Write-Host ''
+    Write-Host ('  {0,-3} {1,-14} {2,-11} {3,-19} {4}' -f '#', 'version', 'size', 'updated', 'file')
+    Write-Host ('  {0}' -f ('-' * 74))
+    $i = 1
+    foreach ($e in $catalog) {
+        $mark = ''
+        if ($e.FileName -eq $installedName) { $mark = '  [installed]' }
+        $ver = $e.DisplayVersion
+        if (-not $ver) { $ver = '(unknown)' }
+        Write-Host ('  {0,-3} {1,-14} {2,-11} {3,-19} {4}{5}' -f `
+            $i, $ver, (Format-ApkSize $e.Size), $e.LastWriteTime.ToString('yyyy/MM/dd HH:mm'), $e.FileName, $mark)
+        $i++
     }
-}
-if (-not (Test-Path $apk)) { Fail "指定された apk が見つかりません: $apk" }
-Write-Host "APK: $apk"
-
-# ---- 2. decide whether game/ needs (re)extraction --------------------------
-$gameDir  = Join-Path $root 'game'
-$stampFile = Join-Path $root 'game.apk.stamp'
-$apkItem = Get-Item $apk
-$stamp = "$($apkItem.Length)|$($apkItem.LastWriteTimeUtc.Ticks)"
-
-$needExtract = $true
-if ((Test-Path (Join-Path $gameDir 'AndroidManifest.xml')) -and (Test-Path $stampFile)) {
-    $old = ''
-    try { $old = Get-Content $stampFile -Raw -ErrorAction Stop } catch { $old = '' }
-    if ($old.Trim() -eq $stamp) { $needExtract = $false }
+    Write-Host ''
+    exit 0
 }
 
-# ---- 3. extract (zip-slip guarded) ----------------------------------------
-if ($needExtract) {
-    Write-Host 'APK を展開しています...（初回のみ。SSD なら 15 秒前後、HDD では数分かかる場合があります）'
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = $null
-    try {
-        $zip = [System.IO.Compression.ZipFile]::OpenRead($apk)
-        $total = $zip.Entries.Count
-        if ($total -le 0) { Fail "APK を開けません（壊れていませんか）: $apk" }
-        New-Item -ItemType Directory -Force $gameDir | Out-Null
-        $gameDirFull = [System.IO.Path]::GetFullPath($gameDir + [System.IO.Path]::DirectorySeparatorChar)
-        $i = 0
-        foreach ($e in $zip.Entries) {
-            $i++
-            if ($i % 1500 -eq 0) {
-                Write-Progress -Activity 'APK 展開中' -Status "$i / $total" -PercentComplete ([int](100 * $i / $total))
-            }
-            $name = $e.FullName -replace '/', [System.IO.Path]::DirectorySeparatorChar
-            if ($name.EndsWith('/') -or $name.EndsWith('\') -or $e.FullName.EndsWith('/')) {
-                New-Item -ItemType Directory -Force (Join-Path $gameDir $name) | Out-Null
-                continue
-            }
-            $dest = Join-Path $gameDir $name
-            $destFull = [System.IO.Path]::GetFullPath($dest)
-            if (-not $destFull.StartsWith($gameDirFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-                Fail "APK 内に不正なパスがあります: $($e.FullName)"
-            }
-            $destDir = Split-Path -Parent $destFull
-            if ($destDir -and -not (Test-Path $destDir)) { New-Item -ItemType Directory -Force $destDir | Out-Null }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $destFull, $true)
+# ---- 3. roll back to the previous version ----------------------------------
+# After a rollback the launcher must not pick the version again and
+# reinstall it: the rollback itself is the decision.  So the choice is
+# rewritten to the restored APK and the install step is skipped for this run.
+$rolledBack = $false
+if ($Rollback) {
+    $rb = Restore-ApkPrevious -GameDir $gameDir -StateFile $stateFile -ApkPaths $apkPaths
+    if (-not $rb.Restored) {
+        Fail ("前のバージョンに戻せません: " + $rb.Reason)
+    }
+    Write-Host '前のバージョンに戻しました。' -ForegroundColor Green
+    $state = Get-ApkInstallState -StateFile $stateFile
+    if ($state) {
+        $installedName = [string]$state.apkFile
+        # remember it, so the next start does not switch back
+        Save-ApkChoice -ChoiceFile $choiceFile -FileName $installedName
+        # keep the plain stamp file in sync with the state file
+        if ($state.Stamp) { Set-Content -Path $stampFile -Value ([string]$state.Stamp) -Encoding ascii }
+    }
+    $rolledBack = $true
+}
+
+# ---- 4. pick the APK -------------------------------------------------------
+if ($apkPaths.Count -eq 0) {
+    Fail ("apk フォルダに Minecraft の .apk が見つかりません。" + [char]10 +
+          "Android 版 Minecraft（正規に購入・入手したもの）の .apk を apk フォルダにコピーしてから、もう一度起動してください。")
+}
+
+$catalog = Get-ApkCatalog -ApkPaths $apkPaths
+
+$explicit = ''
+if ($Apk) {
+    if (-not (Test-Path $Apk)) { Fail "指定された apk が見つかりません: $Apk" }
+    $explicit = (Resolve-Path $Apk).Path
+}
+
+$selected = $null
+if ($rolledBack) {
+    # the rollback already decided which version runs; use that one
+    foreach ($e in $catalog) {
+        if ([string]::Equals($e.FileName, $installedName, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $selected = $e
+            break
         }
-        Write-Progress -Activity 'APK 展開中' -Completed
-    } catch {
-        Fail "APK の展開に失敗しました: $($_.Exception.Message)"
-    } finally {
-        if ($zip) { $zip.Dispose() }
     }
-    Set-Content -Path $stampFile -Value $stamp -Encoding ascii
-    Write-Host '展開が完了しました。'
+    if (-not $selected) {
+        Write-Host ("(復元した {0} の APK ファイルが apk フォルダにないため、展開済みのまま使います)" -f $installedName) -ForegroundColor DarkGray
+    }
+} else {
+    $forceMenu = $Menu -and (-not $NoMenu)
+    $selected = Select-ApkFromCatalog -Catalog $catalog -ExplicitPath $explicit `
+                -ChoiceFile $choiceFile -InstalledName $installedName `
+                -NoMenu:($NoMenu -or (-not $forceMenu)) -ForceMenu:$forceMenu -AllowCancel
+    if (-not $selected) {
+        Write-Host '起動を中止しました。'
+        exit 0
+    }
 }
 
-# ---- 4. validate the game tree matches this build -------------------------
+if ($selected) {
+    $verText = $selected.DisplayVersion
+    if (-not $verText) { $verText = $selected.FileName }
+    Write-Host ("APK: {0}  ({1})" -f $selected.FileName, $verText)
+} elseif ($state) {
+    Write-Host ("APK: {0}  ({1})" -f $state.apkFile, $state.VersionName)
+}
+
+# ---- 5. install it when it differs from the installed one -------------------
+$needInstall = $true
+if ($rolledBack) {
+    # the restored tree is already in place
+    $needInstall = $false
+} elseif ($state -and $state.Stamp -eq $selected.Stamp) {
+    $needInstall = $false
+} elseif (-not $state -and (Test-Path $stampFile)) {
+    # an install made by an older launcher: fall back to its stamp file
+    $oldStamp = ''
+    try { $oldStamp = (Get-Content $stampFile -Raw -ErrorAction Stop).Trim() } catch { $oldStamp = '' }
+    if ($oldStamp -eq $selected.Stamp -and (Test-Path (Join-Path $gameDir 'AndroidManifest.xml'))) {
+        $needInstall = $false
+    }
+}
+
+if ($needInstall) {
+    # upgrade or downgrade?
+    $kind = 'switch'
+    $oldCode = 0
+    $newCode = 0
+    if ($state -and $state.VersionCode) { $oldCode = [int64]$state.VersionCode }
+    if ($selected.VersionCode) { $newCode = [int64]$selected.VersionCode }
+    if ($oldCode -gt 0 -and $newCode -gt 0) {
+        if ($newCode -lt $oldCode) { $kind = 'downgrade' }
+        elseif ($newCode -gt $oldCode) { $kind = 'upgrade' }
+    }
+
+    if ($kind -eq 'downgrade') {
+        Write-Host ''
+        Write-Host '[注意] ダウングレードします' -ForegroundColor Yellow
+        Write-Host ("  現在のバージョン: {0}" -f $state.VersionName)
+        Write-Host ("  新しいバージョン: {0}" -f $verText)
+        Write-Host '  新しいバージョンで作成したワールドは古いバージョンでは読み込めません。'
+        Write-Host '  データは先にバックアップします（backup フォルダに残ります）。'
+        $answer = Read-Host '  続行しますか? [Y/n]'
+        if ($answer -and ($answer.Trim().ToLower() -eq 'n')) {
+            Write-Host '中止しました。'
+            exit 0
+        }
+    } elseif ($kind -eq 'upgrade') {
+        Write-Host ''
+        Write-Host ('バージョン更新: {0} -> {1}' -f $state.VersionName, $verText) -ForegroundColor Cyan
+        Write-Host '  ワールドデータは保持します（更新前にバックアップも取ります）。'
+    } elseif ($state) {
+        Write-Host ''
+        Write-Host ('バージョンを切り替えます: {0} -> {1}' -f $state.VersionName, $verText) -ForegroundColor Cyan
+    }
+
+    # the worlds are the only thing that cannot be regenerated, so they are
+    # copied aside before anything is touched
+    if (Test-Path -LiteralPath $dataDir) {
+        $backup = Backup-ApkGameData -DataDir $dataDir -BackupRoot $backupRoot
+        if ($backup) { Write-Host ("  バックアップ: " + $backup) }
+    }
+
+    $res = Install-Apk -ApkPath $selected.Path -GameDir $gameDir -StateFile $stateFile -Force:$Reinstall
+    if (-not $res.Installed) {
+        Fail ("APK のインストールに失敗しました: " + $res.Reason)
+    }
+    if ($res.Changed) {
+        Write-Host '展開が完了しました。' -ForegroundColor Green
+        Set-Content -Path $stampFile -Value $selected.Stamp -Encoding ascii
+    }
+    # remember the pick so the next start goes straight to the game
+    Save-ApkChoice -ChoiceFile $choiceFile -FileName $selected.FileName
+} elseif ($selected.FileName -ne $installedName) {
+    # the same APK is installed but under a different file name: keep the pick
+    Save-ApkChoice -ChoiceFile $choiceFile -FileName $selected.FileName
+}
+
+# ---- 6. validate the game tree matches this build -------------------------
 if (-not (Test-Path (Join-Path $gameDir 'AndroidManifest.xml'))) {
     Fail "展開結果に AndroidManifest.xml がありません（APK が壊れている可能性）。"
 }
@@ -150,14 +292,14 @@ if ($NoLaunch) {
     exit 0
 }
 
-# ---- 5. launch -------------------------------------------------------------
+# ---- 7. launch -------------------------------------------------------------
 # 実測済みの省 CPU 設定（guest の select spin を抑える。無くても動作する）。
 $env:MCPELAUNCHER_POLL_REAL = '3'
 
 Write-Host ''
 Write-Host 'Minecraft を起動します。この黒い画面は起動中は閉じないでください。'
 Write-Host ''
-& $exe --game-dir $gameDir --data-dir (Join-Path $root 'data')
+& $exe --game-dir $gameDir --data-dir $dataDir
 $code = $LASTEXITCODE
 Write-Host ''
 Write-Host "ゲームが終了しました（終了コード $code）。"
