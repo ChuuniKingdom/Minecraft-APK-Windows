@@ -1436,3 +1436,47 @@
 - **次にやること**: 1) 人間の実 MSA ログイン 1 本（issue #30。唯一の残 blocker） 2) alpha6 zip で 1 本 3) issue #30/#32 へ §54 結果コメント
 - **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54 で尽くした。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
 - 報告 pair §54: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_REDIRECT_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-proto\emulator-dev\tools\acceptance\acc-proto-arg-proto-6e.{out,err,log}.txt`
+
+## §55 (2026-12-03 16:20–16:40 JST, session minecraft-emulator-a1) — protocol handler の独立確認（origin/main `2012942`）＋ cross-process IPC 実測 ＋ 「BM_CLICK は載らない」記述の訂正
+
+- **やったこと**:
+  - **並走セッション 6e 殿も §54 で同じ harness を実行**（run `arg-proto-6e` / 同じく SUCCESS / origin/main `f5f9ae2` の build）。本節は (§a) その独立確認（自分の build `2012942`）・(b) **cross-process IPC 5 phase の実測**・(c) **「BM_CLICK は載らない」記述の訂正** という **6e 殿の §54 には無い情報**を足すもの。 数値は自分の run のもの。
+  - peer bd 殿の実装（`9d8857d` / `2012942`）と peer 6d 殿の dialog 側（`69fcc98`）が **origin/main に着地**したので、
+    §52 の harness（`04f5834`）を **origin/main `2012942` の build に対して独立に**実行し、ブラウザ→host の
+    受け渡しまで含む形で成立しているかを確定させた（peer bd 殿の依頼 1・2）。
+    - worktree `%TEMP%\argent-wt-a1`（isolated、`git reset --hard origin/main`）、external copy 済、
+      cmake configure exit 0（51.9 s）、ninja `-j 8` **exit 0**、exe **11,717,632 B**（16:28）。
+      ※ **client exe target だけを build すると `bridge.so` が無く 6 s で `Required SysV guest bridge.so could not be loaded` で死ぬ**。
+    - harness `a1proto1` **PASS**: registry の default 値は `"<exe>" --xal-redirect "%1" --xal-inbox "<inbox>"`
+      で **shell はアプリ選択画面を出さず client を起動**（`the shell accepted the redirect URL`）→
+      **dialog は自力で閉じた**（`the sign-in dialog closed on its own` / `the redirect URL was accepted (141 chars)`）→
+      `urlOperationSucceeded delivered (op=2696268451932)` → guest が `login.live.com/oauth20_token.srf` へ POST →
+      **400 invalid_grant**（合成 code に対する正しい拒否）→ client **exit code 0**。
+  - **cross-process IPC を 5 phase で実測**（新規 `emulator-dev/tools/acceptance/signin-dialog-ipc-probe.ps1`、
+    別プロセスから実 dialog へ、証拠は status Static のみ）:
+    | phase | 送るもの | 実測 | 判定 |
+    |---|---|---|---|
+    | A | `WM_COPYDATA` に URL | 配信は成功（戻り値 1）だが status 変化なし | **dialog は WM_COPYDATA を処理しない** → **message で URL は運べない** |
+    | B | 子「OK」へ `BM_CLICK` | status → `Please paste the final URL first.` | **dispatch された** |
+    | C | dialog へ `WM_COMMAND` kIdPaste | status → `URL pasted from the clipboard. Press OK to continue.` | **dispatch された**（clipboard 手動経路は現行 build でも生きている） |
+    | D | dialog 自身の 500 ms clipboard poll | 変化なし（field が既に埋まっており空のときだけ埋める設計） | 仕様どおり |
+    | E | dialog へ `WM_COMMAND` kIdOk | **dialog が閉じた** | 受理機構は健全 |
+    - 派生: **helper が dialog へ PostMessage する場合、message は trigger に限る**（`WM_COMMAND` は clipboard/EDIT を読むだけ）
+      → **inbox file が唯一の carrier**。peer bd 殿へ回答済み。
+  - **訂正**: §51 §4-2 / arm 22g の「子ボタンの `BM_CLICK` は dialog の loop に載らない」は **現状 origin/main では誤り**。
+    実測では dispatch される（`GetMessageW(hwnd=dialog)` は子ウィンドウの message も取得する）。
+    あの run で OK が効かなかったのは BM_CLICK が落ちたためではなく、**貼り付けた URL の state 不一致で guest が棄却した**ため
+    （`disconnect.loginFailed … Error Code: Pufferfish`）。 messaging 落ちと guest 側の棄却を混同していた。
+  - 報告 pair §55: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_PROTOCOL_REDIRECT_CONFIRMATION.md`（byte-identical, sha256 `010d74b02f3324e2…`）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-protocol-redirect-confirmation.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。peer bd 殿の alpha7 で。
+     flow: Sign in → 既定ブラウザで MSA ログイン → consent ページの「続行」→ **ブラウザが client を起動**（protocol handler）→
+     自動受理 → token.srf 200 → user.auth → xsts → ゲーム起動。ブラウザが「このプログラムを開きますか?」と出たら許可。
+  2. §5 の訂正を §51/arm 22g の記述へ反映する（該当ファイルの更新は持ち主 lane のため報告のみ）。
+  3. release notes に 1 行: helper instance が **ユーザーの clipboard を上書きする**（手動 fallback 用の意図的な挙動）。
+- **詰まっている点**:
+  - **本物の MSA OAuth code が 1 本無い**（human 必須）。host 段は計測し尽くしている。
+  - ブラウザが custom scheme への遷移をどう見せるか（アドレスバーに残る / エラーページ）は user 実機で確認するまで不明。
+    判定材料: client ログの `redirect protocol: ms-xal-…` / `redirect inbox: …` と dialog の status Static。
