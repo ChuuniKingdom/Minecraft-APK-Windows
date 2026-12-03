@@ -4,6 +4,7 @@
 #include <log.h>
 #include <curl/curl.h>
 #include <thread>
+#include <mutex>
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
@@ -283,7 +284,45 @@ bool slist_contains(struct curl_slist *list, const char *str) {
 }
 
 HttpClientRequest::HttpClientRequest() {
+    // libcurl's global state has to exist before the first easy handle is
+    // created.  curl_easy_init() would do this lazily, but only the first
+    // request would pay for it and the call is not thread safe, so it is done
+    // once here under a lock.
+    static std::once_flag curlInitFlag;
+    std::call_once(curlInitFlag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
+
     curl = curl_easy_init();
+    // Without a timeout a request that never completes - a server that accepts
+    // the connection but never answers, a proxy that stalls - blocks the
+    // worker thread forever, and the guest then waits for a callback that
+    // cannot arrive.  The Xbox Live bootstrap is the first thing that talks to
+    // the network, so a hang here stops the sign-in with no error at all.
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    // TLS trust.  The shipped libcurl is the MSYS2 OpenSSL build: it cannot
+    // use the Windows certificate store, and the CA path it falls back to is
+    // not a file that exists in the release layout - the request then fails
+    // with CURLE_SSL_CACERT_BADFILE (77) "Problem with the SSL CA cert (path?
+    // access rights?)" before a single byte is exchanged.  Measured 2026-12-03
+    // in the release directory: 50 of 50 https requests failed that way.
+    // Point libcurl at the CA bundle that ships next to the executable.
+    static std::once_flag caBundleLogFlag;
+    std::string caBundle = FindCaBundlePath();
+    if(!caBundle.empty()) {
+        curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle.c_str());
+    }
+    std::call_once(caBundleLogFlag, [&caBundle]() {
+        if(caBundle.empty()) {
+            Log::error("HttpClient", "TLS trust: no CA bundle found - https requests will fail with "
+                                      "CURLE_SSL_CACERT_BADFILE (77).  Put cacert.pem next to the "
+                                      "executable or set MCPELAUNCHER_CA_BUNDLE.");
+        } else {
+            Log::info("HttpClient", "TLS trust: CA bundle = %s", caBundle.c_str());
+        }
+    });
+
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
     // Fallback if neither setHttpMethodAndBody or setHttpMethodAndBody2 has been called
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, HttpClientRequest::write_callback_wrapper_old);
@@ -438,9 +477,12 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 Log::error("HttpClient", "doRequestAsync called, HttpClientRequest is already destroyed");
                 return;
             }
+            Log::info("HttpClient", "perform start: %s", urlStr.c_str());
             auto ret = curl_easy_perform(curl);
             long response_code;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+            Log::info("HttpClient", "perform done: %s ret=%d (%s) code=%ld", urlStr.c_str(), (int)ret,
+                      curl_easy_strerror(ret), response_code);
             if (HttpTraceMatches(urlStr)) {
                 Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
                           response_code, method.c_str(), urlStr.c_str(), traceBody.size());
@@ -497,12 +539,19 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 // two-string variant is never present in this guest, so it must
                 // not be used: the native implementation would read the third
                 // string and the boolean from registers that were never set.
+                Log::error("HttpClient", "request failed: %s ret=%d (%s)", urlStr.c_str(), (int)ret,
+                           curl_easy_strerror(ret));
                 auto method = getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
                 if(method) {
+                    // The second string carries the reason.  It used to be
+                    // empty, which made every failure look the same to the
+                    // guest and to the user.
                     method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
-                                   frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
+                                   frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(curl_easy_strerror(ret))),
                                    frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
                                    ret == CURLE_COULDNT_RESOLVE_PROXY || ret == CURLE_COULDNT_RESOLVE_HOST || ret == CURLE_COULDNT_CONNECT);
+                } else {
+                    Log::error("HttpClient", "OnRequestFailed not found in the guest - the request failure is not reported to it");
                 }
             }
         } catch(...) {

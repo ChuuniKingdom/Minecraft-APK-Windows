@@ -23,3 +23,9 @@ static inline void trim(std::string &s) {
 
 bool ReadEnvFlag(const char *name, bool def = false);
 int ReadEnvInt(const char *name, int def = 0);
+
+// Path of the CA bundle to use when verifying TLS server certificates, or an
+// empty string when none could be found.  Every libcurl easy handle in this
+// client has to be pointed at it explicitly - see util.cpp for why, and for
+// the search order.
+std::string FindCaBundlePath();

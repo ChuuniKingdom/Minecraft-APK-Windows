@@ -130,10 +130,20 @@ try {
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
 
+    # TLS trust.  The shipped libcurl is the MSYS2 OpenSSL build: it cannot
+    # use the Windows certificate store and its compiled-in CA path does not
+    # exist on a normal machine, so without this file every https:// request
+    # fails with CURLE_PEER_FAILED_VERIFICATION (77) and the Xbox Live
+    # sign-in never reaches the network.  The client looks for cacert.pem next
+    # to the executable.
+    $caBundle = Join-Path $here 'cacert.pem'
+    if (-not (Test-Path $caBundle)) { throw "CA bundle missing: $caBundle" }
+    Copy-Item $caBundle $stage
+
     # Runtime manifest: the launcher checks every file in it before starting,
     # so a partially extracted zip is reported in plain Japanese instead of a
     # Windows "X.dll was not found" dialog.
-    $manifestFiles = @($dllList) + @('bridge.so', 'bridge-libc.so')
+    $manifestFiles = @($dllList) + @('bridge.so', 'bridge-libc.so', 'cacert.pem')
     Set-Content -Path (Join-Path $stage 'runtime-dlls.txt') -Encoding ascii -Value ($manifestFiles -join "`r`n")
     Write-Host ("runtime manifest: {0} files" -f $manifestFiles.Count)
 

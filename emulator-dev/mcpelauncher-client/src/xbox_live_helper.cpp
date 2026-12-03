@@ -2,8 +2,14 @@
 #include <EnvPathUtil.h>
 #include <mcpelauncher/path_helper.h>
 #include <mcpelauncher/minecraft_version.h>
+#include <curl/curl.h>
+// <curl/curl.h> drags in the mingw rpc.h, which defines "interface" as a
+// macro for the COM headers.  The fake-jni headers use "interface" as a
+// parameter name, so the macro has to go before they are parsed.
+#undef interface
 #include "xbox_live_helper.h"
 #include "jni/xbox_live.h"
+#include "util.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -37,6 +43,7 @@ static void mkdirRecursive(const std::string& path) {
 #include <msa/legacy_token.h>
 #include <msa/token.h>
 #include <msa/compact_token.h>
+#include <msa/network/curl.h>
 #include "xal_webview_factory.h"
 #else
 #include <simpleipc/client/rpc_call.h>
@@ -67,6 +74,18 @@ XboxLiveHelper::XboxLiveHelper()
     : launcher(findMsa()), triedToCreateClient(false)
 #endif
 {
+#ifdef MCPELAUNCHER_NO_DAEMON
+    // The MSA library creates its own libcurl handles and hands every one of
+    // them to this hook right before the request goes out.  Without a CA
+    // bundle those requests fail with CURLE_SSL_CACERT_BADFILE (77), so the
+    // sign-in flow dies before it can reach user.auth.xboxlive.com.
+    msa::network::CURLManager::setCurlInitHook([](CURL *curl) {
+        std::string caBundle = FindCaBundlePath();
+        if(!caBundle.empty()) {
+            curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle.c_str());
+        }
+    });
+#endif
 }
 
 msa::client::ServiceClient* XboxLiveHelper::getMsaClientOrNull() {
