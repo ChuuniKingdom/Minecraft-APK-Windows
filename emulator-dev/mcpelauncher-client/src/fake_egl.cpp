@@ -158,7 +158,10 @@ void *eglGetProcAddressForGuest(const char *name) {
     auto it = guestProcOverrides.find(name);
     if(it != guestProcOverrides.end())
         return it->second;
-    return resolveGuestGLSymbol(name, eglGetProcAddress(name));
+    void *host = eglGetProcAddress(name);
+    void *resolved = resolveGuestGLSymbol(name, host);
+    Log::trace("FakeEGL", "guest GL resolve %-42s host=%p resolved=%p", name, host, resolved);
+    return resolved;
 }
 
 MCPE_CLIENT_GUEST_ABI void *eglGetProcAddressGuest(const char *name) {

@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <log.h>
+
 #include <cstdio>
 #include <string>
 
@@ -156,12 +158,15 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             if(prefixPos != std::wstring::npos) {
                 instructionText.replace(prefixPos, 2, state->prefix);
             }
-            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 16, 12, kDialogWidth - 32, 60, 0);
+            // The instruction text needs four lines; the label is given enough
+            // room for them, otherwise the last line is clipped by the edit
+            // control below it.
+            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 16, 10, kDialogWidth - 32, 78, 0);
             (void) label;
 
-            state->edit = makeControl(L"EDIT", L"", ES_AUTOHSCROLL, 16, 80, kDialogWidth - 32, 26, 0);
+            state->edit = makeControl(L"EDIT", L"", ES_AUTOHSCROLL, 16, 92, kDialogWidth - 32, 26, 0);
 
-            state->status = makeControl(L"STATIC", L"Waiting for the final URL...", 0, 16, 114, kDialogWidth - 32, 34, 0);
+            state->status = makeControl(L"STATIC", L"Waiting for the final URL...", 0, 16, 126, kDialogWidth - 32, 30, 0);
 
             makeControl(L"BUTTON", L"Paste from clipboard", BS_PUSHBUTTON, 16, 160, 180, 30, kIdPaste);
             makeControl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON, kDialogWidth - 250, 160, 110, 30, kIdOk);
@@ -276,9 +281,17 @@ bool XalWebViewWindows::openInDefaultBrowser(const std::string& url) {
 }
 
 std::string XalWebViewWindows::show(std::string starturl, std::string endurlprefix) {
+    // The sign-in URL carries the OAuth parameters of the authorize request
+    // (client id, code challenge, redirect uri).  They are not secrets, but
+    // the URL is long, so only its head is printed.
+    Log::info("XalWebViewWin32", "opening the sign-in page in the default browser: %s%s",
+              starturl.substr(0, 120).c_str(), starturl.size() > 120 ? "..." : "");
+    Log::info("XalWebViewWin32", "waiting for a redirect URL that starts with: %s", endurlprefix.c_str());
+
     if(!openInDefaultBrowser(starturl)) {
         MessageBoxW(nullptr, L"The sign-in page could not be opened in a browser.", L"Microsoft sign-in",
                     MB_OK | MB_ICONERROR);
+        Log::error("XalWebViewWin32", "the default browser refused the sign-in URL");
         return std::string();
     }
 
@@ -341,9 +354,12 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
     }
 
     if(!state.accepted) {
+        Log::warn("XalWebViewWin32", "the sign-in dialog was closed without a redirect URL");
         return std::string();
     }
-    return normalizeUrl(state.result, endurlprefix);
+    std::string normalized = normalizeUrl(state.result, endurlprefix);
+    Log::info("XalWebViewWin32", "the redirect URL was accepted (%zu chars)", normalized.size());
+    return normalized;
 }
 
 #else  // !_WIN32
