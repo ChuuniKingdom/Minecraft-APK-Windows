@@ -29,7 +29,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件）。**2026-12-03 に既定を反転** — `MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` では **stub せず guest 自身の XAL スタックを初期化**します（MSA エラーコードも upstream 値に統一） |
-| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → 貼り付けた redirect URL を `urlOperationSucceeded` で guest へ返す。残りは**本物の Microsoft アカウントによる人間ログインだけ**（issue #30） |
+| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → redirect URL を `urlOperationSucceeded` で guest へ返す。**`v0.1.0-alpha7` 以降はブラウザのリダイレクトが protocol handler 経由で自動で戻る（コピペ不要）**。**出荷 zip の release 配置でも全段実測**（`arg-proto-rel7` / §57: https 52 件すべて `ret=0`、`ret=77` 0 件、exit 0）。残りは**本物の Microsoft アカウントによる人間ログインだけ**（issue #30） |
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
@@ -37,9 +37,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v0.1.0-alpha6`**（下の「推奨」節に詳細）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha6
-> → asset **`minecraft-apk-windows-v0.1.0-alpha6.zip`** をダウンロード
+> **⬇ ダウンロード**: **`v0.1.0-alpha7`**（下の「推奨」節に詳細）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha7
+> → asset **`minecraft-apk-windows-v0.1.0-alpha7.zip`** をダウンロード
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -62,7 +62,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v0.1.0-alpha6` の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v0.1.0-alpha7` の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
@@ -128,7 +128,29 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **推奨: `v0.1.0-alpha6`**（tag `v0.1.0-alpha6`、origin/main `0e7b40e` からの release ビルド —
+- **推奨: `v0.1.0-alpha7`**（tag `v0.1.0-alpha7`、origin/main `6bc7850` からの release ビルド —
+  **サインインのリダイレクトが自動でクライアントに戻ります**（Windows の `ms-xal-…://` プロトコルハンドラを
+  登録。ブラウザで MSA ログインして「続行」を押すと、URL をコピペしなくてもダイアログが自動で受理して閉じ、
+  `urlOperationSucceeded` → トークン交換まで進む）＋ **alpha6 の CA バンドル同梱**。
+  §54/§56/§57）— 初学者向け beginner zip（alpha6 と同じ 32 エントリ）。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha7.zip`**（9,597,931 B /
+    sha256 `a8b3cf0da359e71f8cf828fef65c19e8e7d5bb971dbe544097554088cd6fca1e`、asset id 826257976 /
+    release id 467438902。API から再ダウンロードして byte 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `b0f7117ebbc0139257cbf85eb116dfa5d9c6fc207f3f5e6ff8a81f1f27de45be`（stripped, 7,899,136 B）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha7
+  - **alpha6 との差分**: 同梱の `README-はじめにお読みください.txt` だけを更新（サインイン手順を実測どおりに /
+    `cacert.pem` 抜け〈解凍漏れ〉時の復旧手順を追加）。**他 31 エントリは alpha6 と同じ exe・DLL・`cacert.pem`**。
+  - **サインイン実測（この出荷 zip を展開した exe を release 配置で実行、`arg-proto-rel7` / §57）**:
+    `Sign in`（client 座標 27,375）→ sisu **200** → 既定ブラウザ起動 → 「Microsoft sign-in」ダイアログ
+    （prefix `ms-xal-0000000048183522://auth`）→ **protocol handler が shell 経由でリダイレクトを受信** →
+    inbox → ダイアログが自動受理して自動閉 → `the redirect URL was accepted (141 chars)` →
+    `urlOperationSucceeded delivered (op=1713471668844)` → `login.live.com/oauth20_token.srf` へ token 交換 POST
+    （400 invalid_grant = 合成 code の正しい拒否）。**手動コピペは 0 回**。
+  - **TLS 実測（release 配置・本 zip）**: request **52 本すべて `ret=0`** / HTTP 200 **51 本** /
+    HTTP 400 **1 本** / **`ret=77` 0 件** / AV 0 件 / guest abort 0 件 / client exit code 0。
+    sign-in 終了後に HKCU の handler key と inbox ファイルは自動削除（`2012942`）。
+  - 残るのは **本物の MSA ログイン 1 本**（実 code が取れれば XSTS 200 が出て完了。issue #30）
+- **従来版: `v0.1.0-alpha6`**（tag `v0.1.0-alpha6`、origin/main `0e7b40e` からの release ビルド —
   **Microsoft サインイン対応**: XalInitialize の既定を反転（`MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` で
   guest 自身の XAL スタックを初期化。MSA エラーコードを upstream 値に統一）、**guest GL import table を
   guest ABI（SysV）型付き forwarder へ修正**（`8508e19`：旧来は Win64 の生ポインタを渡していて引数が
@@ -824,7 +846,8 @@ RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the pr
 そのまま `Minecraft-Windows.bat` を起動すれば sign-in できます。環境変数を設定する必要はありません）。
 port 側のチェーンは、ブラウザ leg まで実測で確認済みです。
 
-実測したログの流れ（`acc-arg-alpha6-asset2` / 出荷 zip 展開後の `acc-paste-paste-alpha6-zip`）:
+実測したログの流れ（alpha6: `acc-arg-alpha6-asset2` / 出荷 zip 展開後の `acc-paste-paste-alpha6-zip`、
+alpha7: 出荷 zip 展開後の `arg-proto-rel7` / §57）:
 
 ```
 [CorePatches] Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack
@@ -832,9 +855,10 @@ port 側のチェーンは、ブラウザ leg まで実測で確認済みです�
 Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 B / MsaOauthRedirect）
 [XalWebViewWin32] opening the sign-in page in the default browser: https://login.live.com/...
 [XalWebViewWin32] waiting for a redirect URL that starts with: ms-xal-0000000048183522://auth
-→ 「Microsoft sign-in」ダイアログが出る → URL を貼り付けて OK
-[XalWebViewWin32] the redirect URL was accepted (141 chars)
-[XalWebView] urlOperationSucceeded delivered (op=1532447486972)
+→ 「Microsoft sign-in」ダイアログが出る
+→ alpha7 以降: ブラウザのリダイレクトが protocol handler 経由で自動で戻る（コピペ不要）
+   [XalWebViewWin32] the redirect URL was accepted (141 chars)
+   [XalWebView] urlOperationSucceeded delivered (op=1713471668844)
 → guest が login.live.com/oauth20_token.srf へ code + PKCE を送って token 交換
 ```
 
@@ -844,9 +868,11 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
 
 1. 起動画面の **Sign in** を選ぶ
 2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
-3. ログイン後、ブラウザのアドレス欄が `ms-xal-0000000048183522://auth?code=...&state=...` になるので、
-   **URL 全体をコピー**する
-4. 出现的ダイアログに貼り付けて **OK** を押す
+   （同意画面が出たら「続行」）
+3. ブラウザが `ms-xal-0000000048183522://auth?code=...&state=...` に戻そうとしたら、
+   **alpha7 以降はそのまま OK**（ダイアログが自動で受理して閉じます。コピペは不要）
+4. 自動で取り込まれなかった場合だけ、アドレス欄の **URL 全体**をコピーして、
+   表示されるダイアログに貼り付け **OK** を押す
    （クリップボードに URL があると自動で読み取って「Press OK to continue」と出ます）
 
 - `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却し、
