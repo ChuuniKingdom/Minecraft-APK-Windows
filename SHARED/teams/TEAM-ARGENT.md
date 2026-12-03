@@ -1090,7 +1090,7 @@
     `BigInteger.toByteArray()` を 32 バイトバッファへ詰めて `Base64.encodeToString(buf, off, 32, 11)`
     （NO_PADDING|NO_WRAP|URL_SAFE）を呼ぶ ⇒ **座標は常に 32 バイト / base64url 43 文字**。
     移植の `jni/ecdsa.cpp` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
-    上位バイト 0x80 未満の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+    上位バイト **0x00（値 < 2^248、約 1/256 の鍵）** の座標が **31 バイト（42 文字）** になっていた（契約違反）。
   - 実測: 全 arm の device.auth で **31 バイト x の 1 件（arm 12 req#1）だけが 403**、32 バイト x は 200。
     arm 15（bare Id + 32B x → 200）により「Id の波括弧が原因」説は棄却。
   - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**（SHA-256 → base64url が本文の
@@ -1101,6 +1101,11 @@
     コンパイル確認（実ビルド同一 flags で `-fsyntax-only`）exit=0。
   - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
     鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
+  - 座標エンコードの独立チェック: `emulator-dev/mcpelauncher-client/tools/ecdsa_coordinate_check.cpp`
+    （DEX 再現 vs padded vs 旧の最小長。CMake 未登録の単体チェック）。
+    実測 2000 鍵 = 4000 座標: 旧経路 **14/4000 = 0.35% で 42 文字**、新経路 **4000/4000 で 43 文字**、
+    DEX 再現と byte 一致 ⇒ `RESULT: PASS`。**「上位バイト 0x80 未満」は誤記**（正しくは 0x00 / 約 1/256）で
+    あったため、`jni/ecdsa.cpp` コメント・§39 レポート pair・台帳・BOARD の文言を訂正。
 - **次にやること**: padded 座標で device.auth 200 を確認する arm（今回は peer の arm 走査中につき
   CPU 負荷回避で build/arm 未実施）。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
 - **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
