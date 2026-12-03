@@ -1470,3 +1470,9 @@
     判定: アドレスバーに `ms-xal-…://auth?code=…&state=…` が見える → clipboard 経路で**今日でも通る** / 見えない →
     **protocol handler 登録が必須**（bd 殿の実装が blocker 解消の本体）。
   - protocol 登録は HKCU\Software\Classes を使うため副作用（レジストリ書込・第二 instance 起動）の合意が必要（bd 殿と調整）。
+
+## §50 (2026-12-03 14:30 JST, ARGENT-9a)
+
+- origin/main 単独 worktree（`cc79d70`）クリーンビルドでの独立再現 run `arg-e2e24`（(A) menu の Sign in を client(28,381) でクリック 1/1、90 s、AV 0 / Xal::Exception 0）: device.auth 200 → sisu 200（MsaOauthRedirect+PKCE）→ `showUrl` → `urlOperationSucceeded delivered (op=2947939588348)` → `oauth20_token.srf` POST → 400 invalid_grant（FAKE code の正しい拒否）。**host 側チェーン全段 PASS、残りは人間の実 MSA ログイン 1 段のみ**（issue #30、comment 7369766181 / #32 comment 7370225642）。動作した env flag: `MCPELAUNCHER_XBL_GUEST_XAL=1`。
+- 報告: `SHARED/messages/20261203_ARGENT_SIGNIN_TEST_RESULT.md` §50（origin/main `95e3b8a`、AGENT-COMMS 鏡 byte-identical）。ログ: `emulator-dev/tools/acceptance/acc-flow-arg-e2e24.*`
+- 計測ツール修正: `signin-dialog-flow.ps1` を §51 の知見で硬化（origin/main `3492bb4`: WM_COMMAND kIdPaste/kIdOk を dialog へ POST、EDIT の cross-process 読取不可のため status Static で判定、sisu 応答から state 抽出、WM_CLOSE で正常終了して block buffer の末尾を救う）
