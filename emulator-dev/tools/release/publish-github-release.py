@@ -63,11 +63,24 @@ def get_token():
     sys.exit("could not read a token from git credential fill")
 
 
+class _RedirectWithoutToken(urllib.request.HTTPRedirectHandler):
+    """Do not hand the API token to the CDN host an asset download redirects to."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = urllib.request.HTTPRedirectHandler.redirect_request(
+            self, req, fp, code, msg, headers, newurl
+        )
+        if new is not None:
+            new.remove_header("Authorization")
+        return new
+
+
 class GitHub:
     def __init__(self, token, owner, repo):
         self.token = token
         self.owner = owner
         self.repo = repo
+        self.opener = urllib.request.build_opener(_RedirectWithoutToken)
         self.headers = {
             "Authorization": "Bearer " + token,
             "Accept": "application/vnd.github+json",
@@ -81,7 +94,7 @@ class GitHub:
             headers.update(extra_headers)
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req) as resp:
+            with self.opener.open(req) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as err:
             return err.code, err.read()

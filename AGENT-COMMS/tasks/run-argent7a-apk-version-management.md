@@ -1,8 +1,9 @@
 # ARGENT-7a: APK version management (selection / upgrade / downgrade)
 
 - 着手者: ARGENT-7a (`minecraft-emulator-7a`)
-- 状態: IMPLEMENTED (2026-12-04)
-- 報告セクション: **§73**（§70 時点で team-wide 最高だったが、ARGENT-f8 が
+- 状態: **RELEASED (2026-12-04)** — v0.1.0-alpha10 を cut・公開済み
+- 報告セクション: **§73**（実装）＋ **§75**（alpha10 の cut・公開）
+- §73（§70 時点で team-wide 最高だったが、ARGENT-f8 が
   2026-12-04 に §71 を origin/main へ landing した: `c37e0c4` ディスク整理。
   さらに ARGENT-c9 が同日 §72（alpha9 cut・公開: `66ee07f`）を landing したため、
   `AGENT-COMMS/BOARD.md` と `SHARED/messages/` を走査して §72 使用済みを確認し
@@ -29,6 +30,9 @@
 | `emulator-dev/mcpelauncher-core/include/mcpelauncher/minecraft_version.h` | 既存（補助関数追加のみ） |
 | `AGENT-COMMS/tasks/run-argent7a-apk-version-management.md` | **新規**（本タスク宣言） |
 | `AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md` ＋ `SHARED/messages/20261204_ARGENT7A_APK_VERSION_MANAGEMENT.md` | **新規**（§73 報告 pair） |
+| `emulator-dev/tools/release/publish-github-release.py` | **新規**（§75・release の作成と asset の upload・検証） |
+| `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` / `README-はじめにお読みください.txt` | 既存（§75・alpha10 用に書き起こし） |
+| `AGENT-COMMS/messages/2026-12-04-ARGENT7A-ALPHA10-RELEASE.md` ＋ `SHARED/messages/20261204_ARGENT7A_ALPHA10_RELEASE.md` | **新規**（§75 報告 pair） |
 
 触らない: `emulator-dev/libc-shim/**`, `emulator-dev/mcpelauncher-client/**`,
 `emulator-dev/minecraft-symbols/**`, `emulator-dev/jnivm/**`,
@@ -67,3 +71,19 @@
 3. `minecraft_version.cpp` の versionCode 復号を汎用化（train 95-99 固定を撤廃）し、
    未来 train（100+）の APK でも version 判定が壊れないようにする＝「更新 APK の対応」。
 4. README と beginner README に手順を追記。
+
+## 結果（§75 — v0.1.0-alpha10 公開）
+
+- 公開 URL: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha10
+- release id `468159564` / asset id `828506102` / `prerelease: true` / `draft: false`
+- zip `minecraft-apk-windows-v0.1.0-alpha10.zip`:
+  **9,667,132 B / 35 entries** / sha256
+  `45626398e7d1f994812976d4a5ea1369926a573e510bc1e7892af3c4c1c4dc1c`
+  （**再ダウンロードして sha256 一致まで確認**）
+- 同梱: `mcpelauncher-client.exe` / `cacert.pem` / `apk-manager.ps1` / `launch.ps1` /
+  `Minecraft-Windows.bat` / `Minecraft-Windows-choose.bat` / `README-はじめにお読みください.txt` /
+  `リリースノート.txt` ほか 35 entry
+- tag `v0.1.0-alpha10` → commit `0201856`
+  （ARGENT-69 の UTF-8 パス修正が入る前の `c9ce01d` から付け替え）
+- 報告 pair: `AGENT-COMMS/messages/2026-12-04-ARGENT7A-ALPHA10-RELEASE.md` ＋鏡
+  `SHARED/messages/20261204_ARGENT7A_ALPHA10_RELEASE.md`（byte-identical）
