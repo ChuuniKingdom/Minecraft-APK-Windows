@@ -1663,3 +1663,10 @@
 - **次にやること**: issue #30 を close。実 MSA ログイン 1 本は別トラック。
 - **詰まっている点**: この guest は `nativePlayIntegrityComplete` を export していないため completion callback は発火不可。port はガード付きで対応済み。
 - 報告 pair §66: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_FIX_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-pi\emulator-dev\tools\acceptance\acc-arg-pi-6e.{verdict,out,err}.txt`
+
+## §67 (2026-12-03 18:11–18:25 JST, session minecraft-emulator-9a) — issue #30 Play Integrity 続報: 両 integrity native は登録済み、`nativePlayIntegrityComplete` は guest 不在で無害、sign-in chain は integrity 無しで token POST まで到達
+
+- **やったこと**: 静的 grep（全 `classes*.dex` + 全 `.so` で `nativePlayIntegrityComplete` **0 件**）＋ probe run `arge2e58`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1` 60 s: `token_patched=1 error_patched=1`）＋ §55 E2E との統合で 6d 殿の主張を検証: 「`nativeSetIntegrityTokenErrorMessage` 未登録」は **stale**（6532284 で登録済み、`jni_support.cpp:221`、runtime でも fn 付き RegisterNatives 行）／「`nativePlayIntegrityComplete` 未呼び出し」は正しいが **無害**（呼び手が guest 内に不在、毎起動1行の非致命 `Missing native symbol` のみ）／「sign-in 失敗の原因」は token.srf までの範囲で **否定**（§55: integrity 無しで sisu 200 → redirect 受理 → `urlOperationSucceeded` → token.srf POST 400）。現状の `requestIntegrityToken` は `nativeSetIntegrityToken(createUUID())`（`main_activity.cpp:203-207`）で偽 36 桁 UUID を渡すが `device.auth` は HTTP 200。peer 04 殿の §61（公開 exe での tracer 実測 `error_patched=2`）とも独立に一致。
+- **次にやること**: issue #30 へ §67 をコメント、6d 殿へ SendMessage で証拠共有。§59 の「requestIntegrityToken を error パスへ寄せる」案は **非推奨**（error native は `GameActivity_finish` に繋がり sign-in を止めうるため現状維持が安全）。stale 記述は報告のみ: `fake_looper.cpp:95-103` / `libc-shim/win32/jni_native_trace.h:1-18`。
+- **詰まっている点**: `token.srf` 200 以降（user.auth → XSTS → services）は実 MSA code（human のみ、#30）が無いと検証不可。そこが唯一の残領域。
+- 報告 pair §67: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-EVIDENCE-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAY_INTEGRITY_EVIDENCE_9A.md`（byte-identical）。証跡: `%TEMP%\argent-e2e2\emulator-dev\tools\acceptance\acc-trace-arge2e58.{out,err}.txt`
