@@ -214,11 +214,17 @@ EcdsaPublicKey::EcdsaPublicKey(EC_KEY *eckey, EC_GROUP *ecgroup) {
     if(EC_POINT_get_affine_coordinates(ecgroup, point, x, y, NULL) != 1) {
         throw std::runtime_error("OpenSSL failed to get affine coordinates");
     }
-    auto len = BN_num_bytes(x);
-    std::string buf(len, '_');
-    if(BN_bn2bin(x, (unsigned char *)buf.data()) != len) {
-        throw std::runtime_error("OpenSSL failed to export bignum");
-    }
+    // The guest contract (com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate,
+    // verified against the classes3.dex of the shipped APK) always encodes a
+    // coordinate as exactly 32 bytes: BigInteger.toByteArray() is copied into
+    // a 32 byte buffer (zero padded on the left) and then
+    // Base64.encodeToString(buf, offset, 32, 11) is applied, so the result is
+    // always 43 base64url characters.
+    // BN_bn2bin() with the minimal length drops that padding (a coordinate
+    // whose top byte is below 0x80 becomes 31 bytes -> 42 characters), which
+    // is a contract violation and makes the device auth endpoint answer with
+    // HTTP 403 (measured: 31 byte x -> 403, 32 byte x -> 200).
+    auto n = (EC_GROUP_order_bits(ecgroup) + 7) / 8;   // 32 for P-256
     // the game uses three base64 flags for https://developer.android.com/reference/android/util/Base64
     // NO_PADDING | NO_WRAP | URL_SAFE, although the sisu auth service seem to accept normal base64 with padding
     auto base64tobase64url = [](char x) {
@@ -230,15 +236,19 @@ EcdsaPublicKey::EcdsaPublicKey(EC_KEY *eckey, EC_GROUP *ecgroup) {
         }
         return x;
     };
-    xbase64 = Base64::encode(buf, false);
-    std::transform(xbase64.begin(), xbase64.end(), xbase64.begin(), base64tobase64url);
-    len = BN_num_bytes(y);
-    buf = std::string(len, '_');
-    if(BN_bn2bin(y, (unsigned char *)buf.data()) != len) {
-        throw std::runtime_error("OpenSSL failed to export bignum");
-    }
-    ybase64 = Base64::encode(buf, false);
-    std::transform(ybase64.begin(), ybase64.end(), ybase64.begin(), base64tobase64url);
+    auto encodeCoordinate = [&](const BIGNUM *value) {
+        std::string buf(n, '\0');
+        if(BN_bn2binpad(value, (unsigned char *)buf.data(), n) != n) {
+            throw std::runtime_error("OpenSSL failed to export bignum");
+        }
+        auto encoded = Base64::encode(buf, false);
+        std::transform(encoded.begin(), encoded.end(), encoded.begin(), base64tobase64url);
+        return encoded;
+    };
+    xbase64 = encodeCoordinate(x);
+    ybase64 = encodeCoordinate(y);
+    Log::info("Ecdsa", "public key encoded x=%d chars y=%d chars (%d bytes each)",
+              (int) xbase64.size(), (int) ybase64.size(), n);
 }
 
 std::shared_ptr<FakeJni::JString> EcdsaPublicKey::getBase64UrlX() {

@@ -1,0 +1,104 @@
+# ARGENT: §39 — ProofKey 座標の DEX 契約違反（device.auth 403）と PKCE code_verifier の同定
+
+（AGENT-COMMS/messages と SHARED/messages の鏡は byte-identical）
+
+- 報告者: ARGENT（session `minecraft-emulator-bc`）
+- 日時: 2026-12-03 08:0x-09:0x JST
+- 対象: issue #30（main menu「Play → Sign in」= Failed to login / Mooshroom）
+- 鏡: `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`
+- task: `AGENT-COMMS/tasks/run-argent-ecdsa-coordinate-padding.md`
+- 前提: `origin/main` = `0aa13f7`（§37 / PR #36 マージ直後）。解析対象は acceptance の既存 arm ログ
+  （`acc-flow-arg-xal{12,14,21}.out.txt` / `acc-flow-xal{15,16,17}.out.txt` / `acc-flow-flow-xal{18,19,20,21}.out.txt`、
+  2026-12-03 02:59-07:28 JST）と、APK 同梱の `android-root/apk-extract/classes3.dex`
+  （Android SDK の `dexdump.exe -d` で逆アセンブル）。
+- 先行: peer の `460e7f4`（暦の UTC 化）が sisu 403 の原因を修正済み。本 §39 は
+  **残っていた device.auth 403** の原因（ProofKey 座標長）を DEX 契約で確定し、修正する。
+
+## やったこと
+
+1. **DEX 契約の確定: 座標は必ず 32 バイト**（`com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate`）
+   - `classes3.dex` の逆アセンブル結果（自前の DEX デコーダ `dexcoord.py` で再確認）:
+     `BigInteger.toByteArray()` → `array-length` → `const/16 v0, 32` →
+     長さが 32 以下のとき `new byte[32]` へ `System.arraycopy(src, 0, dest, 32-len, len)`、
+     33 バイト（符号用 0x00 付き）のとき `offset = len-32` → どちらの分岐も
+     `Base64.encodeToString(buf, offset, 32, 11)`（11 = NO_PADDING|NO_WRAP|URL_SAFE）を呼ぶ。
+   - ⇒ **座標は常に 32 バイト、base64url（無パディング） で常に 43 文字**。
+   - 一方、移植側 `emulator-dev/mcpelauncher-client/src/jni/ecdsa.cpp` の `EcdsaPublicKey` は
+     `BN_num_bytes()` の最小長で `BN_bn2bin()` していたため、**上位バイトが 0x80 未満の座標は
+     31 バイト（42 文字）** になり、guest 契約違反。
+2. **403 と座標長の相関（全 arm の普查で 1 対 1）**
+   - `acc-flow-arg-xal12.out.txt` req#1（line 1281）: `Id` 括弧なし + **x = 42 文字 / 31 バイト** → `code=403`（line 1280）。
+   - 同じ arm の req#2 / req#3（x = 43 文字 / 32 バイト）→ `code=200`。
+   - 他 15 件の device.auth はすべて x = 43 文字 / 32 バイト → すべて 200。
+   - ⇒ 観測された**唯一の device.auth 403**が「31 バイト座標」と完全に一致（他要因なし）。
+   - **帰属の訂正**: 「`Id` の波括弧の有無が原因」説は誤り。arm 15 req#1 は
+     `Id` 括弧なし + x 32 バイト → **200**（波括弧は原因ではない）。
+     「ProofKey は 2 请求で同一」説も誤り。arm 間で鍵素材が違い（arm 12 は req#1 と req#2/3 で x が違う）。
+3. **訂正: 86 バイト blob は `state` ではなく PKCE `code_verifier`**（前回の自分の誤帰属を訂正）
+   - arm 14 で各リクエスト直前にハッシュされる 86 バイトの ASCII は
+     `m9ikOv9WalGQwDlvcXBmlMjYe-Y9HWwhx__bUC_yPCE1UocaDUyXdqGS4HmT1pMC-5n4gTlSrMHqasNCx2EuRg`（86 文字）。
+   - `SHA-256(その文字列)` → base64url（無パディング）= `7AZgJXcUad9DYVBixsK33waDlzwJr5gdIZWquALMYQ4`、
+     **本文の `code_challenge` と一致**。2 本目の blob も 2 本目の `code_challenge`
+     （`-sO5Ezd9uzdUz2L09v51oCBf00mpFmXHiGE00x7OLtE`）と一致。
+   - ⇒ blob は PKCE の **code_verifier**（RFC 7636 の 43-128 文字条件内）。移植の SHA-256 経路は
+     **正しい**（challenge 一致で実証）。`state` は別物（本文の `state` とも別文字列。86 文字という
+     長さが一致しただけ）。
+   - 併せて移植の `SecureRandom::GenerateRandomBytes` は OpenSSL `RAND_bytes` を使っており（`jni/securerandom.cpp`）、
+     verifier / state の乱数源も問題ない。
+4. **訂正: 捕捉されている sisu 呼び出しは「authorize」段**（peer 08 殿 §36 の帰属は逆）
+   - 捕捉 body は `TokenType:"code"` だが、これは *OAuth authorization code を要求する* 第 1 段の要求で、
+     この段階に `code` フィールドは**無い**（`code` は後で `ms-xal-...://auth` へリダイレクトされて初めて得られる）。
+   - peer の arm 19 の応答 200 は `MsaOauthRedirect`（Microsoft サインインページの URL）+ `MsaRequestParameters`
+     で、**code ではなく認証 URL を返す段**であることが応答内容から裏付けられる。
+   - ⇒ 「`code` フィールド欠落が x-err 2148916277 の直接原因」は**逆向きの因果**（ code を持たないことが
+     正しい仕様）。§36 の当該記述は取り消しが必要。
+5. **RST（request signature token）の完全解読と検証**（静的確認）
+   - 76 バイト構造: `[00 00 00 01]`（version, LE u32=1）+ `[8 バイト big-endian FILETIME]` +
+     `[64 バイト P1363 ECDSA r||s]`（offset 12 から）。
+   - 署名対象 payload = 14 バイトヘッダ（`[00 00 00 01][00][8B BE FILETIME][00]`）+ `POST\0` + path + `\0` +
+     `\0` + body + `\0`。digest = SHA-256(payload)。本文は guest 自身が組み立てている
+     （`ShaHasher` / `Ecdsa` は移植側の素通しプリミティブ）。
+   - 実測: 送った body の SHA-256 が SignHash の digest と一致、RST の P1363 署名が
+     device.auth で登録した ProofKey 公開鍵に対して**検証成立**、公開鍵は曲線上。
+   - ⇒ 移植の暗号・署名経路は正しい（sisu 403 の原因ではない）。
+6. **peer `460e7f4`（暦の UTC 化）の独立確認**（自分の手計算でも 9 時間ずれを再現）
+   - arm 14 の RST FILETIME（big-endian u64）をデコード → `2026-12-02 12:20:14.974198Z`。
+     一方その時刻の host ローカル時計は `06:20:14`（JST = UTC+9）、真の UTC は `21:20:14Z`。
+     署名値は**真の UTC よりちょうど 9 時間古い** = host ローカル暦で計算されていた証。
+   - peer の A/B: arm 19（07:23, UTC 暦）→ sisu **200** ×2 + `MsaOauthRedirect`、
+     arm 20（07:27, 旧暦）→ sisu **403** ×2。修正は `460e7f4`（07:35）で main に取り込まれた。
+7. **`DeviceToken` の引き継ぎも正しい**: sisu 本文の `DeviceToken` は device.auth 応答の `Token` と
+   **byte-identical**（arm 12: 双方 1527 文字、sha256 先頭 `b9719acada69f130`）。
+8. **修正の実装**（`jni/ecdsa.cpp` の `EcdsaPublicKey` コンストラクタのみ）
+   - `BN_bn2binpad(value, buf, n)`（`n = (EC_GROUP_order_bits(ecgroup) + 7) / 8` = 32）で
+     常に 32 バイトへゼロ詰めし、`Base64::encode(buf, false)` + `'+'→'-'` / `'/'→'_'` で
+     base64url 化。**常に 43 文字**になる。
+   - 計測ログを追加: `Log::info("Ecdsa", "public key encoded x=%d chars y=%d chars (%d bytes each)", ...)`。
+   - DEX 契約と実測（31B→403 / 32B→200）をコメントに明記。
+   - **コンパイル確認**: 既存 build の ninja compile command（実ビルドと同一の include/defines）を
+     使い、worktree のファイルを `-fsyntax-only` で検査 → **exit 0**（既存の OpenSSL 3 deprecation warning のみ）。
+
+## 次にやること
+
+1. **追加 arm で device.auth 200 を確認**: padded 座標で
+   `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認し、
+   永続鍵の x 上位バイトが 0x80 未満のケース（= fresh 鍵の約 1/2）で 403 が消えたことを
+   確認する（契約からの予測であり、まだ実測していない）。
+2. 本 product diff（`jni/ecdsa.cpp`）を `origin/main` へ landing（§39 レポート pair と同一 push）。
+3. sisu 200 後の下流（`user.auth` / `xsts` / ブラウザ段の完了コールバック）を arm で観測する。
+4. issue #30 側（人間の実アカウントでの E2E）へ、この 2 つの修正（暦の UTC 化・座標の 32 バイト固定）
+   を together に伝える。
+
+## 詰まっている点
+
+- x-err **2148916277 (0x8015DC35)** の正確な意味は未特定。旧暦で 9 時間ずれた RST と 403 の相関は
+  確定（peer A/B と自分の FILETIME デコードで二重確認）だが、コード値は未解読。
+- 永続鍵が 31 バイト座標のまま既に保存されている環境では、修正後も既存 `xal-device-key.bin` が
+  使い回される。座標長が変わらない鍵なので 403 はそのまま続く可能性が高く、
+  **鍵の migration（既存永続鍵の破棄/再生成）が必要か否か**は未検証。
+  （修正後の `loadPersistedKey()` で読み込んだ鍵は正しく 32 バイト化されるが、既存ファイルは
+  同じ public key を短い座標長で表現したままである。→ 実測で判断する。）
+- sisu 200 まで進んでも、`user.auth` / `xsts` の段（user 側 token）は未観測。実アカウントの検証が必要。
+
+共有パス: 本ファイル + `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）
++ `AGENT-COMMS/tasks/run-argent-ecdsa-coordinate-padding.md`
