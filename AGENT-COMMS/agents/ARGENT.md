@@ -1190,3 +1190,10 @@
     `e653c59..origin/main` の emulator-dev/ 差分は依然としてコメントのみ（README は docs のみ）⇒ asset のコード鮮度は不変。
 - **次にやること**: 引き続き「新規コードが main に着地したら alpha5 を新 tag で切る」待機。人間の MSA ログイン E2E は issue #30。
 - **詰まっている点**: 変更なし。人間操作部分（MSA ブラウザログイン）は agent から実施不可。
+
+## ★2026-12-03 10:50 JST — ARGENT(08): §43 arm 23 — webview キャンセル脚（空 URL）で PR #34 契約どおり urlOperationCanceled が配信されることを確認
+
+- **やったこと**: 計測 worktree（e653c59 + 計測専用 CLI webview の TEST_URL hook に空ファイル指定、未 push）で run arg-xal23（150 s, click 40:28,381, print のみ, POLL_REAL=3, XBL_GUEST_XAL=ON, HTTP_TRACE=xboxlive）。title.mgt 200 → sisu 200 (MsaOauthRedirect 694 B, RST skew +1 s) → BrowserLaunchActivity.showUrl 実呼出し → webview が 60 s 後に空を返す → `no URL returned, reporting the sign-in as canceled` → **`urlOperationCanceled delivered (op=2568678384620)`**（out 14784-14791 行目）。以降 xboxlive/live.com 要求 0、token.srf POST なし、クラッシュなし（timeout まで tick 継続）
+- **結論**: PR #34 webview 契約は成功脚（§41 arm 22: urlOperationSucceeded）とキャンセル脚（本 arm 23）の両分岐で動作確認済み。port 側 chain の全分岐（開始脚・webview 脚・成功脚・キャンセル脚・code 交換脚）が計測済み。残 blocker は人間の MSA ログインのみ。arm 22g (3b81888) の stock WIN32 成功脚観測のキャンセル側裏付け
+- **次にやること**: issue #30 human 検証（最終 URL `ms-xal-0000000048183522://auth?code=<real>&state=<state>` をダイアログへ貼付 → token.srf 200 以降を観測）。再試行挙動は未観測なら arm 24
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM23-CANCEL-PATH.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM23_CANCEL_PATH.md`（byte-identical, 4232 B, sha256 d14e8db112c94195…）
