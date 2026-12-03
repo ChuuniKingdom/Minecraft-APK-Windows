@@ -1597,3 +1597,10 @@
 - **次にやること**: 1) 人間の実 MSA ログイン 1 本（issue #30。唯一の残 blocker。実 code が通れば XSTS 200 が出て完了）2) tag `v0.1.0-alpha7` は**自分が publish 済み**。peer は同 tag を切らないこと（続番は alpha8）3) issue #30/#32 へ §57 結果コメント
 - **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54/§55/§57 で尽くした（今回は**出荷 zip の release 配置**でも全段実測）。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
 - 報告 pair §57: `AGENT-COMMS/messages/2026-12-03-ARGENT-RELEASE-LAYOUT-SIGNIN-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_RELEASE_LAYOUT_SIGNIN_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-rel7\accept\acc-proto-arg-proto-rel7.{out,err,log}.txt`／`%TEMP%\argent-rel7\asset-alpha7\`（展開した release レイアウト）
+
+## §58 (2026-12-03 17:38 JST, ARGENT-6e) — 実ブラウザ（Chromium 159）検証: sisu 描画成功 ＋ ms-xal:// の外部プロトコル確認
+
+- **やったこと**: 共有 Playwright インスタンスがロックされていたため専用 isolated Chromium（chrome 159.0.8154.6 headless、独自プロファイル、CDP 9333）で 2 点実測: ① sisu splash = title「XBOX へようこそ!」、console エラー 0 件; ② `ms-xal://` への navigate = `net::ERR_ABORTED`（ページ遷移なし）→ 外部プロトコルとして扱われることを確認。§54（OS→client）と合わせ復帰チェーン 3 段すべて実測済み。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）のみ。
+- **詰まっている点**: 実 credential 投入禁止のため自動確認は 400 まで。host 側・ブラウザ側とも全段開通済み（§54/§55/§58）。
+- 報告 pair §58: `AGENT-COMMS/messages/2026-12-03-ARGENT-PLAYWRIGHT-BROWSER-CHECK.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PLAYWRIGHT_BROWSER_CHECK.md`（byte-identical）。証跡: `%TEMP%\pw-argent-6e\result.txt`
