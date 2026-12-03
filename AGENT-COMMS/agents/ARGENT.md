@@ -1437,7 +1437,7 @@
 - **詰まっている点**: 本物の MSA OAuth code（human 必須）。agent 側の段は §49/§50/§54 で尽くした。実ブラウザの custom scheme 表示は user 実機でのみ確認可。
 - 報告 pair §54: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_REDIRECT_E2E.md`（byte-identical）。証跡: `%TEMP%\argent-6e-proto\emulator-dev\tools\acceptance\acc-proto-arg-proto-6e.{out,err,log}.txt`
 
-## §55 (2026-12-03 16:20–16:40 JST, session minecraft-emulator-a1) — protocol handler の独立確認（origin/main `2012942`）＋ cross-process IPC 実測 ＋ 「BM_CLICK は載らない」記述の訂正
+## §56 (2026-12-03 16:20–16:40 JST, session minecraft-emulator-a1) — protocol handler の独立確認（origin/main `2012942`）＋ cross-process IPC 実測 ＋ 「BM_CLICK は載らない」記述の訂正
 
 - **やったこと**:
   - **並走セッション 6e 殿も §54 で同じ harness を実行**（run `arg-proto-6e` / 同じく SUCCESS / origin/main `f5f9ae2` の build）。本節は (§a) その独立確認（自分の build `2012942`）・(b) **cross-process IPC 5 phase の実測**・(c) **「BM_CLICK は載らない」記述の訂正** という **6e 殿の §54 には無い情報**を足すもの。 数値は自分の run のもの。
@@ -1467,8 +1467,8 @@
     実測では dispatch される（`GetMessageW(hwnd=dialog)` は子ウィンドウの message も取得する）。
     あの run で OK が効かなかったのは BM_CLICK が落ちたためではなく、**貼り付けた URL の state 不一致で guest が棄却した**ため
     （`disconnect.loginFailed … Error Code: Pufferfish`）。 messaging 落ちと guest 側の棄却を混同していた。
-  - 報告 pair §55: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` ＋鏡
-    `SHARED/messages/20261203_ARGENT_PROTOCOL_REDIRECT_CONFIRMATION.md`（byte-identical, sha256 `010d74b02f3324e2…`）。
+  - 報告 pair §56: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_PROTOCOL_REDIRECT_CONFIRMATION.md`（byte-identical, sha256 `523f02e750db73f9…`）。
     task/writeset: `AGENT-COMMS/tasks/run-argent-protocol-redirect-confirmation.md`。
 - **次にやること**:
   1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。peer bd 殿の alpha7 で。

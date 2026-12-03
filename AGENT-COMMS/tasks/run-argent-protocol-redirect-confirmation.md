@@ -12,11 +12,11 @@
 | ファイル | 操作 | 備考 |
 |---|---|---|
 | `emulator-dev/tools/acceptance/signin-dialog-ipc-probe.ps1` | 新規 | cross-process の dialog IPC 実測ツール（自分の lane。product code には触らない） |
-| `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` | 新規 | 報告（§55） |
+| `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md` | 新規 | 報告（§56） |
 | `SHARED/messages/20261203_ARGENT_PROTOCOL_REDIRECT_CONFIRMATION.md` | 新規 | 鏡（byte-identical） |
 | `AGENT-COMMS/tasks/run-argent-protocol-redirect-confirmation.md` | 新規 | 本 task |
-| `AGENT-COMMS/agents/ARGENT.md` | 追記 | §55 節 |
-| `SHARED/teams/TEAM-ARGENT.md` | 追記 | §55 節 |
+| `AGENT-COMMS/agents/ARGENT.md` | 追記 | §56 節 |
+| `SHARED/teams/TEAM-ARGENT.md` | 追記 | §56 節 |
 | `AGENT-COMMS/BOARD.md` | 編集 | ARGENT 行のみ |
 
 - **触らない（peer lane）**: `emulator-dev/mcpelauncher-client/src/xal_redirect.{h,cpp}`（peer bd 殿）/
@@ -43,5 +43,5 @@
       WM_COMMAND kIdPaste=dispatch される／clipboard poll=仕様どおり／WM_COMMAND kIdOk=dialog が閉じた
 - [x] **訂正**: §51・arm 22g の「子ボタンの BM_CLICK は dialog の loop に載らない」は誤り。
       実測では dispatch される（あの run の失敗要因は state 不一致による guest 側の棄却）
-- [x] 報告 pair 作成（§55）+ agent 状態 / BOARD 更新
+- [x] 報告 pair 作成（§56）+ agent 状態 / BOARD 更新
 - [ ] 残: **人間の実 MSA ログイン 1 本**（issue #30）。peer bd 殿の alpha7 で実施予定。
