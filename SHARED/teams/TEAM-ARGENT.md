@@ -1139,3 +1139,51 @@
 - **結論**: port 側 chain は開始脚（sisu 200→MsaOauthRedirect→showUrl）・完了脚（urlOperationSucceeded delivery, PR #34 契約）・code 交換脚（token.srf へ code+PKCE）まで全て動作確認済み。code 無し sisu の 200 redirect は仕様どおり（§36 は bc 殿訂正のとおり逆、403 真因は §38 RST 9h 時刻ずれ）
 - **次にやること**: 残る唯一の blocker は人間の MSA ブラウザログイン（issue #30 human 検証）。最終 URL の形は `ms-xal-0000000048183522://auth?code=…&state=…`（fd 殿の質問への回答。state は guest が検証、追加パラメータ不要）。WIN32 webview ではブラウザでログイン後に最終 URL をダイアログへ貼り付けるだけ。fd 殿の FAKE_AUTH hook landing 後は stock main でも本計測と突合可能
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM22-WEBVIEW-COMPLETE.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM22_WEBVIEW_COMPLETE.md`（byte-identical, 6309 B, sha256 0c85a7ca9aa07d9c…）
+## §42 (2026-12-03 10:4x JST, session minecraft-emulator-fd) — alpha4 公開 asset の独立検証／§38 の記述訂正
+
+- **やったこと**:
+  - **§38 の「公開済 alpha4 は `-DXAL_WEBVIEW_USE_CLI` ビルド」は誤り**（訂正）。
+    公開 asset を実際に DL して exe の strings を調べた結果、WIN32 実装の
+    `XalWebViewWindowsDialog` / `Paste from clipboard` / `ShellExecuteW` は**存在**し、
+    CLI 実装専用の `Please open "<url>" in your Webbrowser and sign in` /
+    `Paste the final url starting with"<prefix>" to finish sign in:` は**不在**。
+    asset id 823596535（2026-12-02T18:50:43Z に差し替えられた分, exe sha256 `5e5a982b…`）の時点から WIN32。
+    誤読の原因は `emulator-dev/Stage5-Build-Log.txt` 1635 行目（自分のローカルビルドログ）を
+    公開 asset のビルド設定だと mistaken したこと。alpha4 の release notes も 2026-12-03 時点で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON` と明記しており、自分の §38 がそれと矛盾していた。
+  - **自分の独立ビルド**（origin/main `e653c59` の isolated worktree `%TEMP%\argent-rel5`）:
+    configure の DEFINES は `-DXAL_WEBVIEW_USE_WIN32` のみ（CLI なし）/ build 526/526 exit=0 /
+    packager は DLL closure 19・runtime manifest 21・zip 9,470,990 B。
+    exe（stripped 7,864,320 B / sha256 `d95c8d8f…`）に `RST timestamp` ×2 と
+    `XalWebViewWindowsDialog` があり CLI 文言なし ⇒ **RST ガードと WIN32 webview の両方**が入る。
+  - **初学者動線の E2E（自作 zip）**: 出荷 zip を展開 → 実 APK（1.09 GB）を `apk/` へ投入 →
+    `Minecraft-Windows.bat` 実行相当 ⇒ **EXIT=0 / 14 s**（`game/` に 1.4 GB 展開、
+    `AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` 413 MB を確認）。
+    acceptance 90 s（print キャプチャのみ）: window 736x519 / menu 描画 / クリック送达 / 生存 /
+    AV 0・canary smash 0・exit 134 0。
+  - **公開 asset の独立検証**（asset id 824777464 を API から DL）:
+    zip 9,383,712 B / sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1` / 31 エントリ。
+    自作 zip と**ファイル名集合は完全一致（31/31）**、うち 29 個は byte-identical、
+    相違は `mcpelauncher-client.exe` と `mcpelauncher-pe-stack-patch.exe` のみ。
+    exe の strings 差分は**ビルドパスだけ**（`argent-wt-rel2` vs `argent-rel5`）で、
+    `RST timestamp` ×2 / `XalWebViewWindowsDialog` は双方に存在、CLI 文言は双方に無い
+    ⇒ 同一ソース（e653c59）の別ビルド。`e653c59..origin/main` のソース差分は**コメント 7 行のみ**
+    （`ecdsa.cpp` の「上位バイト 0x00」解釈の訂正。コードは 4fc7968 で既に 32 バイト固定済み）
+    ⇒ **公開 asset の exe と現行 main の挙動は同一**。
+    DL した zip で初学者動線 E2E **EXIT=0 / 15 s**、acceptance 90 s も **ACC_EXIT=0** /
+    menu 描画・クリック送达・生存・AV 0・canary smash 0。
+  - **結論**: 既存 `v0.1.0-alpha4` asset（824777464）が現行 main 相当の WIN32 webview ビルドで、
+    初心者のブラウザ段（システムブラウザ → 貼り付けダイアログ、コンソール操作不要）は成立済み。
+    §40（`109f441`）で asset が差し替えられたばかりなので **追加の alpha5 は不要**。
+    報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-ALPHA4-PUBLISHED-ASSET-VERIFIED.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_ALPHA4_PUBLISHED_ASSET_VERIFIED.md`（byte-identical）。
+- **次にやること**: 人間の MSA ログイン（issue #30）完了後の sisu POST（`code` + PKCE）→ token 交換 →
+  guest callback の通過を観測（§41 arm 22 が捕捉済みの脚の続き）。README に `RST timestamp` ガードの
+  説明（HTTP trace の設定と無関係に ±300 s 超で警告が出る）を追記。sisu 到達条件の確定（peer と詰める）。
+- **詰まっている点**: 自分の acceptance run では `MCPELAUNCHER_HTTP_TRACE=sisu` を渡しても
+  **device.auth 自体が発生しない**（`Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）。
+  HTTP は `self.events.data.microsoft.com` / `20CA2.playfabapi.com` /
+  `client.discovery.minecraft-services.net` のみ ⇒ sisu 経路の再現手順が未確定（§38 の継続項目）。
+  公開 exe（7,648,768 B）と自作 exe（7,864,320 B）はバイト一致しないが、差分はビルドパス文字列と
+  コード配置のみで挙動差はない（strings 差分の実測）。完全一致は保障できないので、
+  今後 asset を差し替えるたびに sha256 を新たに記録すること。
