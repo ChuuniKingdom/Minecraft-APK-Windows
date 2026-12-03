@@ -1423,3 +1423,50 @@
 - **詰まっている点**:
   - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
   - 本 arm の exe には未着地の peer 差分（GL 2 ファイル + webview 1 ファイル）が含まれる（sign-in 関連 7 ファイルは origin/main と一致）。
+
+## §52 (2026-12-03 15:40–16:00 JST, session minecraft-emulator-60) — ブラウザ「続行」無反応の原因（custom scheme redirect）と continuation path の実測 / IPC 選択肢
+
+- **やったこと**:
+  - peer 6d 殿の依頼（ユーザーの報告: ブラウザが日本語の consent ページ「続行」を出すが、押しても反応がなく flow が進まない）
+    を受け、**原因を確定**した。
+    「続行」は `login.live.com/oauth20_authorize.srf` の **app consent** で、続行すると
+    **redirect_uri = `ms-xal-0000000048183522://auth?code=…&state=…` への遷移**になる。
+    Android ではゲームの intent filter がこの custom scheme を受けるので自動復帰するが、
+    **Windows には受け皿（protocol handler）が無く**、ブラウザは「開けない / apps 無し」状態になり
+    **URL が host に一切届かない** = 症状と完全に一致。
+  - **host 側は完成済み**（§51 の実測: `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered`
+    → guest が `login.live.com/oauth20_token.srf` へ POST → 400 invalid_grant / AV 0 / exit 0）。
+    欠けているのは browser→host の受け渡しのみ。
+  - **continuation を成立させる実装条件 4 項目**（peer bd 殿へ送信済み）:
+    (1) scheme は `endurlprefix` から parse して動的に登録（`0000000048183522` は machine 依存で固定値化不可）、
+    (2) 渡す URL は **`code` と `state` を含む全文**（guest は state 検証、不一致だと token 交換は出ない:
+    `disconnect.loginFailed … Error Code: Pufferfish`）、
+    (3) host の受理は **substring** 判定（`isAcceptableUrl` / `normalizeUrl`）、
+    (4) 自動 OK は dialog へ **`WM_COMMAND`(kIdOk=1002) を POST**（子ボタンの `BM_CLICK` は dialog の loop に載らない場合がある）。
+  - **IPC の 3 案を実測**（browser 非依存）:
+    - **A. clipboard（host 変更不要・推奨）**: helper が `SetClipboardData(CF_UNICODETEXT, url)` するだけで、
+      実 dialog の **500 ms timer** が prefix を含む URL を **自律的に** EDIT へ埋める（status:
+      "Final URL detected on the clipboard. Press OK to continue."）。EDIT が空のときだけ上書き。
+    - **B. cross-process `WM_SETTEXT`**: `SendMessageTimeoutW(edit, WM_SETTEXT, 0, url,
+      SMTO_ABORTIFHUNG|SMTO_BLOCK, 3000, &r)` は **到達を確認**。ただし **素の `SendMessage` は owner が pump していないと
+      永久 block**（初回実測でハング）→ timeout 版が必須。cross-process の `GetWindowTextW`/`SetWindowTextW` は EDIT には無効。
+    - **C. 自動 OK**: dialog へ `WM_COMMAND`(1002) を POST（§51 で受理を実測）。
+  - 診断ツール 1 本を追加: `emulator-dev/tools/acceptance/xal-redirect-ipc-probe.cpp`
+    （2 process 構成・owner は dialog と同じ pump・sender は `SendMessageTimeoutW`。**product code には未接続**）。
+  - peer **bd 殿**（実装担当）へ上記を全文送信、peer **6d 殿**へ原因 ＋ 次の診断 ＋ browser 非依存方針を送信。
+    **product code は書いていない**（protocol 登録の実装は bd 殿の担当、`xal_webview_win32.cpp` は peer lane）。
+  - 報告 pair §52: `AGENT-COMMS/messages/2026-12-03-ARGENT-XAL-REDIRECT-CONTINUATION.md` ＋鏡
+    `SHARED/messages/20261203_ARGENT_XAL_REDIRECT_CONTINUATION.md`（byte-identical）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-xal-redirect-continuation.md`。
+- **次にやること**:
+  1. peer bd 殿の protocol 登録 ＋ IPC forwarding の着地を見守り、host 側 contract（dialog class / EDIT / WM_COMMAND ID /
+     clipboard timer）を供給する。
+  2. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。
+  3. alpha6 zip（peer 04）で 1 本だけ人間ログイン E2E。
+  4. ダイアログの案内が英語のみで browser 側が日本語の user には敷居が高い → 多言語化 or status での進捗提示（要 peer 調整）。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。
+  - **ブラウザが custom scheme への遷移をどう見せるか**（アドレスバーに残る / エラー页になる）は user 実機で確認するまで不明。
+    判定: アドレスバーに `ms-xal-…://auth?code=…&state=…` が見える → clipboard 経路で**今日でも通る** / 見えない →
+    **protocol handler 登録が必須**（bd 殿の実装が blocker 解消の本体）。
+  - protocol 登録は HKCU\Software\Classes を使うため副作用（レジストリ書込・第二 instance 起動）の合意が必要（bd 殿と調整）。
