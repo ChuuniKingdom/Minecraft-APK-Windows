@@ -138,6 +138,12 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     release id 467438902。API から再ダウンロードして byte 一致を確認済み）
     `mcpelauncher-client.exe` sha256 `b0f7117ebbc0139257cbf85eb116dfa5d9c6fc207f3f5e6ff8a81f1f27de45be`（stripped, 7,899,136 B）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha7
+  - **⚠ alpha6 を使っていて、ブラウザの「続行」の後に「このリンクを開くアプリがありません」/
+    Microsoft Store の「このアプリをインストールしますか？」画面になる場合**: alpha6 の exe には
+    **`ms-xal-…://` の protocol handler が入っていません**（`xal_redirect.cpp` が alpha6 の tag
+    `0e7b40e` に存在しないため。handler の 3 commit `9d8857d` / `69fcc98` / `2012942` は
+    alpha6 の**後**に着地しています）。Windows が URL の受け手を見つけられず Store の案内になります。
+    **この症状なら alpha7（上の zip）に更新してください。**
   - **alpha6 との差分**: 同梱の `README-はじめにお読みください.txt` だけを更新（サインイン手順を実測どおりに /
     `cacert.pem` 抜け〈解凍漏れ〉時の復旧手順を追加）。**他 31 エントリは alpha6 と同じ exe・DLL・`cacert.pem`**。
   - **サインイン実測（この出荷 zip を展開した exe を release 配置で実行、`arg-proto-rel7` / §57）**:
