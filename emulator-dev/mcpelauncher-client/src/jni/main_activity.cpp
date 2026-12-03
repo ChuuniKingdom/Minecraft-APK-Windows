@@ -23,6 +23,7 @@
 #include <sstream>
 #include <fstream>
 #include <vector>
+#include <FileUtil.h>
 #include <android/keycodes.h>
 #include "../core_patches.h"
 // ARGENT-69 2026-12-04: the path mapping and the copy of the file the user
@@ -368,19 +369,18 @@ std::shared_ptr<FakeJni::JIntArray> MainActivity::getImageData(std::shared_ptr<F
         return 0;
     int width, height, channels;
     auto path = picked_file::guest_path_to_host_path(filename->asStdString());
-    std::ifstream f(path);
-    if(!f.is_open()) {
+    // ARGENT-69 2026-12-04: the path is UTF-8, so it is read with FileUtil
+    // (which converts it to UTF-16 on Windows).  The narrow stream APIs would
+    // read it as the ANSI code page and would not find a file whose
+    // directory name is not ASCII.
+    std::string buf;
+    if(!FileUtil::readFile(path, buf)) {
         if(mPickedSource.empty())
             return 0;
         path = mPickedSource;
-        f.clear();
-        f.open(path);
-        if(!f.is_open())
+        if(!FileUtil::readFile(path, buf))
             return 0;
     }
-    std::stringstream s;
-    s << f.rdbuf();
-    auto buf = s.str();
     auto image = stbi_load_from_memory((unsigned char*)buf.data(), buf.length(), &width, &height, &channels, 4);
     if(!image)
         return 0;
@@ -403,14 +403,15 @@ std::shared_ptr<FakeJni::JByteArray> MainActivity::getFileDataBytes(std::shared_
     if(!path)
         return std::make_shared<FakeJni::JByteArray>();
     const auto hostPath = picked_file::guest_path_to_host_path(path->asStdString());
-    std::ifstream f(hostPath, std::ios::binary);
-    if(!f.is_open()) {
+    // ARGENT-69 2026-12-04: the path is UTF-8, so it is read with FileUtil
+    // (which converts it to UTF-16 on Windows).  The narrow stream APIs would
+    // read it as the ANSI code page and would not find a file whose
+    // directory name is not ASCII.
+    std::string buf;
+    if(!FileUtil::readFile(hostPath, buf)) {
         Log::trace("MainActivity", "getFileDataBytes: cannot read `%s`", hostPath.c_str());
         return std::make_shared<FakeJni::JByteArray>();
     }
-    std::stringstream s;
-    s << f.rdbuf();
-    const auto buf = s.str();
     std::vector<FakeJni::JByte> bytes(buf.size());
     if(!buf.empty()) {
         memcpy(bytes.data(), buf.data(), buf.size());

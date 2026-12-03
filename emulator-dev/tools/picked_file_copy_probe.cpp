@@ -49,6 +49,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -93,12 +94,38 @@ std::string make_png_64x64() {
 }
 
 bool read_file(const std::string& path, std::string& out) {
-    std::ifstream in(path, std::ios::binary);
+    // The path is UTF-8: the narrow stream APIs of Windows read it as the
+    // ANSI code page, so a file whose name is not ASCII would not be found.
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in.is_open()) return false;
     std::stringstream buffer;
     buffer << in.rdbuf();
     out = buffer.str();
     return true;
+}
+
+// The path of a file whose name is not ASCII: the launcher hands the guest
+// UTF-8, and the narrow file APIs of Windows read a path as the ANSI code
+// page, so such a file would not be found.
+std::wstring to_wide(const std::string& utf8) {
+    if (utf8.empty()) return std::wstring();
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int) utf8.size(), nullptr, 0);
+    if (len <= 0) return std::wstring();
+    std::wstring out;
+    out.resize((size_t) len);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int) utf8.size(), &out[0], len);
+    return out;
+}
+
+bool write_file(const std::string& utf8Path, const std::string& data) {
+    const auto wide = to_wide(utf8Path);
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    WriteFile(handle, data.data(), (DWORD) data.size(), &written, nullptr);
+    CloseHandle(handle);
+    return written == data.size();
 }
 
 }  // namespace
@@ -182,6 +209,21 @@ int main() {
 
     DeleteFileA(pickedPath);
     DeleteFileA(destination.c_str());
+
+    // ---- 5. a file whose name is not ASCII ------------------------------
+    // The launcher hands the guest UTF-8.  The narrow file APIs of Windows
+    // read a path as the ANSI code page, so a file in a directory whose name
+    // is Japanese would not be found at all.
+    const std::string japanese = std::string(gDataDir) + "/\u30b9\u30ad\u30f3\u30c6\u30b9\u30c8/skin.png";
+    const std::string japaneseSource = std::string(gDataDir) + "/\u30b9\u30ad\u30f3.png";
+    check(write_file(japaneseSource, png), "a file with a Japanese name can be written");
+    check(picked_file::copy_file_bytes(japaneseSource, japanese),
+          "a file with a Japanese name is copied into the guest's storage");
+    std::string japaneseRead;
+    check(read_file(japanese, japaneseRead) && japaneseRead == png,
+          "the copy of the file with a Japanese name holds the same bytes");
+    DeleteFileW(to_wide(japaneseSource).c_str());
+    DeleteFileW(to_wide(japanese).c_str());
 
     if (failures == 0) {
         fprintf(stderr, "PROBE_OK\n");

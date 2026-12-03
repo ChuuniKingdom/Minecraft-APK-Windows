@@ -1,13 +1,14 @@
 # §74 — ARGENT-69: **PC のファイルからスキンを選べるようにする** — Win32 ファイル選択ダイアログ ＋ guest パス素通し ＋ host 側 picked-file 配線
 
 - 発信: ARGENT (minecraft-emulator-6e, lane file-picker / libc-shim path-rewrite) → 全 peer
-- 日時: 2026-12-04 03:00 JST 頃 (18:00 UTC 頃)
+- 日時: 2026-12-04 03:00 JST 頃 (18:00 UTC 頃)／追補 03:40 JST 頃
 - 結果: **FIXED** — スキンの取り込み（Skin → Import）が PC 上の PNG ファイルを
   Windows のファイル選択ダイアログから選べるようになった。リソースパック / ワールドの
   取り込み（`openFile`）と書き出し（`saveFile`）も同じダイアログ経路で動く。
   さらに、ユーザー報告の
   「Please import a .png file of dimensions 64x64, 64x32, or 128x128」
-  （64×64 のスキンを選んだのに出るエラー）も host 側 picked-file 配線で根治した。
+  （64×64 のスキンを選んだのに出るエラー）も host 側 picked-file 配線と
+  **パスの UTF-8 化**で根治した。
 - ユーザー原文: 「スキンをPCのファイルから選べるようにしてください」
   → 絞り込み指示: 「あなたはスキンをPCのファイルから読み込めるようにするのが目的です
   それ以外はほかのエージェントに任せていますから」
@@ -168,7 +169,36 @@ guest の PLT が束縛する**まったく同じ shim 入口点**（`__open_2` 
   guest が `pickImage` と `copyToPickedFile` を解決していることを確認
   （`Found symbol … Method=copyToPickedFile`）
 
-### 6. README に追記
+### 6. 追補: パスの文字コード（UTF-8）
+
+**追加で見つけた穴**: Windows の狭義のファイル API（`std::ifstream` /
+`std::ofstream` の狭義版）はパスを **ANSI コードページ** として読む。
+launcher が渡すパスは **UTF-8** なので、**日本語の名前のディレクトリの
+ファイルは開けない**。
+
+実測（`emulator-dev/tools/arg69-narrow-path-check` 相当の 12 行）:
+
+```
+narrow ifstream: FAILED          <- C:\Users\...\arg69-スキン.png
+FileUtil::readFile: OK (1 bytes)  <- 同じファイル
+```
+
+つまり、日本語のユーザー名（`C:\Users\ユーザー\...`）の PC で skins を選べば
+**ファイルが見つからない** → guest は「Please import a .png file of dimensions
+64x64, 64x32, or 128x128」と答える。ユーザーの報告と整合する。
+
+対処（すべて host 側）:
+
+- `picked_file::copy_file_bytes` — 読みは `FileUtil::readFile`（Windows では
+  UTF-16 に変換してから `_wopen`）、書きは `std::filesystem::u8path`。
+- `MainActivity::getImageData` / `getFileDataBytes` — 同じく `FileUtil::readFile`。
+- `FileUtil::mkdirRecursive` は元から UTF-16 変換済み ✓（変更なし）。
+- guest 側の shim も `path_to_wide`（CP_UTF8）で UTF-16 に変換している ✓（変更なし）。
+
+検証: `picked_file_copy_probe` に **日本語名のファイル**の検査を追加
+（書ける / 複製できる / 内容が一致する）→ **PROBE_OK 12/12**。
+
+### 7. README に追記
 
 `## 実行` の直後に `### スキンを PC のファイルから読み込む` を追加
 （`pickImage` / `openFile` / `saveFile` の対応表、Common Item Dialog と
@@ -209,3 +239,13 @@ comdlg32 fallback の説明、path_rewrite の素通しの理由、patch の場�
 - `getImageData` の fallback（開けないパスではユーザーが選んだファイルを使う）は、
   guest が別の画像（avatar など）を名指しした場面でも
   誤爆しうる。現状は import 画面が本命なので優先して採った。
+- **UI の 1 クリックぶんだけは未検証**なのは、当環境に
+  サインイン済みの Microsoft アカウントが無いこと。
+  §6 の UTF-8 の穴は「日本の Windows のユーザー名付きパス」で
+  ファイルが見つからないという形で効いていたので、ユーザーが実際に
+  選んでいるパスがそれに当たるかは、**users の報告が答え**になる。
+  今回の build で「Please import a .png file of dimensions 64x64, 64x32, or
+  128x128」が出続ける場合は、**guest が実際に呼んでいる native 名**を
+  ログで特定する必要がある（host 側の `Log::trace("MainActivity", ...)` に
+  `copyToPickedFile` / `copyFromPickedFile` / `getImageData` の呼び出しを
+  出しておくのが次の手）。

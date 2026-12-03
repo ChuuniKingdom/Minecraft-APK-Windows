@@ -832,6 +832,10 @@ PC 上のファイルから選べます。
 - port 差分は `emulator-dev/external-patches/filepicker.patch`（upstream
   `d5f6468` からの差分。`emulator-dev/tools/beta-fetch-externals.ps1` が
   fetch 直後に適用します）。
+- パスは **UTF-8** で扱います。Windows の狭義のファイル API はパスを ANSI
+  コードページとして読むため、**日本語の名前のディレクトリのファイルは
+  見つかりません**（例 `C:\Users\ユーザー\Pictures\skin.png`）。読み書きは
+  `FileUtil`（Windows では UTF-16 に変換）と `std::filesystem::u8path` を使います。
 
 検証用の 3 つのツール:
 

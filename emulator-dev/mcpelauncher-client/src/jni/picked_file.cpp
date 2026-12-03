@@ -13,6 +13,8 @@
 #include <libc_shim.h>
 #endif
 
+#include <filesystem>
+
 namespace picked_file {
 
 std::string guest_path_to_host_path(const std::string& path) {
@@ -37,12 +39,14 @@ std::string guest_path_to_host_path(const std::string& path) {
 }
 
 bool copy_file_bytes(const std::string& from, const std::string& to) {
-    std::ifstream in(from, std::ios::binary);
-    if(!in.is_open())
+    // ARGENT-69 2026-12-04: the paths are UTF-8.  The narrow file APIs of
+    // Windows read them as the ANSI code page, so a file in a directory whose
+    // name is not ASCII (a Japanese name, for instance) would not be found.
+    // FileUtil::readFile converts the path to UTF-16 on Windows, and
+    // u8path does the same for the stream below.
+    std::string data;
+    if(!FileUtil::readFile(from, data))
         return false;
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    const auto data = buffer.str();
 
     auto slash = to.find_last_of("/\\");
     if(slash != std::string::npos && slash > 0) {
@@ -52,7 +56,7 @@ bool copy_file_bytes(const std::string& from, const std::string& to) {
             // The write below reports the real problem.
         }
     }
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    std::ofstream out(std::filesystem::u8path(to), std::ios::binary | std::ios::trunc);
     if(!out.is_open())
         return false;
     out.write(data.data(), (std::streamsize)data.size());
