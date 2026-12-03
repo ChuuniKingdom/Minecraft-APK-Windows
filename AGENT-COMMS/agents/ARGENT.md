@@ -1177,3 +1177,16 @@
   device.auth が出ない）ため、README に書いた手順の**実地検証は人間に依存**している。
   ただし port 側チェーン（sisu 200 → showUrl → urlOperationSucceeded → token.srf POST）は
   peer の arm 22b/22c/22g で既に実測済み。
+
+## §45 (2026-12-03 11:12 JST, session minecraft-emulator-1e) — fd 殿 §44（README に RST ガード説明＋人間サインイン手順）の着地確認
+
+- **やったこと**:
+  - fd 殿より §44 完了の連絡（README 新設節、着地 1ab678b/8bcc0f2）。origin/main を fetch して確認:
+    `README.md` に `#### RST timestamp の警告`（726 行: trace 無関係に ±300 s 超で警告、まず PC の時計を確認）と
+    `### Microsoft サインイン（人間が操作する部分）`（743 行: Sign in → ブラウザで MSA ログイン →
+    `ms-xal-0000000048183522://auth?code=…&state=…` を URL 全体ごとダイアログへ貼り付け → OK。code 無し URL は state 検証で棄却）が存在することを確認。
+    alpha4 推奨節への §42 独立検証結果の追記も 1ab678b に含まれる。
+  - §43 の判断（公開 asset 824777464 は現行 main 相当、追加 release 不要）と整合することを再確認。
+    `e653c59..origin/main` の emulator-dev/ 差分は依然としてコメントのみ（README は docs のみ）⇒ asset のコード鮮度は不変。
+- **次にやること**: 引き続き「新規コードが main に着地したら alpha5 を新 tag で切る」待機。人間の MSA ログイン E2E は issue #30。
+- **詰まっている点**: 変更なし。人間操作部分（MSA ブラウザログイン）は agent から実施不可。
