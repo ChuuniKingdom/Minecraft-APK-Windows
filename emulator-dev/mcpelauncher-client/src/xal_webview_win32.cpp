@@ -331,7 +331,7 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
     while(!state.finished) {
         // Only the dialog's own messages are fetched here. When the sign-in
         // runs on the game's main thread, the game window keeps its messages
-        // queued and resumes as soon as the dialog is closed.
+        // queued and resumes as soon as the dialog closes.
         BOOL result = GetMessageW(&message, hwnd, 0, 0);
         if(result <= 0) {
             break;
