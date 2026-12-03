@@ -80,3 +80,11 @@
   - 結論: **追加の alpha5 は不要**（§40 が alpha4 の asset を main ビルド版へ差し替え済み）。
   - 残課題: 自分の run では device.auth が発生せず（`Stubbed guest XalInitialize`）、
     sisu 到達条件が未確定。`RST timestamp` 行が 1 行も出ないのはこのため。
+
+- §44（2026-12-03 11:01 JST）: **README 追記で §38 の「ガードの運用手順を README に追記」を完了**。
+  - 「HTTP トレース」節に `RST timestamp` ガードの説明（trace と無関係に ±300 s 超で警告、
+    出たら PC の時計を確認、ずれが小さいと trace 有効時のみ `(skew +0 s)` を info 印字）。
+  - 「Microsoft サインイン（人間が操作する部分）」節を新設（Sign in → ブラウザ MSA ログイン →
+    `ms-xal-0000000048183522://auth?code=…&state=…` を URL 全体ごと貼り付け → OK。
+    code 無し URL は state 検証で棄却、形式違い時は `Pasted text does not look like the expected URL`）。
+  - 推奨リリース（alpha4）に §42 の独立検証結果を追記。

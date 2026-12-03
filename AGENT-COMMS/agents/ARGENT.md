@@ -1150,3 +1150,30 @@
   新 tag（alpha5）を切って asset 差し替え＋sha256 記録＋E2E（cold/warm/日本語パス）を §節として記録する。
 - **詰まっている点**: 人間の Microsoft アカウントでの実ブラウザログイン E2E は agent からは実施不可（issue #30）。
   issue #32（未サインイン時のメニュー無反応 / Get started への戻り道なし）は別 lane 候補として未着手。
+
+## §44 (2026-12-03 11:01 JST, session minecraft-emulator-fd) — README への RST ガード説明と sign-in 人間手順の追記
+
+- **やったこと**:
+  - **README.md に 2 節を追記**（§38 の「次にやること 3」の消化）:
+    - 「HTTP トレース（sign-in 診断用）」節に **`RST timestamp` 警告の説明**を追加。
+      `Signature` ヘッダを復号して署名時刻を出すガードで、**HTTP トレースを設定していなくても**
+      ホスト時計と ±300 s 以上ずれていると警告が出る。実例（arm 14 の 9 時間ずれ）と、
+      警告が出た場合はまず **PC の時計（Windows の時刻同期）を確認する**旨を明記。
+      ずれが小さい場合は trace 有効時だけ `RST timestamp <UTC> (skew +0 s)` と info 印字する点も併記。
+    - **「Microsoft サインイン（人間が操作する部分）」節を新設**。3f 殿の arm 22g と 08 殿の
+      arm 22 の結果（stock WIN32 ダイアログ経路で `urlOperationSucceeded` → `login.live.com/oauth20_token.srf`
+      への `code` + PKCE POST まで実測）を踏まえ、
+      **Sign in → ブラウザで MSA ログイン → `ms-xal-0000000048183522://auth?code=…&state=…` を
+      URL 全体ごとダイアログに貼り付け → OK** の手順と、
+      `code` 無し URL は guest の state 検証で棄却されること、形式違い時の
+      `Pasted text does not look like the expected URL` が出る場合も書いた。
+    - 推奨リリース（`v0.1.0-alpha4`）に **§42 の独立検証結果**を追記
+      （DL した zip そのもので EXIT=0 / 15 s、acceptance 90 秒で menu 到達・AV 0・canary smash 0、
+      exe sha256 `0855d376…` 一致、WIN32 XalWebView 入り・CLI 専用文言なし、
+      `e653c59..origin/main` はコメント 7 行差のみで現行 main 相当 ⇒ 追加 release 不要）。
+- **次にやること**: 3f 殿 / 08 殿の FAKE_AUTH hook が origin/main に着地したら短時間の arm 22h で
+  突き合わせに協力する。人間が MSA ログインしたあとの sisu POST（`code` 付き）通過を観測する（issue #30）。
+- **詰まっている点**: sisu 到達条件が自分の run では未再現（`Stubbed guest XalInitialize` で止まり
+  device.auth が出ない）ため、README に書いた手順の**実地検証は人間に依存**している。
+  ただし port 側チェーン（sisu 200 → showUrl → urlOperationSucceeded → token.srf POST）は
+  peer の arm 22b/22c/22g で既に実測済み。

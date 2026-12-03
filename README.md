@@ -142,6 +142,15 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§40）: cold **EXIT=0 / 12.7 s**（`game/` へ 1.4 GB 展開、
     `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認）、warm **EXIT=0 / 0.32 s**（stamp スキップ）。
     空白・日本語を含むパス（`テスト 初学者 v4`）でも cold **EXIT=0 / 17 s**
+  - **ARGENT 殿の独立検証（2026-12-03 10:2x JST / §42）**: 公開 asset を GitHub API から DL し、
+    zip sha256 `e397e3d6…` と exe sha256 `0855d376…` の一致を確認。**DL した zip そのもの**を展開 →
+    実 APK 1.09 GB を `apk/` へ投入 → launcher 実行で **EXIT=0 / 15 s**、同じ zip の exe を
+    acceptance（90 秒・print キャプチャのみ）で **menu 描画・クリック送达・生存**、
+    **AV 0 件 / canary smash 0 件 / exit 134 0 件**。exe の strings は Windows 版 XalWebView 実装
+    （`XalWebViewWindowsDialog` / `Paste from clipboard`）を含み、CLI 版専用の文言は無い
+    （`XAL_WEBVIEW_USE_CLI` ビルドという §38 の記述は誤読で訂正）。
+    `e653c59..origin/main` のソース差分はコメント 7 行のみ ⇒ **この asset は現行 main 相当**
+    （追加の release は不要）
   - 既知の残課題: alpha3 と同じ。サインインは現状失敗（issue #30）だが、遊ぶだけなら `Get started` からサインイン不要。
 
 ### cmd 11 の解決について
@@ -713,6 +722,45 @@ powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
 - **生の token 値**が必要なときだけ `MCPELAUNCHER_HTTP_TRACE_RAW=1` を足してください
   （その出力は貿付禁止。local 確認用）。
 - sign-in の 403（`x-err: 2148916277`）を追うときは `MCPELAUNCHER_HTTP_TRACE=sisu` がノイズ最少です。
+
+#### `RST timestamp` の警告（trace の設定と無関係に出ます）
+
+Xbox Live の sign-in 要求には proof-of-possession（署名時刻の検証）用の `Signature` ヘッダが
+付きます。**端末の時計が 5 分以上ずれていると**、サーバ側で 403（`x-err: 2148916277`）になり、
+要求側のログには原因が何も残りません（2026-12-02 の sign-in が 9 時間のずれで止まったのはこのため）。
+
+そこで port 側は `Signature` ヘッダを復号して署名時刻を取り出し、**HTTP トレースを設定していなくても**
+ホスト時計と 5 分以上ずれているときだけ警告します:
+
+```
+RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the proof-of-possession check of this request will fail
+```
+
+ずれが小さいときは `MCPELAUNCHER_HTTP_TRACE` が有効なときだけ
+`RST timestamp 2026-12-02T23:43:17Z (skew +0 s)` と info 印字します。
+**この警告が出た場合は、まず PC の時計（Windows の時刻同期）を確認してください。**
+
+### Microsoft サインイン（人間が操作する部分）
+
+2026-12-03 時点で sign-in チェーンは、ブラウザ leg まで port 側で動作を確認済みです
+（sisu 200 → `MsaOauthRedirect` → システムブラウザを開く → 最終 URL を
+`urlOperationSucceeded` で guest へ返す → guest が `login.live.com/oauth20_token.srf` へ
+`code` + PKCE を送って token と交換）。**残っているのは本物の Microsoft アカウントでの
+ログインだけ**です（issue #30）。
+
+手順（`Minecraft-Windows.bat` から起動した画面）:
+
+1. 起動画面の **Sign in** を選ぶ
+2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
+3. ログイン後、ブラウザのアドレス欄が `ms-xal-0000000048183522://auth?code=...&state=...` になるので、
+   **URL 全体をコピー**する
+4. 出现的ダイアログに貼り付けて **OK** を押す
+   （クリップボードに URL があると自動で読み取って「Press OK to continue」と出ます）
+
+- `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却し、
+  token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
+- 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
+  ブラウザのアドレス欄からコピーし直してください。
 
 ---
 
