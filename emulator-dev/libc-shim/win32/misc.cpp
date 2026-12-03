@@ -417,12 +417,47 @@ void tm_from_bionic(const BionicTm* in, std::tm* out) {
     // UCRT struct tm has no gmtoff/zone members.
 }
 
+// ARGENT 2026-12-03: an opt-in trace of the guest's calendar conversions, so
+// a run log shows which chain the RST signer used:
+//   MCPELAUNCHER_TRACE_TIME=1
+//     [shim-time] gmtime_r epoch=1786455974 -> 2026-12-02T18:46:14Z
+//     [shim-time] mktime  fields=2026-12-02T18:46:14 -> 1786455974
+void trace_time(const char* what, int64_t epoch) {
+    static const bool enabled = []() {
+        const char* value = std::getenv("MCPELAUNCHER_TRACE_TIME");
+        return value && *value && std::strcmp(value, "0") != 0;
+    }();
+    if (!enabled) return;
+    time_t value = static_cast<time_t>(epoch);
+    std::tm host {};
+    if (gmtime_s(&host, &value) != 0) return;
+    char text[32] = {};
+    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &host);
+    std::fprintf(stderr, "[shim-time] %s -> %s (epoch %lld)\n", what, text,
+                 static_cast<long long>(epoch));
+    std::fflush(stderr);
+}
+
+// ARGENT 2026-12-03: the emulated device runs in UTC by default.  Setting
+// MCPELAUNCHER_UTC_CALENDAR=0 restores the host-local behaviour, which is the
+// A/B switch used to measure that the UTC calendar is what Xbox Live's RST
+// check reacts to (arm 19: with UTC the sisu endpoint answers 200, without it
+// the same request answers 403 / x-err 2148916277).
+bool utc_calendar() {
+    static const bool value = []() {
+        const char* setting = std::getenv("MCPELAUNCHER_UTC_CALENDAR");
+        return !(setting && *setting && std::strcmp(setting, "0") == 0);
+    }();
+    return value;
+}
+
 SHIM_SYSV BionicTm* api_gmtime_r(const int64_t* clock, BionicTm* output) {
     if (!clock || !output) return nullptr;
     time_t value = static_cast<time_t>(*clock);
     std::tm host {};
     if (gmtime_s(&host, &value) != 0) return nullptr;
     tm_to_bionic(host, output);
+    trace_time("gmtime_r", value);
     return output;
 }
 SHIM_SYSV BionicTm* api_gmtime(const int64_t* clock) {
@@ -433,7 +468,12 @@ SHIM_SYSV BionicTm* api_localtime_r(const int64_t* clock, BionicTm* output) {
     if (!clock || !output) return nullptr;
     time_t value = static_cast<time_t>(*clock);
     std::tm host {};
-    if (localtime_s(&host, &value) != 0) return nullptr;
+    // The emulated device's timezone is UTC - see api_mktime for why.
+    if (utc_calendar()) {
+        if (gmtime_s(&host, &value) != 0) return nullptr;
+    } else {
+        if (localtime_s(&host, &value) != 0) return nullptr;
+    }
     tm_to_bionic(host, output);
     return output;
 }
@@ -445,8 +485,26 @@ SHIM_SYSV int64_t api_mktime(BionicTm* input) {
     if (!input) return -1;
     std::tm host {};
     tm_from_bionic(input, &host);
-    time_t value = mktime(&host);
+    // ARGENT 2026-12-03: the guest's XAL request signer (libminecraftpe.so)
+    // stamps the RST "Signature" header with a Windows FILETIME.  It turns
+    // the current epoch into calendar fields with gmtime_r() and turns those
+    // fields back into an epoch with mktime().  With a host timezone that is
+    // not UTC the two conversions cancel out into "now minus the local
+    // offset": on this JST machine the RST was stamped nine hours in the
+    // past and Xbox Live answered sisu.xboxlive.com with x-err 2148916277
+    // (device token rejected) instead of the MSA redirect.
+    //
+    // The emulated Android device therefore runs in UTC: localtime_r() hands
+    // out UTC fields and mktime() reads the fields back as UTC, so every
+    // conversion chain stays self-consistent and yields the true UTC
+    // instant the server expects.
+    time_t value = utc_calendar() ? _mkgmtime(&host) : mktime(&host);
+    if (value == static_cast<time_t>(-1) && host.tm_year != 70) {
+        // _mkgmtime() reports failure as -1, which is also a valid epoch.
+        value = mktime(&host);
+    }
     tm_to_bionic(host, input);
+    trace_time("mktime", value);
     return static_cast<int64_t>(value);
 }
 SHIM_SYSV size_t api_strftime(char* buffer, size_t max, const char* format, const BionicTm* input) {

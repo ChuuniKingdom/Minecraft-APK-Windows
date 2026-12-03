@@ -553,6 +553,16 @@ void soinfo::call_constructors() {
   }
   INFO("call_constructors [ base %p load_bias %p for '%s' ]", reinterpret_cast<void*>(base), reinterpret_cast<void*>(load_bias), get_realpath());
 
+  // LYRA 2026-12-02: let the port prepare the image before ANY of its code
+  // runs.  The Windows port redirects the guest's stack-protector loads here
+  // (see mcpelauncher-linker/public_include/mcpelauncher/linker.h); an image
+  // that is dlopen()ed after the port's own load phase (the guest does that
+  // with libMediaDecoders_Android.so) would otherwise keep reading the guard
+  // through a TLS slot the host has not published for its thread, and the
+  // guest's saved guard and the guard it compares against would disagree ->
+  // __stack_chk_fail ("[shim] FORTIFY: stack protector: canary smashed").
+  linker::prepare_image(this);
+
   // We set constructors_called before actually calling the constructors, otherwise it doesn't
   // protect against recursive constructor calls. One simple example of constructor recursion
   // is the libc debug malloc, which is implemented in libc_malloc_debug_leak.so:

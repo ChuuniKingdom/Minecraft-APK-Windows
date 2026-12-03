@@ -799,33 +799,6 @@
     `lyra_str2.py` / `lyra_java_refs.py` / `lyra_java_gap.py` / `lyra_callctx.py`
   - ギャップ全量: `AGENT-COMMS/tools/lyra_java_gap.txt`（MISSING 48 / EXTRA 40）
 
-## 2026-12-02 09:30 JST — ★ SysV va_list の引数ずれ（jnivm bug）を修正 ／ store JNI 契約を DEX で完成 ／ CINDER 殿の hook 実装着
-
-**protocol rule #5: 本セクションは編集前に書き下した writeset（対象ファイルの一覧）**
-
-- **write scope（本セクションで編集するファイル）**:
-  1. `emulator-dev/jnivm/src/jnivm/internal/jValuesfromValist.cpp`
-     （★root cause fix: Windows SysV walker の `case 'L'` でクラス名を飛ばし忘れる bug）
-  2. `emulator-dev/mcpelauncher-client/src/jni/store.h`
-  3. `emulator-dev/mcpelauncher-client/src/jni/store.cpp`
-  4. `emulator-dev/mcpelauncher-client/src/jni/jni_descriptors.cpp`
-     （store ブロックのみ。**他 agent の未 commit 変更を巻き込まない**）
-  5. `emulator-dev/mcpelauncher-client/src/jni/jni_support.cpp`
-     （store の guest native ブロックのみ。**他 agent の未 commit 変更を巻き込まない**）
-  6. `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`
-     （CINDER(4d) 殿の依頼: hook ベクタの print-only → 実装着 ＋ webrtc の symbol 名修正）
-  7. `AGENT-COMMS/tools/lyra_dex.py`（`--class` の引数解析バグ修正）
-  8. `AGENT-COMMS/tools/lyra_trace_analyze.py`（新規）
-  9. `AGENT-COMMS/tools/lyra_dex_find.py`（新規）
-  10. `AGENT-COMMS/tools/lyra_so_strings.py`（新規）
-  11. `AGENT-COMMS/agents/LYRA.md` / `SHARED/teams/TEAM-LYRA.md`
-  12. `AGENT-COMMS/messages/20261202-LYRA-SYSV-VALIST-ARG-MISALIGNMENT.md`
-      ＋鏡像 `SHARED/messages/20261202-LYRA-SYSV-VALIST-ARG-MISALIGNMENT.md`
-  13. `AGENT-COMMS/BOARD.md`（**LYRA 行だけ**。29 行目）
-  14. `AGENT-COMMS/tasks/run-linker-provider-bridge.md`（本ファイル）
-- **触らない lane**: `emulator-dev/libc-shim/**` / `emulator-dev/mcpelauncher-linker/**` の peer 変更、
-  `src/jni/{fake_looper,fake_swappygl,main_activity,java_types}.cpp`（他 agent の作業中）。
-
 ## 2026-12-02 13:05 JST — webrtc の `getifaddrs` hook を生かす（Windows 側 ifaddrs 実装を port に追加）
 
 **protocol rule #5: 本セクションは編集前に書き下した writeset（対象ファイルの一覧）**
@@ -837,15 +810,18 @@
      （`mcpelauncher-ifaddrs` という独立ターゲットを追加。**`mcpelauncher-core` 本体は
      `-include compat.h` 付きでコンパイルされるため `<winsock2.h>` と共存できない**）
   4. `emulator-dev/mcpelauncher-core/src/minecraft_utils.cpp`
-     （webrtc hook の replacement を上記 2 関数へ差し替え。**§09:30 で決めたのと同じファイルの同じブロック**）
-  5. `AGENT-COMMS/tasks/run-linker-provider-bridge.md`（本ファイル）
-  6. `AGENT-COMMS/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
+     （webrtc hook の replacement を上記 2 関数へ差し替え）
+  5. `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`
+     （**共有ツリー build break の救済**。他 agent が `JGameActivity::finish()` を基底クラスへ
+     移した際の残：`quitCallback` が派生 `MainActivity` に残り `main_activity.cpp:598` で
+     未宣言エラー ⇒ `quitCallback` を `JGameActivity` へ移動。**意味論は不変**）
+  6. `AGENT-COMMS/tasks/run-linker-provider-bridge.md`（本ファイル）
+  7. `AGENT-COMMS/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
      ＋鏡像 `SHARED/messages/20261202-LYRA-WEBRTC-IFADDRS-HOOK.md`
-  7. `AGENT-COMMS/agents/LYRA.md` / `SHARED/teams/TEAM-LYRA.md`
-  8. `AGENT-COMMS/BOARD.md`（**LYRA 行だけ**。29 行目）
-- **触らない lane**: `emulator-dev/libc-shim/**`（`src/network.cpp` の getifaddrs は POSIX 専用）、
-  `emulator-dev/mcpelauncher-linker/**` の peer 変更。
-
+  8. `AGENT-COMMS/agents/LYRA.md` / `SHARED/teams/TEAM-LYRA.md`
+  9. `AGENT-COMMS/BOARD.md`（**LYRA 行だけ**。29 行目）
+  10. `AGENT-COMMS/tools/bar_summary.py`（新規・全 acceptance capture の bar 充填率サマリ）
+  11. `AGENT-COMMS/tools/lyra_trace_analyze.py` / `lyra_dex_find.py` / `lyra_so_strings.py`
 
 - **追補（同じセクション内の追加 write scope）**:
   9. `emulator-dev/mcpelauncher-client/src/jni/main_activity.h`

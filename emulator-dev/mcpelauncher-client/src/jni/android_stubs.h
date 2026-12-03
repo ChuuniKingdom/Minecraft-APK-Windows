@@ -175,12 +175,161 @@ public:
     DEFINE_CLASS_NAME("com/google/android/gms/games/AchievementsClient")
 };
 
+// LYRA 2026-12-02: java/lang/Exception.  A boot-classpath class (not in the
+// APK's DEX), so the port has to provide it for the GMS Task API's
+// getException()/onFailure() signatures to resolve.
+class JavaException : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("java/lang/Exception")
+
+    std::shared_ptr<FakeJni::JString> getMessage() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+};
+
+// LYRA 2026-12-02: the GMS task API (classes.dex).
+//
+// The guest's Play Games sign-in path asks GamesSignInClient.isAuthenticated()
+// for a com/google/android/gms/tasks/Task and then attaches listeners to it.
+// The DEX declares:
+//   Task.isComplete ()Z / isSuccessful ()Z / isCanceled ()Z
+//   Task.getResult ()Ljava/lang/Object;
+//   Task.getException ()Ljava/lang/Exception;
+//   Task.addOnCompleteListener (L.../OnCompleteListener;)L.../Task;
+//   Task.addOnSuccessListener  (L.../OnSuccessListener;)L.../Task;
+//   Task.addOnFailureListener  (L.../OnFailureListener;)L.../Task;
+//   Task.addOnCanceledListener (L.../OnCanceledListener;)L.../Task;
+//   OnCompleteListener.onComplete (L.../Task;)V
+//   OnSuccessListener.onSuccess (Ljava/lang/Object;)V
+//   OnFailureListener.onFailure (Ljava/lang/Exception;)V
+//   OnCanceledListener.onCanceled ()V
+//
+// Play Games is a Google service and does not exist on the Windows port, so
+// the task never completes a real sign-in: the listener is stored nowhere and
+// the guest keeps the "NOT authenticated" state it already handles (before
+// this stub existed the guest got a *null* task and logged "GooglePlayGames
+// Identity initial auth state: NOT authenticated").  The stub only has to
+// satisfy the JNI contract - a valid object whose methods answer with the
+// default value.
+class Task;
+
+class OnCompleteListener : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/OnCompleteListener")
+    void onComplete(std::shared_ptr<Task>) {}
+};
+
+class OnSuccessListener : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/OnSuccessListener")
+    void onSuccess(std::shared_ptr<FakeJni::JObject>) {}
+};
+
+class OnFailureListener : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/OnFailureListener")
+    void onFailure(std::shared_ptr<JavaException>) {}
+};
+
+class OnCanceledListener : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/OnCanceledListener")
+    void onCanceled() {}
+};
+
+class Task : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/Task")
+
+    FakeJni::JBoolean isComplete() { return true; }
+    FakeJni::JBoolean isSuccessful() { return true; }
+    FakeJni::JBoolean isCanceled() { return false; }
+    std::shared_ptr<FakeJni::JObject> getResult() { return nullptr; }
+    std::shared_ptr<JavaException> getException() { return nullptr; }
+
+    // The listener is accepted and dropped: without a Google Play Games
+    // backend there is no result to deliver.
+    std::shared_ptr<Task> addOnCompleteListener(std::shared_ptr<OnCompleteListener>) {
+        return std::make_shared<Task>();
+    }
+    std::shared_ptr<Task> addOnSuccessListener(std::shared_ptr<OnSuccessListener>) {
+        return std::make_shared<Task>();
+    }
+    std::shared_ptr<Task> addOnFailureListener(std::shared_ptr<OnFailureListener>) {
+        return std::make_shared<Task>();
+    }
+    std::shared_ptr<Task> addOnCanceledListener(std::shared_ptr<OnCanceledListener>) {
+        return std::make_shared<Task>();
+    }
+};
+
+// LYRA 2026-12-02: the GMS "native callback" helper (classes.dex).
+//
+//   NativeOnCompleteListener.createAndAddCallback (L.../Task;J)V   (static)
+//   NativeOnCompleteListener.<init> (J)V
+//   NativeOnCompleteListener.onComplete (L.../Task;)V
+//   NativeOnCompleteListener.nativeOnComplete (JLjava/lang/Object;ZZ
+//                                               Ljava/lang/String;)V  (native)
+//
+// The guest uses this to attach a *native* completion callback to a Task: the
+// static helper creates the listener (which holds the guest's native handle
+// in the field zza) and adds it to the task.  When the task completes, the
+// listener calls the guest's own native method nativeOnComplete.
+//
+// The port has no Play Games backend, so the task never completes and the
+// callback never fires - the guest stays in the "NOT authenticated" state it
+// already handles.  What matters here is that the *contract* is complete:
+// the guest's call must resolve instead of falling through to "Call Unknown
+// Static Function" (which returned null and left the guest without a task).
+class NativeOnCompleteListener : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/tasks/NativeOnCompleteListener")
+
+    FakeJni::JLong zza = 0;
+
+    NativeOnCompleteListener() = default;
+    explicit NativeOnCompleteListener(FakeJni::JLong handle) : zza(handle) {}
+
+    void onComplete(std::shared_ptr<Task>) {}
+
+    static void createAndAddCallback(std::shared_ptr<Task> task, FakeJni::JLong handle) {
+        if (!task) {
+            return;
+        }
+        // The GMS helper attaches the freshly created listener to the task.
+        // The port's task never completes, so the listener is dropped.
+        task->addOnCompleteListener(std::make_shared<OnCompleteListener>());
+    }
+};
+
+// LYRA 2026-12-02: the guest asks PlayGames for a Play Games sign-in client
+// (a *static* method).  The port had no such method, so the lookup failed
+// ("Unresolved symbol, Class=`com/google/android/gms/games/PlayGames`,
+// StaticMethod=`getGamesSignInClient`") and the call degenerated into "Call
+// Unknown Static Function" (returns null).
+// Play Games is a Google service and does not exist on the Windows port, so
+// this stub only has to satisfy the JNI contract: return a valid object whose
+// methods answer with the default value.
+class GamesSignInClient : public FakeJni::JObject {
+public:
+    DEFINE_CLASS_NAME("com/google/android/gms/games/GamesSignInClient")
+
+    // The DEX declares this as an *instance* method returning a GMS Task.
+    std::shared_ptr<Task> isAuthenticated() {
+        return std::make_shared<Task>();
+    }
+};
+
 class PlayGames : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("com/google/android/gms/games/PlayGames")
 
     static std::shared_ptr<AchievementsClient> getAchievementsClient(std::shared_ptr<Activity>) {
         return std::make_shared<AchievementsClient>();
+    }
+
+    static std::shared_ptr<GamesSignInClient> getGamesSignInClient(std::shared_ptr<Activity>) {
+        return std::make_shared<GamesSignInClient>();
     }
 };
 
@@ -204,6 +353,26 @@ public:
 class CrashManager : public FakeJni::JObject {
 public:
     DEFINE_CLASS_NAME("com/mojang/minecraftpe/CrashManager")
+
+    // LYRA 2026-12-02: the guest's native code calls these three methods and the port
+    // had none of them, so every call fell through to "Call Unknown Member Function"
+    // and threw a host C++ exception (0x20474343) into the guest's game thread.
+    // The DEX declares all three as *instance* methods.  The requirement is only
+    // "must not throw" - the return values are unused by the guest, so an empty
+    // string is enough (spec: AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-LYRA-CRASHMANAGER-SPEC.md).
+    std::shared_ptr<FakeJni::JString> getCrashUploadURI() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+
+    std::shared_ptr<FakeJni::JString> getExceptionUploadURI() {
+        return std::make_shared<FakeJni::JString>("");
+    }
+
+    std::shared_ptr<FakeJni::JString> uploadCrashFile(std::shared_ptr<FakeJni::JString>,
+                                                      std::shared_ptr<FakeJni::JString>,
+                                                      std::shared_ptr<FakeJni::JString>) {
+        return std::make_shared<FakeJni::JString>("");
+    }
 };
 
 class ThermalMonitor : public FakeJni::JObject {

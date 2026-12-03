@@ -1,11 +1,13 @@
 #include "lib_http_client.h"
 #include "../util.h"
+#include "rst_timestamp.h"
 #include <log.h>
 #include <curl/curl.h>
 #include <thread>
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 
 // ---------------------------------------------------------------------------
 // ARGENT 2026-12-03 (issue #30): opt-in HTTP response tracing.
@@ -146,6 +148,51 @@ static std::string MaskSecretJsonFields(const std::string &body) {
     return out;
 }
 
+// ARGENT 2026-12-03: the OAuth token exchange posts
+// application/x-www-form-urlencoded (code=...&code_verifier=...), which the
+// JSON masker above does not see - the PKCE code_verifier would land in the
+// trace in plain text.  Same redaction rule as JSON: keep the field name,
+// replace the value by its length.
+static bool IsSecretFormField(const std::string &name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char) tolower(c); });
+    return lower == "code" || lower == "code_verifier" ||
+           lower == "code_challenge" || lower == "assertion" ||
+           lower.find("token") != std::string::npos ||
+           lower.find("password") != std::string::npos ||
+           lower.find("secret") != std::string::npos;
+}
+
+// Masks the value of a name=value pair whose name looks secret.  Only
+// touches '&'-separated segments with a plain '=' - JSON bodies use ':' and
+// are left to MaskSecretJsonFields.
+static std::string MaskSecretFormFields(const std::string &body) {
+    std::string out;
+    out.reserve(body.size());
+    const size_t n = body.size();
+    size_t i = 0;
+    while (i < n) {
+        size_t amp = body.find('&', i);
+        if (amp == std::string::npos) amp = n;
+        size_t eq = body.find('=', i);
+        if (eq != std::string::npos && eq < amp) {
+            std::string key = body.substr(i, eq - i);
+            if (IsSecretFormField(key)) {
+                out.append(body, i, eq - i + 1);  // key=
+                out += "<redacted, " + std::to_string(amp - eq - 1) + " chars>";
+                if (amp < n) out += '&';
+                i = amp + 1;
+                continue;
+            }
+        }
+        out.append(body, i, amp - i);
+        if (amp < n) out += '&';
+        i = amp + 1;
+    }
+    return out;
+}
+
 // One-line, printable rendering of a binary body (JSON error payloads are
 // ASCII, but a body may also be gzip/brotli - keep it safe).
 static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
@@ -174,6 +221,55 @@ static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
 }
 
 using namespace std::placeholders;
+
+// ---------------------------------------------------------------------------
+// ARGENT 2026-12-03: the XBL "Signature" request header carries the RST
+// (request signature token) proof-of-possession stamp of the signed request:
+//
+//   00 00 00 01 | 8 byte Windows FILETIME (big endian) | 64 byte ECDSA sig
+//
+// The service compares that stamp with its own clock.  A stamp that is hours
+// off is rejected, and the guest only sees "403 x-err 2148916277" - which is
+// how the sign-in chain was stuck for hours (the emulated device calendar used
+// local time where UTC was required, so the stamp was 9 hours in the past).
+//
+// Decoding the stamp in the request path turns that class of bug into a
+// visible warning instead of a silent 403.  It costs nothing when the header
+// is absent and the warning is printed even when the HTTP trace is off, so a
+// regression cannot hide behind a missing trace flag.
+//
+// The decoding itself lives in rst_timestamp.h so that it can be checked
+// without running the emulator (tools/rst_timestamp_check.cpp).
+// ---------------------------------------------------------------------------
+static void CheckRstTimestamp(const std::string &name, const std::string &value) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char) tolower(c); });
+    if (lower != "signature") return;
+
+    unsigned long long filetime = 0;
+    if (!rst::decodeFiletime(value, &filetime)) return;
+
+    long long skewSec = rst::skewSeconds(filetime, (long long) time(nullptr));
+
+    time_t signedTime = (time_t) ((filetime - rst::kFiletimeEpoch) / 10000000ULL);
+    struct tm utc = {};
+#if defined(_WIN32)
+    // MSVC and mingw-w64 both provide gmtime_s with the MSVC argument order.
+    if (gmtime_s(&utc, &signedTime) != 0) return;
+#else
+    if (!gmtime_r(&signedTime, &utc)) return;
+#endif
+    char stamp[32] = {};
+    strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
+
+    if (skewSec > rst::kMaxSkewSeconds || skewSec < -rst::kMaxSkewSeconds) {
+        Log::warn("HttpClient", "RST timestamp %s is %+lld s away from the host clock - the "
+                  "proof-of-possession check of this request will fail", stamp, skewSec);
+    } else if (HttpTraceEnabled()) {
+        Log::info("HttpTrace", "RST timestamp %s (skew %+lld s)", stamp, skewSec);
+    }
+}
 
 bool slist_contains(struct curl_slist *list, const char *str) {
     struct curl_slist *current = list;
@@ -326,6 +422,7 @@ void HttpClientRequest::setHttpHeader(std::shared_ptr<FakeJni::JString> name, st
     header = curl_slist_append(header, line.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
     TraceReqHeader(line);
+    CheckRstTimestamp(n, v);
 }
 
 void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
@@ -353,6 +450,7 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 std::string respBodyText = EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT);
                 if (!HttpTraceRawBody()) {
                     reqBodyText = MaskSecretJsonFields(reqBodyText);
+                    reqBodyText = MaskSecretFormFields(reqBodyText);
                     respBodyText = MaskSecretJsonFields(respBodyText);
                 }
                 Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());

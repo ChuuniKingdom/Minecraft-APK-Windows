@@ -1,6 +1,7 @@
 #include <libc_shim.h>
 #include "abi.h"
 #include "path_rewrite.h"
+#include "pipe_trace.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -185,17 +186,30 @@ SHIM_SYSV int api_close(int fd) {
     // ALPHA (Stage 5): drop the tracked status flags before the descriptor
     // number can be handed out again.
     forget_guest_fd_flags(fd);
+    // ARGENT 2026-12-02: the opt-in pipe tracer forgets the descriptor too,
+    // because the number can be reused for a different kind of handle.
+    pipe_trace_close(fd);
     return _close(fd);
 }
 
 SHIM_SYSV intptr_t api_read(int fd, void* data, size_t size) {
     if (size > 0x7ffff000) size = 0x7ffff000;
-    return _read(fd, data, static_cast<unsigned>(size));
+    // ARGENT 2026-12-02: the guest call site has to be captured here, inside
+    // the shim function: a helper's return address would point into the shim.
+    const void* caller = SHIM_CALLER_ADDRESS();
+    const intptr_t result = _read(fd, data, static_cast<unsigned>(size));
+    pipe_trace_io("read", fd, size, result, caller);
+    return result;
 }
 
 SHIM_SYSV intptr_t api_write(int fd, const void* data, size_t size) {
     if (size > 0x7ffff000) size = 0x7ffff000;
-    return _write(fd, data, static_cast<unsigned>(size));
+    // ARGENT 2026-12-02: the guest call site has to be captured here, inside
+    // the shim function: a helper's return address would point into the shim.
+    const void* caller = SHIM_CALLER_ADDRESS();
+    const intptr_t result = _write(fd, data, static_cast<unsigned>(size));
+    pipe_trace_io("write", fd, size, result, caller);
+    return result;
 }
 
 SHIM_SYSV int64_t api_lseek(int fd, int64_t offset, int whence) {

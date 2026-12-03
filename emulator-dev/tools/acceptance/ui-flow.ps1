@@ -33,7 +33,8 @@ param(
     [int]$TimeoutSec = 90,
     [int]$CaptureEverySec = 6,
     [string]$Steps = "",
-    [string]$Method = "print"
+    [string]$Method = "print",
+    [string]$ExtraArg = ""
 )
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
@@ -178,6 +179,7 @@ $env:MCPELAUNCHER_CRASH_QUIET = "repairable"
 $env:MCPELAUNCHER_CRASH_MAX = "100000"
 
 $clientArgs = @("--data-dir", "`"$DataDir`"")
+if ($ExtraArg) { $clientArgs += $ExtraArg }
 $p = Start-Process -FilePath $Exe -ArgumentList $clientArgs -WorkingDirectory $WorkDir `
     -RedirectStandardOutput (Join-Path $PSScriptRoot "acc-flow-$Label.out.txt") `
     -RedirectStandardError (Join-Path $PSScriptRoot "acc-flow-$Label.err.txt") -PassThru

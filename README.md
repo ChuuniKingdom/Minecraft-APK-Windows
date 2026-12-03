@@ -33,13 +33,47 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 ### リリース（2026-12-02）
 
+#### 初めての方へ（3 ステップ起動）
+
+> **⬇ ダウンロード**: **`v0.1.0-alpha5`**（下の「推奨」節に詳細）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
+> → asset **`minecraft-apk-windows-v0.1.0-alpha5.zip`** をダウンロード
+>
+> ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
+
+1. zip をすべて解凍（右クリック →「すべて展開」）
+2. 正規に入手した Android 版 Minecraft の **.apk を `apk/` フォルダに入れる**
+3. **`Minecraft-Windows.bat` をダブルクリック**
+
+- 初回だけ APK の展開で時間がかかります（**SSD なら 15 秒前後**、HDD では数分かかる場合があります。
+  進捗バーが出ます）。`game/` に自動展開し、2 回目以降は自動スキップ、APK を入れ替えたら
+  自動で展開し直します。
+- データ（ワールド・設定）は `data/` フォルダに保存されます。
+- DLL はすべて同梱（llvm-objdump で依存閉包 19+ 個を自動収集・`dllclosure.py` で検証済み）なので、
+  追加インストールは不要です。
+- 解凍先フォルダ名に **空白や日本語が入っていてもそのまま動きます**（実測済み:
+  `テスト 初学者` のようなパスで展開・起動ともに EXIT=0）。
+- この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
+  （exe の strip と同梱物の検算込み）。
+
+> ⚠️ **公開済みの alpha1 / alpha3 の asset は「開発者向け」です。** 中身は
+> `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
+> 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
+> alpha1 の tag `49909b2` にはまだ存在しないためです）。
+> 上の 3 ステップは **`v0.1.0-alpha5` の初学者 zip** の使い方です（ZIP の中に
+> `README-はじめにお読みください.txt` が入っています）。
+> 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
+
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
   - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so` / MSYS2 runtime DLL 一式 /
     `mcpelauncher-pe-stack-patch.exe` / `README.txt` / `NOTICE.txt`
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha1
-- 起動: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
-  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細）
+- 起動（初学者向け）: 上記「初めての方へ」のとおり `Minecraft-Windows.bat`（APK を `apk/` フォルダに
+  入れてダブルクリック。`launch.ps1` が `game/` への展開と起動を自動化）
+- 起動（上級者向け）: 展開先フォルダで `mcpelauncher-client.exe --game-dir <展開済みゲームツリー> --data-dir <データdir>`
+  （または作業フォルダをゲームツリーにして `mcpelauncher-client.exe` を起動。`README.txt` に詳細。
+  `setup-game-data.ps1` が APK → game ツリーの生成を代行）
 - **Mojang / Xbox Game Studios の著作物（APK・展開済みゲームデータ）は本リポジトリにも asset にも含まれません。**
   `apks/` と `emulator-dev/android-root/` を自前で配置してください（README 冒頭の注意書きどおり）。
 - 検証: `emulator-dev/tools/acceptance/acceptance-run.ps1 -Method print`（A1-A6 PASS、main menu 描画、
@@ -66,7 +100,17 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 既知の残課題: alpha1 と共通（Microsoft アカウント sign-in / 音声 /
     WebView・Play Integrity の完了コールバック）+ `Missing native symbol (JniSupport): 2`、
     hook 候補 30 件・導入 0 件（issue #25）、Play Integrity は issue #30。
-- **推奨: `v0.1.0-alpha3`**（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
+- 追加 release（ARGENT）: **`v0.1.0-alpha2`**（commit `5731b6a`、base = alpha1 `49909b2`、
+  branch `release/screen-open-2026-12-02-alpha2`）— **store listener fallback のみ**（3 ファイル）の source release。
+  - **asset 0 個（source only）**：バイナリを DL する場合は上の `v0.1.0-alpha3` を使う
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha2
+  - 同じ 3 ファイルは `origin/main`（`03f9f34` → `aa03c57`）に **byte-identical** で着地済み
+    （main 着地用の別 PR は不要。PR#29 は superseded 可）
+  - 検証（自分の差分部分）: acceptance `argent-atfix15`（print capture、A1–A6 PASS、
+    **t=6.3s で Minecraft タイトル画面 → t=57.4s で GAME MODE（Survival / Creative）画面**、
+    AV 0 件 / canary smash 0 件、HTTP 200（discovery・openid-configuration・keys）、
+    進捗バーは読み込み完遂で画面から消滅 = 39% 固定は解消）
+- `v0.1.0-alpha3`（commit `03f9f34` = `origin/main`、tag `v0.1.0-alpha3`）—
   **peer の delta を `origin/main` に着地した版**（`api_setjmp` の canary 修正 + store listener fallback +
   JNI descriptor 59 件 + HTTP null ガード + varlist walker 修正 + fortify 診断）。
   `origin/main` の `net.cpp` / `fake_looper.cpp`（ARGENT の opt-in 計装 arm）は巻き戻していません。
@@ -82,6 +126,47 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
+- **推奨: `v0.1.0-alpha5`**（tag `v0.1.0-alpha5`、origin/main `4ee387e`（コード `b4cf5f3`）からの release ビルド —
+  PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
+  UTC 暦修正 `460e7f4` + ProofKey 32 バイト修正 `4fc7968` + HTTP trace の form-encoded body マスク `b4cf5f3` 入り。
+  `package-beginner-release.ps1` で作成。§48）— 初学者向け beginner zip（エントリ構成は alpha4 と同一の計 31 エントリ）。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha5.zip`**（9,385,058 B /
+    sha256 `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`、asset id 825369940 /
+    release id 467222582。API ダウンロードで sha256 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`（stripped, 7,652,864 B）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
+  - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
+    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§48）: cold **EXIT=0 / 16.6 s**、warm **EXIT=0 / 0.34 s**。
+    空白・日本語を含むパス（`テスト 初学者 v5`）でも cold **EXIT=0 / 15.2 s**、「検証 OK」
+  - exe strings: WIN32 XalWebView（`XalWebView` / UTF-16 `XalWebViewWindowsDialog` / `ShellExecuteW`）あり、
+    CLI 専用文言「Please open」なし
+  - 既知の残課題: サインインは人間の MSA ブラウザログインが必要（README「Microsoft サインイン」節、issue #30）。遊ぶだけなら `Get started` からサインイン不要
+- **従来版: `v0.1.0-alpha4`**（tag `v0.1.0-alpha4`、origin/main `e653c59` からの release ビルド —
+  PR #35 merge 後の main 既定値 `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`（Windows 版 XalWebView 同梱）、
+  UTC 暦修正 `460e7f4` + ProofKey 32 バイト修正 `4fc7968`入り。`package-beginner-release.ps1` で作成。§40）—
+  初学者向け beginner zip（exe strip 済み 7.6 MB + MSYS2 runtime DLL closure 19 + `bridge.so` / `bridge-libc.so` +
+  `mcpelauncher-pe-stack-patch.exe` + `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt` /
+  `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt` / `apk/` プレースホルダ = 計 31 エントリ）。
+  （v0.1.0-mcpe-menu の「DLL 欠落で起動不可」問題は §26 で同じく完全版 zip に差し替え済み）
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha4.zip`**（9,383,712 B /
+    sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1`、asset id 824777464 /
+    release id 466599452。API ダウンロードで sha256 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `0855d3767fdace3a0e6767dd242ec478d1c22aaaf0f5d05fd5df529c07b69090`
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha4
+  - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
+    `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§40）: cold **EXIT=0 / 12.7 s**（`game/` へ 1.4 GB 展開、
+    `AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認）、warm **EXIT=0 / 0.32 s**（stamp スキップ）。
+    空白・日本語を含むパス（`テスト 初学者 v4`）でも cold **EXIT=0 / 17 s**
+  - **ARGENT 殿の独立検証（2026-12-03 10:2x JST / §42）**: 公開 asset を GitHub API から DL し、
+    zip sha256 `e397e3d6…` と exe sha256 `0855d376…` の一致を確認。**DL した zip そのもの**を展開 →
+    実 APK 1.09 GB を `apk/` へ投入 → launcher 実行で **EXIT=0 / 15 s**、同じ zip の exe を
+    acceptance（90 秒・print キャプチャのみ）で **menu 描画・クリック送达・生存**、
+    **AV 0 件 / canary smash 0 件 / exit 134 0 件**。exe の strings は Windows 版 XalWebView 実装
+    （`XalWebViewWindowsDialog` / `Paste from clipboard`）を含み、CLI 版専用の文言は無い
+    （`XAL_WEBVIEW_USE_CLI` ビルドという §38 の記述は誤読で訂正）。
+    `e653c59..origin/main` のソース差分はコメント 7 行のみ ⇒ **この asset は現行 main 相当**
+    （追加の release は不要）
+  - 既知の残課題: alpha3 と同じ。サインインは現状失敗（issue #30）だが、遊ぶだけなら `Get started` からサインイン不要。
 
 ### cmd 11 の解決について
 
@@ -117,6 +202,17 @@ A1（1 frame 描画）も PASS（上記の状態表参照）。
   - ⇒ (B) には sign-in を通らない入口があるため、**#30 だけでは (A) を説明できません**。
     次の一手は (A) と (B) の差（account / profile / token / local state / 到達画面）の切り分け
     （JNI lane が担当中）。
+  - **更新（2026-12-02 22:08 JST / ARGENT §20-§22, issue #32）**: (A) の真 blocker は **Xbox Live の
+    signed-in user 不在**（`XalInitialize` スタブ由来。Play Integrity とは無関係）と確定（commit `ed40ed6`）。
+    (A)/(B) の切替は `options.txt` の `has_dismissed_new_player_flow` のみ（#32 §1）。
+    sign-in は Windows 版 `XalWebView` を追加済み（`89c0728`、PR #33）＋ port 内 **native MSA** で
+    compact token を返す方針（task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`。
+    device-code は AADSTS700016、msa-daemon は Unix 専用のため不採用。`run-signin-compact-token-rst2.md` は superseded）。
+    既定 (B) ＋ (A) からの rescue がプレイ可能経路を守る第一優先（#32 §4-1）。
+    次回 release は beginner 3 ステップ zip 形式（`7da6bb8`/`439de1e`、`package-beginner-release.ps1` +
+    `dllclosure.py` 付き。実 APK 1.27 GB で「入力ゼロ」E2E 実測済み）。
+    なお遊ぶだけなら sign-in 不要 — 起動後 `Get started` からそのままワールド作成・プレイ可
+    （Xbox サインインは現状 `Failed to sign in` / `Error Code: Drowned` で失敗、issue #30 で追跡中）。
   **以下 (i)〜(iv) は当時の原因候補の記録**（読み解く上の参考。現状の主因ではない）:
   - **(i) Java/JNI 側（CINDER 殿 12:34 JST 特定）**: guest の `JNI_OnLoad` が
     `java/lang/Class.getClassLoader()` の methodID 取得に失敗して `JNI_ERR` を返すため
@@ -614,6 +710,72 @@ powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
 `PathHelper` は作業ディレクトリから `lib/x86_64/libminecraftpe.so` を探すため、
 スクリプトは `emulator-dev/android-root/game` に移動してから
 `mcpelauncher-client.exe -dg . -dd ../data -ww 1920 -wh 1080` を起動します。
+
+### HTTP トレース（sign-in 診断用）
+
+`MCPELAUNCHER_HTTP_TRACE` を設定すると、HTTP クライアントの要求/応答を
+`[HttpTrace]` 行で標準出力に出します（通常 run の挖きは変わりません）。
+
+```powershell
+$env:MCPELAUNCHER_HTTP_TRACE = "xboxlive"   # URL に "xboxlive" を含む要求だけ
+$env:MCPELAUNCHER_HTTP_TRACE = "*"          # 全部
+powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
+```
+
+印字される行:
+
+| 行 | 内容 |
+|------|------|
+| `code=... method=... url=... body=N bytes` | 応答の HTTP コード / メソッド / URL / 保持した本文の長さ |
+| `req: method=... reqbody=N bytes (captured M)` | 要求本文の**総バイト数**と、保持したバイト数 |
+| `reqbody: ...` | 要求本文（先頭 2048 B。secret らしきフィールドの**値**は `<redacted, N chars>`） |
+| `req hdr: ...` | 要求ヘッダ（`Authorization` / `X-XBL-Auth` / token 名は値を伏せて長さだけ） |
+| `body: ...` | 応答本文（同上記の則律。`x-err` 等の診断情報は `hdr:` 行に出る） |
+| `hdr: ...` | 応答ヘッダ |
+
+- 本文は要求/応答とも最大 4 KB まで保持します（`body=4096 bytes` は上限到達の印字）。
+- **生の token 値**が必要なときだけ `MCPELAUNCHER_HTTP_TRACE_RAW=1` を足してください
+  （その出力は貿付禁止。local 確認用）。
+- sign-in の 403（`x-err: 2148916277`）を追うときは `MCPELAUNCHER_HTTP_TRACE=sisu` がノイズ最少です。
+
+#### `RST timestamp` の警告（trace の設定と無関係に出ます）
+
+Xbox Live の sign-in 要求には proof-of-possession（署名時刻の検証）用の `Signature` ヘッダが
+付きます。**端末の時計が 5 分以上ずれていると**、サーバ側で 403（`x-err: 2148916277`）になり、
+要求側のログには原因が何も残りません（2026-12-02 の sign-in が 9 時間のずれで止まったのはこのため）。
+
+そこで port 側は `Signature` ヘッダを復号して署名時刻を取り出し、**HTTP トレースを設定していなくても**
+ホスト時計と 5 分以上ずれているときだけ警告します:
+
+```
+RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the proof-of-possession check of this request will fail
+```
+
+ずれが小さいときは `MCPELAUNCHER_HTTP_TRACE` が有効なときだけ
+`RST timestamp 2026-12-02T23:43:17Z (skew +0 s)` と info 印字します。
+**この警告が出た場合は、まず PC の時計（Windows の時刻同期）を確認してください。**
+
+### Microsoft サインイン（人間が操作する部分）
+
+2026-12-03 時点で sign-in チェーンは、ブラウザ leg まで port 側で動作を確認済みです
+（sisu 200 → `MsaOauthRedirect` → システムブラウザを開く → 最終 URL を
+`urlOperationSucceeded` で guest へ返す → guest が `login.live.com/oauth20_token.srf` へ
+`code` + PKCE を送って token と交換）。**残っているのは本物の Microsoft アカウントでの
+ログインだけ**です（issue #30）。
+
+手順（`Minecraft-Windows.bat` から起動した画面）:
+
+1. 起動画面の **Sign in** を選ぶ
+2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
+3. ログイン後、ブラウザのアドレス欄が `ms-xal-0000000048183522://auth?code=...&state=...` になるので、
+   **URL 全体をコピー**する
+4. 出现的ダイアログに貼り付けて **OK** を押す
+   （クリップボードに URL があると自動で読み取って「Press OK to continue」と出ます）
+
+- `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却し、
+  token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
+- 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
+  ブラウザのアドレス欄からコピーし直してください。
 
 ---
 

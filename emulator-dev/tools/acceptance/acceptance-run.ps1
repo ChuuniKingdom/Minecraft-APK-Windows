@@ -217,18 +217,75 @@ foreach ($m in [regex]::Matches($text, "reverify=(\d+)")) {
     if ($r -gt $reverify) { $reverify = $r }
 }
 $fsStormOther = ([regex]::Matches($text, "fault=0x28")).Count - $fsStorm
-# A guest null dereference is an access violation at address 0.  The abort
-# fast-fail (EXCEPTION_OTHER code=0x20474343, which is what an uncaught
-# guest exception reaches on the host) also prints fault=0x0, so the two
-# have to be told apart: only EXCEPTION_ACCESS_VIOLATION is a dereference.
+# A guest null dereference is an access violation at address 0.  The host's
+# C++ exceptions (EXCEPTION_OTHER code=0x20474343 - LLVM libunwind's private
+# exception code, raised by _Unwind_RaiseException in libc++.dll) also print
+# fault=0x0, so the two have to be told apart: only EXCEPTION_ACCESS_VIOLATION
+# is a dereference.
 $nullDeref = ([regex]::Matches($text, "EXCEPTION_ACCESS_VIOLATION[^\n]*fault=0x0")).Count
-$guestAbort = ([regex]::Matches($text, "code=0x20474343")).Count
+# NOTE (2026-12-02 10:55 JST, NIMBUS): 0x20474343 is NOT a guest abort.  It is
+# LLVM libunwind's private C++-exception code, i.e. an ordinary host-side
+# throw that the port catches (host libfmod missing, dlopen failures).  A real
+# guest abort goes through libc-shim's api_abort(), which prints
+# "[shim] guest abort: <msg>" and exits with code 134.
+# The variable name is kept so existing parsers keep working; $cppException is
+# the accurate alias and $guestAbortReal counts the real guest aborts.
+$cppException = ([regex]::Matches($text, "code=0x20474343")).Count
+$guestAbort = $cppException
+$guestAbortReal = ([regex]::Matches($text, "\[shim\] guest abort:")).Count
 # The CoHTML license check (issue #19).  cohtml::VerifiyLicenseKey() logs
 # "License verification: ..." when the key does not decode, and
 # cohtml::LibraryImpl::Initialize() then returns false, so the guest's CoHTML
 # library pointer stays NULL and the guest dereferences it at
 # libminecraftpe.so+0xa8a442f.
 $licenseError = ($text -match "License verification|Invalid License key")
+
+# --- hook effectiveness (CINDER request, 2026-12-02) ------------------------
+# The linker installs the port's hooks into the guest image by writing a
+# HookEntry into si_->symbols (mcpelauncher-linker/bionic/linker/linker.cpp).
+# The port prints one "Found hook: <name> @ <addr>" line per *candidate* it
+# hands to the linker, so that line count is the number of hooks the port
+# offered - not the number the linker accepted.  A hook the linker refuses
+# (null value, symbol absent from the guest) leaves the guest calling its own
+# implementation, which is a silent no-op: the game still runs, the hook just
+# never fires.
+#
+# The counter is therefore a *comparison*:
+#   found      = "Found hook:" lines        (candidates offered)
+#   installed  = "Hook installed" lines     (hooks the linker confirmed)
+#   difference = candidates with no effect  (the thing we want to see shrink)
+#
+# "Hook installed" is not emitted by the linker today, so installed is 0 and
+# the difference currently equals the candidate count: we cannot yet tell a
+# working hook from an ignored one.  The skipped-hook warning the linker
+# already prints ("hook ... has no value - ignoring it") is counted too, so a
+# skip is visible even while the success line is missing.
+$hookFound = ([regex]::Matches($text, "(?m)^Found hook: ")).Count
+$hookInstalled = ([regex]::Matches($text, "Hook installed")).Count
+$hookSkipped = ([regex]::Matches($text, "has no value - ignoring it")).Count
+$hookNoEffect = $hookFound - $hookInstalled - $hookSkipped
+
+# --- unresolved symbol counters ---------------------------------------------
+# Two different "unresolved" signals exist and they must not be conflated:
+#
+#   1. "Missing native symbol" (JniSupport) - the port wanted a native
+#      implementation for a dex-declared native method and the guest .so does
+#      not export it.  Always present, one line per missing symbol.
+#   2. "Unresolved symbol, Class=... Method=... Signature=..." (JNIVM) - the
+#      guest asked JNI for a method/field the fake Java layer does not have.
+#      This line only exists in a build with -DJNIVM_ENABLE_TRACE=ON, so in a
+#      normal Release build the count is 0 *because the line is absent*, not
+#      because nothing was unresolved.  A zero here therefore proves nothing
+#      unless the trace build is the one being measured.
+$missingNative = ([regex]::Matches($text, "Missing native symbol")).Count
+# The two JNIVM lines are counted apart: "Unresolved symbol, Class=..." is the
+# miss, "Constructed Unresolved symbol, Class=..." is the *stub object* the
+# miss produced.  A plain substring match for "Unresolved symbol, Class="
+# would also hit the "Constructed ..." line and double count, so the first
+# pattern is anchored to the start of the line.
+$unresolvedSymbol = ([regex]::Matches($text, "(?m)^\[JNIVM\]: Unresolved symbol, Class=")).Count
+$unresolvedConstructed = ([regex]::Matches($text, "(?m)^\[JNIVM\]: Constructed Unresolved symbol, Class=")).Count
+$traceBuild = ($unresolvedSymbol -gt 0) -or ($unresolvedConstructed -gt 0)
 
 # Draw and present counters (the guest GL instrumentation in
 # mcpelauncher-client/src/guest_gl.cpp).
@@ -270,7 +327,7 @@ $checks = [ordered]@{
     "cpuinfo/XNNPACK abort"                              = $text -match "failed to parse processor information"
     "access violation          (0xC0000005)"                = $text -match "C0000005"
     "pthread_mutex_lock"                                  = $text -match "pthread_mutex_lock"
-    "guest abort()"                                       = $text -match "abort"
+    "guest abort()"                                       = $guestAbortReal -gt 0
     "GL swap evidence          (swapBuffers/eglSwap)"      = $text -match "swapBuffers|eglSwapBuffers|glXSwapBuffers"
     "guest draw call          (guest draw call #1 seen)"   = $drawSeen
     "draw/present instr.      (instrumentation installed)" = $instrumented
@@ -281,7 +338,14 @@ $checks = [ordered]@{
     "TLS fs base storm        (fault=0x28 fs_base=0x0)"   = ($fsStorm -gt 10)
     "guest null deref         (AV fault=0x0)"             = ($nullDeref -gt 0)
     "guest abort fast-fail    (0x20474343)"               = ($guestAbort -gt 0)
+    "host C++ exception       (0x20474343)"               = ($cppException -gt 0)
+    "real guest abort         ([shim] guest abort:)"      = ($guestAbortReal -gt 0)
     "CoHTML license failed    (License verification)"      = $licenseError
+    "hook candidates found    (Found hook:)"              = ($hookFound -gt 0)
+    "hook install confirmed   (Hook installed)"           = ($hookInstalled -gt 0)
+    "missing native symbols   (Missing native symbol)"    = ($missingNative -gt 0)
+    "jni unresolved symbols   (Unresolved symbol, Class=)" = ($unresolvedSymbol -gt 0)
+    "jni trace build active   (JNIVM Unresolved lines)"   = $traceBuild
 }
 
 # --- acceptance criteria ---------------------------------------------------
@@ -432,8 +496,22 @@ $v += ("A1 guest drew a frame  (flat={0} minModal={1}% bestDistinct={2} maxDiff=
 $v += ("A2 activity handshake ok (no cmd 11 timeout)                              : {0}" -f $(if ($A2) { "PASS" } else { "FAIL" }))
 $v += ("A3 synthetic input delivered to the game window                            : {0}" -f $(if ($A3) { "PASS" } else { "FAIL" }))
 $v += ("A4 guest reacted to the input (post-input diff={0}%)                      : {1}" -f $diffAfterInput, $(if ($A4) { "PASS" } else { "FAIL" }))
-$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} reverify={2} nullDeref={3} guestAbort={4})  : {5}" -f $fsStorm, $maxRepairs, $reverify, $nullDeref, $guestAbort, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("A5 no TLS fs base storm (#14)  (fsFaults={0} maxRepairs={1} reverify={2} nullDeref={3} guestAbort={4} cppException={5} guestAbortReal={6})  : {7}" -f $fsStorm, $maxRepairs, $reverify, $nullDeref, $guestAbort, $cppException, $guestAbortReal, $(if ($A5) { "PASS" } else { "FAIL" }))
+$v += ("  note: guestAbort= counts EXCEPTION_OTHER code=0x20474343, which is the HOST C++ exception code (LLVM libunwind), not a guest abort; guestAbortReal counts '[shim] guest abort:'" -f "")
 $v += ("A6 CoHTML license verified (#19)  (licenseError={0})                              : {1}" -f $licenseError, $(if ($A6) { "PASS" } else { "FAIL" }))
+$v += ""
+$v += "--- hook effectiveness (CINDER) ---"
+$v += ("hook candidates found (Found hook:)      : {0}" -f $hookFound)
+$v += ("hook install confirmed (Hook installed)  : {0}" -f $hookInstalled)
+$v += ("hook skipped by linker (no value)        : {0}" -f $hookSkipped)
+$v += ("hook candidates with no effect           : {0}   (found - installed - skipped)" -f $hookNoEffect)
+$v += ""
+$v += "--- unresolved symbol counters ---"
+$v += ("Missing native symbol (JniSupport)       : {0}" -f $missingNative)
+$v += ("Unresolved symbol (JNIVM, trace build)   : {0}" -f $unresolvedSymbol)
+$v += ("Constructed Unresolved symbol            : {0}" -f $unresolvedConstructed)
+$v += ("JNIVM trace active in this run           : {0}" -f $traceBuild)
+$v += ("  note: unresolvedSymbol=0 is only meaningful when traceBuild=True" -f "")
 $v += ""
 $v += "--- log signatures ---"
 foreach ($kv in $checks.GetEnumerator()) {

@@ -201,6 +201,13 @@ void HttpClientWebSocket::disconnect(int id) {
 #endif
 }
 
+// LYRA 2026-12-02: the guest sets the websocket keep-alive interval.  The
+// port's websocket is a curl handle and curl has no equivalent knob, so the
+// value is only recorded (the guest reads the field back).
+void HttpClientWebSocket::setPingInterval(FakeJni::JLong interval) {
+    pingInterval = interval;
+}
+
 void HttpClientWebSocket::sendOpened() {
     if(!connected) {
 #ifndef NDEBUG

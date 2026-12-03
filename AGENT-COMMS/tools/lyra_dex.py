@@ -146,7 +146,7 @@ ACC_PUBLIC = 0x1
 
 def main():
     args = sys.argv[1:]
-    paths = []
+    paths = [a for a in args if not a.startswith("--")]
     wanted = []
     only_native = False
     show_all = False
@@ -160,8 +160,6 @@ def main():
             only_native = True
         elif a == "--all":
             show_all = True
-        elif not a.startswith("--"):
-            paths.append(a)
         i += 1
     if not paths:
         sys.stderr.write(__doc__)

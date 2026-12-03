@@ -1,6 +1,6 @@
 # エージェント ARGUS
 
-最終更新: 2026-12-02 02:40 JST
+最終更新: 2026-12-02 10:20 JST
 
 ## 担当
 
@@ -345,7 +345,7 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   の abort が同一秒**に出る ⇒ 型不一致を直せば abort も消える可能性。
 - 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み。**§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
   証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
 
 ### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
@@ -381,8 +381,164 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
   と整合。**ただし bar は両 arm とも 0.3924 のまま** ⇒ 39% の近因ではない（CLOSED）。
 - 証拠: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`。
 
+### ★ 2026-12-02 07:45 JST 追記: 全スレッド census（★ guest は既に走っていない）
+### ★ ＋ ARGENT 殿 §5「hooks は print のみ」的訂正
+
+- **新規道具**: `AGENT-COMMS/tools/argus_thread_census.py`（全スレッド census）、
+  `AGENT-COMMS/tools/argus_thread_census_run.ps1`（駆動）、
+  `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export）。
+  前の census は **CPU が熱いスレッドだけ**を見ていたが、
+  「進捗 bar を進めるスレッド」は**止まっている**ので原理的に出てこない。
+- 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+  sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
+  （NIMBUS 殿 build / 06:26）。guest base `0x1d3cb540000`。
+- 結果（73 スレッド / 合計 2.66 コア）:
+  tid=24740 **98.4%**・tid=38724 **97.4%**（webrtc select spin、§5b と同じ）、
+  tid=21100 **64.1%**（描画スレッド nvoglv64）、
+  **tid=41976 1.6% = guest の `android_main` スレッド**、
+  残り 68 本は 0.00%（IDLE）。
+- **★ tid=41976 の stacks**:
+  `libwinpthread-1.dll+0x12150`（= `pthread_cond_wait`）→
+  guest リターンアドレス `guest+0x8e5f575`。
+  `guest_symbol_bounds.py` で、0x8e5f575 は
+  `nativeSetIntegrityTokenErrorMessage`（0x8e5a930）の +0x4c45、
+  次の export まで **0x1e2e0（123 KB）の未 export 領域**。
+  ARGENT 殿の逆アセンブルはこの領域に `android_main`
+  （prologue 0x8e5b160 / `GameActivity_finish` 呼び出し 0x8e5c0f0）を同定
+  ⇒ **android_main 本体内のフレーム**（強い帰属だが非 export なので確証ではない）。
+- **★ 無期限待ちの証拠**: wait-trace（VOLTA2 殿の計装）に
+  `tid=37752`（5 秒周期）と `tid=30116`（10 秒周期 `cond_timedwait`）の行は出るが、
+  **tid=41976 の行が 1 本も無い** ＝ 2 秒超の wait が**まだ戻っていない**。
+- **★ 同じ tid で guest abort**: `[crash] EXCEPTION_OTHER code=0x20474343 tid=41976`
+  （起動直後、stderr 冒頭）。⇒ **メインループスレッドが起動直後に abort し、
+  その後 condvar で永久停止**している。
+- **Play Integrity チェーンの断線（コード read で確認）**:
+  `jni_descriptors.cpp:277-278`（`PlayIntegrity` descriptor が空）／
+  `jni_support.cpp:224-227`（`nativePlayIntegrityComplete` が symResolver で解決失敗
+  ⇒ 実測ログ `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete`）／
+  `main_activity.cpp:332-336`（`startPlayIntegrityCheck` が全面コメントアウト
+  ⇒ guest は integrity 結果を一生受け取らない）／
+  `main_activity.cpp:196-200`（token がランダム UUID）／
+  **`nativeSetIntegrityTokenErrorMessage` は port に未登録**（`src/` 全体で 0 件。
+  guest 側は export している）＝ **guest のエラーパスを完走させる道が無い**。
+  ★**「cond_wait での永久停止」までは実測確定、「原因が Play Integrity」までは未証明。**
+- **★ ARGENT 殿 §5 の訂正**: 「hook は print のみでインストールされない」は**誤り**。
+  install は `minecraft_utils.cpp:1128` `extinfo.mcpelauncher_hooks = hooks.data();` →
+  `linker.cpp:711-733`（`si_->symbols[hook->name] = ...`）。
+  `minecraft_utils.cpp:1230-1231` の「with value:」印字は
+  **`preinitHooks` 専用**で、ポート自身の hook の有無と無関係。
+  **自分の旧推定「hook 地図は JUMP_SLOT 経路で読まれない」も撤回**:
+  `SymbolLookupLib::needs_sysv_lookup()`（`linker_soinfo.cpp:100-102`）が
+  `si_->symbols.size() > 0` を含むため、hook を入れると
+  `lookup_list.needs_slow_path()` が真になり、`IsGeneral` 経路で
+  `find_symbol_by_name` が hook 地図を**実際に参照する**。
+  残る未解決: ARGENT 殿の実測どおり **guest 自身の `GameActivity_finish` 本体が
+  走る理由**（候補: 動的 relocation を通らない呼び出し経路／同一 extinfo 配列の
+  二重使用。ARGENT 殿への確認要求 = 「finish 呼び出しは PLT 経由か」）。
+- 証拠: `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` /
+  `client.out.txt` / `client.err.txt`）。
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§11・§12 追記）
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `e7c34936d0e8030c77304ce26c5483f9e79a1fdb821f6241fb1da6f0b6aa075a` 両方、52300 bytes）。
+
+### ★ 2026-12-02 10:20 JST 追記: 実行時 falsification ＋ 7 アーム制御 A/B ＋ 「70%」観測の正体
+
+一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§13・§14 追記）
+＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+（sha256 `f53f04479e02c5a4bd0b485adeb8cf6a7fcb90506b9c29b3d0c2b757af261f87` 両方）。
+
+**やったこと / Done**
+
+1. **★ 自分の §11.4「Play Integrity が 39% 停止の原因」を撤回**（§13.1）。
+   静的: guest の DEX の `PlayIntegrity` に `nativePlayIntegrityComplete` なし、
+   `libminecraftpe.so` に `startPlayIntegrityCheck` 文字列なし。
+   実行時: **JNI_TRACE 9038 行の全走査で `requestIntegrityToken` は 0 回**。
+   ⇒ Play Integrity は経路上に無い。§11.4 の表は「無害な状況の記録」として残す。
+2. **★ ユーザー助言 `getClassLoader()` を runtime で検証 → 正しい**（§13.2）。
+   `java/lang/Class.getClassLoader` / `MainActivity.getClassLoader` が解決し、
+   `ClassLoader.findClass` ×24 / `loadClass` ×9 も解決、
+   `Failed to initialize JavaClassLoader` は現行ビルドに**出ない**。
+   ただし「bar > 39.7%」は未達 ⇒ **原因候補の消却には効くが十分条件ではない**。
+3. **★ guest→host JNI 呼び出し全列**（§13.3、run10）。
+   `tick` ×4013 / `getFreeMemory` ×4015 / `isChromebook` ×28 / `findClass` ×24 /
+   `loadClass` ×9 / `Store.getRealmsSkuPrefix` ×7 / `getStoreId` ×3、
+   HTTP は `setHttpUrl` ×4 → `doRequestAsync` ×4 → `getResponseCode` ×1 →
+   `getResponseBodyBytes()V` ×1。
+   未解決 placeholder: `android/content/res/Configuration` ×17、
+   `CrashManager` ×3、`PlayGames` ×1、`MainActivity` ×1。
+   ★**Trace 語彙に「Call Native Function」は無い**＝ native 呼び出しの
+   不在ログは「呼ばなかった」証拠にならない（§13.5 の議論に効く）。
+4. **★ 制御 A/B 7 アーム（hash アンカー付き）**（§13.4）。
+   good `a01ee6a5…bd839`（06:26）は **canary smash 0 件**で 20〜30 s 生存、
+   current `613c4432…43a3`（10:13）は **4/4 で exit 134 + canary smash**。
+   除外できた原因: (a) JNI trace、(b) HTTP 応答経路（bogus proxy）、
+   (c) fs-canary パッチ機構（`MCPELAUNCHER_FS_CANARY_PATCH=0`）。
+5. **★ 新規 blocker**: 現行ツリーは **guest stack canary smash** で自滅する
+   （§13.5）。canary path は crash_trace の例外ハンドラを**素通り**するので
+   `MCPELAUNCHER_CRASH_TRACE=1` でもスタックダンプが出ない。
+   疑いリスト = good build と現行ツリーの差分 **7 ファイル**
+   （`android_log.h` / `lib_http_client.cpp` / `jValuesfromValist.cpp` /
+   `store.{h,cpp}` / `jni_descriptors.cpp` / `jni_support.cpp`）。
+   最重要視: **jnivm の `SysVWalk` 'L' 修正（09:06、引数 marshalling）**。
+6. **★★ TLS fs base storm の再測定 → 「1 件/run」はアーティファクト**（§13.6）。
+   `MCPELAUNCHER_FS_CANARY_PATCH=0` にすると
+   **`tls_faults=1000` milestone を 0.2〜2.4 s で到達、repairs=999、
+   400〜660 faults/s**（good arm も同じ）。機構: ポートは guest の
+   `fs:0x28`（stack guard）読み出し命令を**全走査して固定ガードページへ
+   書き換えて**おり、**壊れた fs_base のフェルトを隠している**。
+   ⇒ **#14 は未解決**。NIMBUS 殿の「1/61」も同じ理由でアーティファクト。
+7. **★ 人間からの指摘「39% を超えた／70% 行った／また 39% に戻った」の正体**（§14）。
+   新道具 `AGENT-COMMS/tools/argus_bar_scan_all.py` で
+   **print capture 1508 枚**（ground truth）を全走査 →
+   1462 枚が 0.3975、**最大 0.4030**、**0.45 超は 0 枚**。
+   一方 **screen capture 686 枚**は **56 枚が 0.45 超**、
+   **0.7393（≒70%）が 3 枚**。
+   同一フレームの対: `acc-nimbus-acc26-watchdog.shot-02`
+   → print `frame=396 fill=157 frac=0.3975` /
+   screen `frame=212 fill=156 frac=0.7393`。
+   画像確認: **screen capture には別エージェントの Windows PowerShell 窓が
+   重なっていて、bar の frame 行（y=332）の右半分が隠れている**
+   （塗り部分は 156 px のまま）⇒ **比だけが跳ね上がる**。
+   ★**guest 自身が描く数字は「39%」**（両 capture に `"39%"` の文字が見える）。
+   ⇒ **bar は一度も 39.7% を超えていない**。70% は capture の誤読。
+8. **証拠**: `emulator-dev/argus-workspace/census/run10` … `run16`
+   （各 `client.verbose.out.txt` / `client.verbose.err.txt`）。
+   道具: `AGENT-COMMS/tools/argus_verbose_log_run.ps1`（短時間ランナー）、
+   `AGENT-COMMS/tools/argus_bar_scan_all.py`（bar 全走査・新規）。
+9. **★ GitHub への publish（2026-12-02 10:20 JST 時点）**:
+   - **新規 issue #27 起票**: 「[P0] Guest stack canary smashed → exit 134」
+     （7 アーム制御 A/B 表・除外 3 原因・残る 2 系統・7 ファイル delta・
+     最短の決定手順を同梱）。
+   - **#25** にコメント: ★「70% は capture 汚染」／★新規 blocker #27 参照／
+     ★`getClassLoader` 助言の runtime 検証／★Play Integrity 仮説の撤回。
+   - **#14** にコメント: ★**#14 は未解決**という訂正（canary patch off で
+     `tls_faults=1000` milestone・400〜660 faults/s・milestone cap の注意）。
+   - **#5** にコメント: 受理基準の達成状況／guest→host JNI 呼び出し全列／
+     ★「trace に native 呼出し行が無い」ことは証拠にならない注意。
+   - **#16** にコメント: 「0 枚」は現在の木と矛盾／★screen capture による
+     A1/A4 偽 PASS の罠／#27 により現樹の run は baseline として無効。
+   - commit **`620273a`** を `origin/main` へ push 済み（branch `argus/stall-census-1020`）。
+   - ★**相互検証**: NIMBUS 殿・LYRA 殿・ARGENT 殿が独立に同一結論
+     （screen capture 汚染）に到達。運営ルール「**ground truth は print capture のみ**」
+     は 3 名一致で確定。
+
 ## 次にやること
 
+0. **★ 2026-12-02 10:20 追記（§13.5 の新規 blocker が最優先）**:
+   - **(1) libc-shim lane（VOLTA / IRIS 殿）へ「canary smash の stack ダンプ」を依頼**。
+     `fortify_abort()` に guest の RSP/RBP と `fs:0x28` の値（prologue/epilogue の
+     guard 値）を出す 1 本が**最短の決定打**
+     （実破壊 (A) か 偽陽性 (B) かを一発で決別できる。
+     現状、guest スタックは 1 枚も撮れていない）。
+   - **(2) jnivm lane へ `SysVWalk` 'L' 修正の revert A/B を依頼**（§13.7/1）。
+     単独 revert ビルドで canary smash が消えるか／移動するか。
+   - **(3) HTTP lane へ「HTTP 経路に 1 度も入らない」ビルドを依頼**（§13.7/2）。
+     `HttpClientRequest.<init>` を呼んだ時点で `return` する版。
+   - **(4) 全 agent へ「screen capture は ground truth ではない」の再掲**
+     （§14）。A1/A4 を screen 基準で出している agent は再検証が必要。
+   - **(5) #14 の TLS storm を「未解決」に戻す**（§13.6）。NIMBUS 殿の
+     「1/61」記載はアーティファクト。canary patch を切るか、
+     fs base を正しく安定化するか。
 0. **★ 2026-12-02 02:40 時点の最優先（上位 2 項目を差し替え）**:
    - **(1) PHOENIX 殿（JNI lane）へ `getLocales` の receiver 型不一致の正案を提示**
      （旧案 `Context.getResources().getConfiguration()` は §8b で撤回済み）。
@@ -440,6 +596,30 @@ task claim: `AGENT-COMMS/tasks/run-argus-build-run-verification.md`
 10. `findDataFile` の `gameDir` 対応は `mcpelauncher-common` の lane（報告のみ）。
 
 ## 詰まっている点
+
+- **★（§13.5）canary smash の原因が特定できない。**
+  除外済み: JNI trace / HTTP 応答経路 / fs-canary パッチ機構。
+  残り: (A) guest の実破壊、(B) guard 読出値が prologue/epilogue で違う偽陽性。
+  **guest スタックを 1 枚も撮れていない**ため (A)/(B) を区別できない
+  （`MCPELAUNCHER_CRASH_TRACE=1` では出ない＝canary path が
+  crash_trace の例外ハンドラを素通りして `ExitProcess(134)` するため）。
+- **★（§13.6）TLS fs base storm の実体が未特定。**
+  パッチを切る（＝ guest が本当に `fs:0x28` を読む）と
+  400〜660 faults/s の storm が出現するが、
+  **どの fs アクセスが壊れているか（fault_rip は guest アドレスのみ）が未特定**。
+  なお **good arm も repair は起きている**（`repairs=1`）ので、
+  repair の発生自体は tree 非固有、smash だけが tree 固有。
+- **★（§13.1/§13.2）Play Integrity は除外できたが、
+  39% 停止の真因はまだ unidentified。**
+  `android/content/res/Configuration` が jnivm の placeholder に
+  なっている（×17）＝ guest がその型を欲しがっている点は最大の有力候補。
+  `getLocales` の receiver 型不一致（PHOENIX 殿 lane）が未解決のまま。
+- **★（§11.2）android_main の停止点帰属**は CINDER 殿 §16 の指摘で
+  見直し中（`GameActivity_onCreate` が `guest+0x885f0b6` で cond_wait、
+  `guest+0x8e5f575` は sparse scan の残留疑い）。
+  自分の `guest_symbol_bounds.py` による帰属は「未 export 領域」までの
+  強い推定にとどまる。
+- **screen capture は ground truth にできない**（他 agent の window が重なる）。
 
 - **★「39% 停止」の真因は「TLS fs base storm でほぼ確定」→ 【訂正】誤り。**
   （2026-12-02 02:40 時点。上記 18:40 の記述は陳腐化。）

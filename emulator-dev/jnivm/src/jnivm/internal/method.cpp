@@ -1,6 +1,10 @@
 #include "method.h"
 #include "log.h"
 #include <jnivm/internal/jValuesfromValist.h>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <vector>
 
 using namespace jnivm;
 
@@ -52,6 +56,9 @@ JNIVM_SYSV jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0
             }
         }
         if(ReturnNull) {
+#ifdef JNI_DEBUG
+            LOG("JNIVM", "GetMethodID MISS class=`%s` method=`%s` sig=`%s`", cur ? cur->nativeprefix.data() : "?", str0 ? str0 : "?", str1 ? str1 : "?");
+#endif
 #ifdef JNI_TRACE
             if(trace) {
                 LOG("JNIVM", "Unresolved symbol, Class=`%s`, %sMethod=`%s`, Signature=`%s`", cur ? cur->nativeprefix.data() : nullptr, AllowNative ? "Native" : isStatic ? "Static" : "", str0, str1);
@@ -89,6 +96,31 @@ JNIVM_SYSV jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0
 #endif
     }
     return (jmethodID)next.get();
+};
+
+template<bool isStatic, bool ReturnNull>
+JNIVM_SYSV jmethodID jnivm::GetMethodIDGuest(JNIEnv *env, jclass cl, const char *str0, const char *str1) {
+#ifdef JNI_DEBUG
+    if(str0 && (strncmp(str0, "native", 6) == 0 || strncmp(str0, "on", 2) == 0 || strncmp(str0, "Initialize", 10) == 0)) {
+        auto cur0 = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), cl);
+        LOG("JNIVM", "GetMethodIDGuest lookup class=`%s`(%p) method=`%s` sig=`%s` nmethods=%zu nnatives=%zu",
+            cur0 ? cur0->nativeprefix.data() : "?", (void*)cur0.get(), str0, str1 ? str1 : "?",
+            cur0 ? cur0->methods.size() : (size_t)0, cur0 ? cur0->natives.size() : (size_t)0);
+    }
+#endif
+    if(jmethodID id = GetMethodID<isStatic, true, false, false>(env, cl, str0, str1)) {
+        return id;
+    }
+    if(jmethodID id = GetMethodID<isStatic, true, true, false>(env, cl, str0, str1)) {
+#ifdef JNI_DEBUG
+        LOG("JNIVM", "GetMethodIDGuest NATIVE HIT method=`%s` sig=`%s`", str0 ? str0 : "?", str1 ? str1 : "?");
+#endif
+#ifdef JNI_TRACE
+        LOG("JNIVM", "Found native symbol, %sMethod=`%s`, Signature=`%s`", isStatic ? "Static" : "", str0 ? str0 : "?", str1 ? str1 : "?");
+#endif
+        return id;
+    }
+    return GetMethodID<isStatic, ReturnNull, false, true>(env, cl, str0, str1);
 };
 
 template<class T> T jnivm::defaultVal(ENV* env, std::string signature) {
@@ -173,6 +205,88 @@ template<> jobject jnivm::defaultVal(ENV* env, std::string signature) {
     return nullptr;
 }
 
+// ARGENT 2026-12-02: invoke a RegisterNatives fnPtr from the guest-side
+// Call*Method path. Guest GetMethodID can now hand out native Methods
+// (`native` set, `nativehandle` null); the jvalue* CallMethod variants
+// dispatch those here instead of silently returning the default value.
+// All port-registered natives use integer/pointer args only (Z B C S I J L [),
+// which SysV AMD64 passes in 8-byte slots, so forwarding each jvalue slot as
+// a jlong reproduces the argument exactly. F/D args or returns would need
+// XMM registers and are rejected via `supported`.
+static jlong callNativeFnPtr(JNIEnv *env, Method *mid, void *thisOrClass, const jvalue *args, bool *supported) {
+    const std::string &sig = mid->signature;
+    auto rp = sig.find('(');
+    auto rb = rp == std::string::npos ? std::string::npos : sig.find(')', rp);
+    if(rp == std::string::npos || rb == std::string::npos || rb < rp) {
+        if(supported) *supported = false;
+        return 0;
+    }
+    char ret = rb + 1 < sig.size() ? sig[rb + 1] : 'V';
+    if(ret == 'F' || ret == 'D') {
+#ifdef JNI_TRACE
+        LOG("JNIVM", "callNativeFnPtr: float/double return unsupported, Method=`%s` Signature=`%s`", mid->name.data(), sig.data());
+#endif
+        if(supported) *supported = false;
+        return 0;
+    }
+    std::vector<char> pt;
+    for(size_t i = rp + 1; i < rb; ++i) {
+        char c = sig[i];
+        if(c == 'L') {
+            auto sc = sig.find(';', i + 1);
+            if(sc == std::string::npos || sc >= rb) break;
+            pt.push_back('L');
+            i = sc;
+        } else if(c == '[') {
+            pt.push_back('[');
+            while(i + 1 < rb && sig[i + 1] == '[') ++i;
+            if(i + 1 < rb && sig[i + 1] == 'L') {
+                auto sc = sig.find(';', i + 1);
+                if(sc == std::string::npos || sc >= rb) break;
+                i = sc;
+            }
+        } else {
+            pt.push_back(c);
+        }
+    }
+    if(pt.size() > 12) {
+        if(supported) *supported = false;
+        return 0;
+    }
+    jlong a[12] = {};
+    for(size_t k = 0; k < pt.size(); ++k) {
+        jvalue v = args ? args[k] : jvalue{};
+        switch(pt[k]) {
+        case 'Z': a[k] = v.z; break;
+        case 'B': a[k] = v.b; break;
+        case 'C': a[k] = v.c; break;
+        case 'S': a[k] = v.s; break;
+        case 'I': a[k] = v.i; break;
+        case 'J': a[k] = v.j; break;
+        case 'L': case '[': a[k] = (jlong)(intptr_t)v.l; break;
+        case 'F': case 'D':
+#ifdef JNI_TRACE
+            LOG("JNIVM", "callNativeFnPtr: float/double arg unsupported, Method=`%s` Signature=`%s`", mid->name.data(), sig.data());
+#endif
+            if(supported) *supported = false;
+            return 0;
+        default: a[k] = 0; break;
+        }
+    }
+    using Fn = jlong (JNIVM_SYSV *)(JNIEnv *, void *, jlong, jlong, jlong, jlong, jlong, jlong, jlong, jlong, jlong, jlong, jlong, jlong);
+    return ((Fn)mid->native)(env, thisOrClass, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+}
+
+template<class T> static T fromNativeRet(jlong r) {
+    return static_cast<T>(r);
+}
+template<> void fromNativeRet<void>(jlong r) {
+    (void)r;
+}
+template<> jobject fromNativeRet<jobject>(jlong r) {
+    return reinterpret_cast<jobject>((intptr_t)r);
+}
+
 static Method* findNonVirtualOverload(Class*cl, Method*mid) {
     if(!cl) {
         return mid;
@@ -200,10 +314,30 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
     auto mid = ((Method *)id);
 #ifdef JNI_DEBUG
     if(!obj)
-        LOG("JNIVM", "CallMethod object is null");
+        LOG("JNIVM", "CallMethod object is null (method=`%s` sig=`%s`)", mid ? mid->name.data() : "?", mid ? mid->signature.data() : "?");
     if(!id)
         LOG("JNIVM", "CallMethod field is null");
 #endif
+    if (mid && mid->native && !mid->nativehandle) {
+        // ARGENT 2026-12-02: guest-visible RegisterNatives method - invoke
+        // the fnPtr instead of silently returning the default value.
+        try {
+            bool supported = true;
+            jlong r = callNativeFnPtr(env, mid, obj, param, &supported);
+            if(!supported) {
+                return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+            }
+#if defined(JNI_TRACE) || defined(JNI_DEBUG)
+            LOG("JNIVM", "Call Native Member Function Method=`%s` Signature=`%s`", mid->name.data(), mid->signature.data());
+#endif
+            return fromNativeRet<T>(r);
+        } catch (...) {
+            auto cur = std::make_shared<Throwable>();
+            cur->except = std::current_exception();
+            (ENV::FromJNIEnv(env))->current_exception = cur;
+            return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+        }
+    }
     if (mid && mid->nativehandle) {
         auto cl = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), env->GetObjectClass(obj));
         mid = findVirtualOverload(ENV::FromJNIEnv(env), cl.get(), mid);
@@ -288,12 +422,32 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
     auto mid = ((Method *)id);
 #ifdef JNI_DEBUG
     if(!obj)
-        LOG("JNIVM", "CallMethod object is null");
+        LOG("JNIVM", "CallMethod object is null (method=`%s` sig=`%s`)", mid ? mid->name.data() : "?", mid ? mid->signature.data() : "?");
     if(!cl)
         LOG("JNIVM", "CallMethod class is null");
     if(!id)
         LOG("JNIVM", "CallMethod field is null");
 #endif
+    if (mid && mid->native && !mid->nativehandle) {
+        // ARGENT 2026-12-02: guest-visible RegisterNatives method - invoke
+        // the fnPtr instead of silently returning the default value.
+        try {
+            bool supported = true;
+            jlong r = callNativeFnPtr(env, mid, obj, param, &supported);
+            if(!supported) {
+                return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+            }
+#if defined(JNI_TRACE) || defined(JNI_DEBUG)
+            LOG("JNIVM", "Call Native NonVirtual Member Function Method=`%s` Signature=`%s`", mid->name.data(), mid->signature.data());
+#endif
+            return fromNativeRet<T>(r);
+        } catch (...) {
+            auto cur = std::make_shared<Throwable>();
+            cur->except = std::current_exception();
+            (ENV::FromJNIEnv(env))->current_exception = cur;
+            return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+        }
+    }
     if (mid && mid->nativehandle) {
         auto clz = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), cl); 
 #ifdef JNI_TRACE
@@ -329,6 +483,26 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
     if(!id)
         LOG("JNIVM", "CallMethod method is null");
 #endif
+    if (mid && mid->native && !mid->nativehandle) {
+        // ARGENT 2026-12-02: guest-visible RegisterNatives method - invoke
+        // the fnPtr instead of silently returning the default value.
+        try {
+            bool supported = true;
+            jlong r = callNativeFnPtr(env, mid, (void *)_cl, param, &supported);
+            if(!supported) {
+                return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+            }
+#if defined(JNI_TRACE) || defined(JNI_DEBUG)
+            LOG("JNIVM", "Call Native Static Function Method=`%s` Signature=`%s`", mid->name.data(), mid->signature.data());
+#endif
+            return fromNativeRet<T>(r);
+        } catch (...) {
+            auto cur = std::make_shared<Throwable>();
+            cur->except = std::current_exception();
+            (ENV::FromJNIEnv(env))->current_exception = cur;
+            return defaultVal<T>(ENV::FromJNIEnv(env), mid->signature);
+        }
+    }
     if (mid && mid->nativehandle) {
 #ifdef JNI_TRACE
         LOG("JNIVM", "Call Static Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
@@ -358,6 +532,10 @@ template jmethodID jnivm::GetMethodID<false, true, true>(JNIEnv *env, jclass cl,
 template jmethodID jnivm::GetMethodID<false, true, false, false>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
 template jmethodID jnivm::GetMethodID<true, true, false, true>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
 template jmethodID jnivm::GetMethodID<false, true, false, true>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
+template jmethodID jnivm::GetMethodIDGuest<false, false>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
+template jmethodID jnivm::GetMethodIDGuest<false, true>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
+template jmethodID jnivm::GetMethodIDGuest<true, false>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
+template jmethodID jnivm::GetMethodIDGuest<true, true>(JNIEnv *env, jclass cl, const char *str0, const char *str1);
 
 #define DeclareTemplate(T) template T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env, jobject obj, jmethodID id, jvalue *param);\
                            template T jnivm::MDispatchBase<T, jobject>::CallMethod(JNIEnv *env, jobject obj, jmethodID id, va_list param);\

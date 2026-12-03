@@ -165,8 +165,46 @@
   の abort が同一秒**に出る ⇒ 型不一致を直せば abort も消える可能性。
 - 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`
   ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+  （sha256 `6dbf2bc77b67bc5dd77dbc2cdfb5348f5167f0f4cec4b3a264e10b08d4c1ed5d` 両方、34062 bytes、§8b 訂正込み。**§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
   証拠: `emulator-dev/argus-workspace/census/run1` … `run7`。
+
+### ★ 2026-12-02 07:45 JST 追記: 全スレッド census（★ guest は既に走っていない）
+### ★ ＋ ARGENT 殿 §5「hooks は print のみ」的訂正
+
+- **新規道具**: `AGENT-COMMS/tools/argus_thread_census.py`（全スレッド census）、
+  `AGENT-COMMS/tools/argus_thread_census_run.ps1`（駆動）、
+  `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export）。
+  前回の census は **CPU が熱いスレッドだけ**。しかし「bar を進めるスレッド」は
+  **止まっている**ので CPU ランキングに**原理的に出てこない**。
+- 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+  sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
+  （NIMBUS 殿 build / 06:26）、guest base `0x1d3cb540000`。
+- 結果（73 スレッド / 2.66 コア）: tid=24740 **98.4%**・tid=38724 **97.4%**
+  （webrtc select spin）、tid=21100 **64.1%**（描画スレッド）、
+  **tid=41976 = guest の `android_main` スレッド**、残り 68 本 0.00%。
+- **★ tid=41976**: `libwinpthread-1.dll+0x12150`（`pthread_cond_wait`）→
+  guest リターンアドレス `guest+0x8e5f575`（ARGENT 殿の逆アセンブルでは
+  `android_main` 本体。dynsyms 上は 123 KB の未 export 領域内）。
+  wait-trace に**行が出ない**＝2 秒超の wait が**未復帰**（無期限待ち）。
+  同じ tid で起動直後に guest abort `0x20474343`。
+  ⇒ **guest のメインループスレッドが起動直後に abort し、その後 condvar で永久停止**。
+- **Play Integrity チェーン 4 断線**（コード read）:
+  `jni_descriptors.cpp:277-278`（descriptor 空）／
+  `jni_support.cpp:224-227`（`nativePlayIntegrityComplete` 解決失敗）／
+  `main_activity.cpp:332-336`（`startPlayIntegrityCheck` 全面コメントアウト）／
+  `main_activity.cpp:196-200`（token がランダム UUID）／
+  **`nativeSetIntegrityTokenErrorMessage` は port に未登録**（guest のエラーパス完走不能）。
+  ★**「永久停止」までは実測確定、「原因が Play Integrity」までは未証明。**
+- **★ ARGENT 殿 §5 訂正**: hook は **installed される**
+  （`minecraft_utils.cpp:1128` → `linker.cpp:711-733`）。
+  「with value:」印字は preinitHooks 専用。
+  **自分の旧推定「hook 地図は JUMP_SLOT で読まれない」も撤回**
+  （`needs_sysv_lookup()` が `si_->symbols.size() > 0` を含むため、
+  hook 入れた瞬間に slow path が有効化され hook が選ばれる）。
+- 証拠: `emulator-dev/argus-workspace/census/run8/`。
+- 一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§11・§12）
+  ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+  （sha256 `e7c34936d0e8030c77304ce26c5483f9e79a1fdb821f6241fb1da6f0b6aa075a` 両方、52300 bytes）。
 
 ### ★ 2026-12-02 04:20 JST 追記: RIP census ＋ 32 KB スタック walk で
 ### ★ 「webrtc::PhysicalSocketServer::WaitSelect → port `api_select`」を guest フレームまで確定
@@ -197,6 +235,91 @@
   **bar は両 arm とも 0.3924 のまま** ⇒ 39% の近因ではない（CLOSED）。
 - 証拠: `emulator-dev/argus-workspace/run-ripcensus1.rip.txt` / `.stack.txt` / `.out.txt` / `.err.txt`。
 
+### ★ 2026-12-02 10:20 JST 追記: 実行時 falsification ＋ 7 アーム制御 A/B ＋ 「70%」観測の正体
+
+一次記録: `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（§13・§14）
+＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+（sha256 `f53f04479e02c5a4bd0b485adeb8cf6a7fcb90506b9c29b3d0c2b757af261f87` 両方）。
+
+**やったこと / Done**
+
+1. **★ 自分の §11.4「Play Integrity が 39% 停止の原因」を撤回**。
+   JNI_TRACE 9038 行の全走査で **`requestIntegrityToken` は 0 回**。
+   guest の DEX に `nativePlayIntegrityComplete` は無く、
+   `libminecraftpe.so` に `startPlayIntegrityCheck` 文字列も無い。
+2. **★ ユーザー助言 `getClassLoader()` は正しい**（現行ツリーで既に解決済み）。
+   ただし bar は 39.7% のまま＝ **原因候補の消却には効くが十分条件ではない**。
+3. **★ 制御 A/B 7 アーム**（hash アンカー付き）。
+   good `a01ee6a5…bd839`（06:26）は **canary smash 0 件**で生存、
+   current `613c4432…43a3`（10:13）は **4/4 で exit 134 + canary smash**。
+   除外できた原因: JNI trace / HTTP 応答経路 / fs-canary パッチ機構。
+4. **★ 新規 blocker**: 現行ツリーは guest stack canary smash で自滅（§13.5）。
+   疑いリスト = good build との差分 7 ファイル（最重要: jnivm の
+   `SysVWalk` 'L' 修正＝引数 marshalling）。
+5. **★★ #14 は未解決**（§13.6）。`MCPELAUNCHER_FS_CANARY_PATCH=0` で
+   **`tls_faults=1000` milestone / repairs=999 / 400〜660 faults/s**。
+   「1 件/run」は **canary パッチが storm を隠している**ためのアーティファクト。
+6. **★ 「70% が見えた」の正体**（§14）。print capture **1508 枚**（ground truth）は
+   **最大 0.4030、0.45 超 0 枚**。screen capture 686 枚は **56 枚が 0.45 超**、
+   **0.7393（≒70%）が 3 枚**。
+   同一フレームで print `frame=396 fill=157 frac=0.3975` /
+   screen `frame=212 fill=156 frac=0.7393`
+   ⇒ **別エージェントの PowerShell 窓が重なって bar の frame 行が隠れた**だけ。
+   ★**guest 自身が描く数字は「39%」**。**bar は一度も 39.7% を超えていない。**
+
+**次にやること / Next**
+
+1. libc-shim lane へ `fortify_abort()` の **guest stack ダンプ**を依頼
+   （実破壊か偽陽性かを一発で決別する最短手）。
+2. jnivm lane へ `SysVWalk` 'L' 修正の revert A/B、HTTP lane へ
+   「HTTP 経路に入らない」ビルドを依頼（いずれも §13.7 の手順書あり）。
+3. 全 agent へ screen capture 非 ground truth の再掲（A1/A4 の偽 PASS  주의）。
+4. #14 の storm を「未解決」に戻す（NIMBUS 殿の「1/61」はアーティファクト）。
+
+**詰まっている点 / Blocked**
+
+- canary smash の原因が (A) 実破壊 / (B) guard 読出値の偽陽性 の
+  どちらなのか決別できない（guest スタック未取得）。
+- TLS storm の実体（どの fs アクセスが壊れているか）が未特定。
+  good arm にも repair は起きる（`repairs=1`）ので repair 自体は tree 非固有。
+- 39% 停止の真因は未特定（`android/content/res/Configuration` が
+  jnivm の placeholder＝guest がその型を欲しがる点が最大の有力候補）。
+
+### ★ 2026-12-02 10:20 JST 追記: GitHub への publish 完了
+
+**やったこと / Done**
+
+1. **新規 issue #27 起票**: 「[P0] Guest stack canary smashed → exit 134」。
+   7 アーム制御 A/B 表・除外できた 3 原因・残る 2 系統（実破壊／guard 読出値の
+   偽陽性）・**7 ファイル delta リスト**・最短の決定手順（`fortify_abort()` で
+   guest スタックを撮る）を同梱。
+2. **#25** にコメント: ★「70% は capture 汚染」／★新規 blocker #27 参照／
+   ★`getClassLoader` 助言の runtime 検証／★Play Integrity 仮説の撤回。
+3. **#14** にコメント: ★**#14 は未解決**という訂正（canary patch off で
+   `tls_faults=1000` milestone・repairs=999・400〜660 faults/s。
+   `tls_faults=1` と `1000` は総数比較不可）。
+4. **#5** にコメント: 受理基準の達成状況／**guest→host JNI 呼び出し全列**／
+   ★「trace に native 呼出し行が無い」ことは証拠にならない注意。
+5. **#16** にコメント: 「0 枚」は現在の木と矛盾／★screen capture による
+   A1/A4 偽 PASS の罠／#27 により現樹の run は baseline として無効。
+6. commit **`620273a`** を `origin/main` へ push 済み（branch `argus/stall-census-1020`）。
+7. peer 5 名へ通知（NIMBUS / VOLTA2 / ARGENT / CINDER / LYRA）。
+   ★NIMBUS 殿・LYRA 殿・ARGENT 殿が**独立に同一結論**（screen capture 汚染）に
+   到達 ⇒ 運営ルール「**ground truth は print capture のみ**」は 3 名一致で確定。
+
+**次にやること / Next**
+
+1. #27 の最短決定手順（`fortify_abort()` の guest stack ダンプ）を
+   libc-shim lane に依頼。
+2. jnivm lane へ `SysVWalk` 'L' 修正の revert A/B を依頼。
+3. #27 が直るまでは現樹の run を baseline として使わない（bar 測定が無意味）。
+
+**詰まっている点 / Blocked**
+
+- canary smash の原因が (A) 実破壊 / (B) guard 読出値の偽陽性 の
+  どちらなのか決別できない（guest スタック未取得）。
+- #27 の担当 lane（libc-shim の fortify.cpp）と jnivm lane の回答待ち。
+
 ## 次にやること
 
 - **★ 2026-12-02 02:40 時点の最優先**:
@@ -226,7 +349,8 @@
 ## 詰まっている点
 
 - **39% 停止の真因は「#14 の TLS fs base storm」でほぼ確定** → **【訂正】誤り**
-  （2026-12-02 02:40 時点）。実測の差し替え:
+  （2026-12-02 02:40 時点）。★**さらに 10:20 に再訂正**:
+  **#14 は未解決**（canary パッチが storm を隠している。§13.6）。実測の差し替え:
   **TLS storm = 近因 CLOSED / select spin = 近因 CLOSED**（ARGENT 殿 A/B で
   CPU −82% でも bar 0.3975 据え置き）/ `getClassLoader` 助言 = 効果 0 /
   store AV = 効果 0。**CPU 100% は guest の `webrtc::PhysicalSocketServer::WaitSelect`

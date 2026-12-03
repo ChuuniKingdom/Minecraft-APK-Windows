@@ -20,6 +20,34 @@ void linker::init() {
     linker::load_library("libdl.so", linker::libdl::get_dl_symbols());
 }
 
+namespace {
+    linker::ImagePrepareCallback g_image_prepare_callback = nullptr;
+}
+
+void linker::set_image_prepare_callback(ImagePrepareCallback callback) {
+    g_image_prepare_callback = callback;
+}
+
+namespace linker {
+
+    // Runs the registered callback over the executable segments of a freshly
+    // mapped image.  Called from soinfo::call_constructors() so that the
+    // callback always runs before the image's own code does.
+    void prepare_image(soinfo* si) {
+        if (g_image_prepare_callback == nullptr || si == nullptr) return;
+        // The port's virtual libraries (libc.so, libm.so, ...) are stubs
+        // without a mapping: base is 0 and they have no program headers.
+        if (si->base == 0 || si->phdr == nullptr || si->phnum == 0) return;
+        for (size_t i = 0; i < si->phnum; i++) {
+            const auto& ph = si->phdr[i];
+            if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) || ph.p_memsz == 0) continue;
+            void* segment = reinterpret_cast<void*>(si->base + ph.p_vaddr);
+            g_image_prepare_callback(segment, static_cast<size_t>(ph.p_memsz));
+        }
+    }
+
+}
+
 void *linker::load_library(const char *name, const std::unordered_map<std::string, void *> &symbols) {
     auto lib = soinfo::load_library(name, symbols);
     lib->increment_ref_count();

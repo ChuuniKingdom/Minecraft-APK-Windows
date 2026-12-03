@@ -68,6 +68,22 @@ namespace linker {
 
     void init();
 
+    /// Called for every guest image right before the image's constructors run,
+    /// once per executable segment: (segment base, segment size).
+    ///
+    /// The Windows port uses it to redirect the guest's stack-protector loads
+    /// away from the TLS slot that the host cannot keep alive (see
+    /// libc-shim's guest_tcb.cpp and issue #14).  The redirect has to happen
+    /// before ANY code of the image runs: an image that is dlopen()ed later
+    /// (the guest loads libMediaDecoders_Android.so that way) would otherwise
+    /// keep reading the guard through a slot that the host has not published
+    /// for its thread, and the guest's saved guard and the guard it compares
+    /// against would disagree -> __stack_chk_fail ("canary smashed").
+    using ImagePrepareCallback = size_t (*)(void *base, size_t size);
+
+    /// Registers the callback.  Passing nullptr disables it again.
+    void set_image_prepare_callback(ImagePrepareCallback callback);
+
     void *load_library(const char *name, const std::unordered_map<std::string, void*> &symbols);
     int unload_library(void *);
 

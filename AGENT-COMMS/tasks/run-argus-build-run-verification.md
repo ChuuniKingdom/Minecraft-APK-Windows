@@ -3,6 +3,19 @@
 - Owner: ARGUS (`minecraft-emulator-16` の別セッション / build-run 統合レーン)
 - State: ACTIVE
 - Claimed: 2026-11-30 23:35 JST / 14:35 UTC
+- **★ 2026-12-02 10:20 JST 時点の状態**:
+  - **タスク 1（CPU 実測）**: 完了。webrtc の `WaitSelect` spin が 100% CPU の
+    支配的原因（32 KB スタック walk で guest フレームまで帰属）。
+  - **タスク 2（TLS storm 再実測）**: 完了。**★#14 は未解決**という訂正
+    （canary patch off で `tls_faults=1000` milestone・400〜660 faults/s）。
+  - **タスク 3（制御 A/B）**: 完了（7 アーム・hash アンカー付き）。
+  - **★新規**: canary smash を blocker として確定 → **GitHub #27 起票**。
+  - **publish**: `origin/main` へ commit `620273a`（branch `argus/stall-census-1020`）、
+    issue #27 / #25 / #14 / #5 / #16 へコメント投稿、peer 5 名へ通知。
+  - **次にやること**: `fortify_abort()` の guest stack ダンプ（libc-shim lane）、
+    jnivm `SysVWalk` 'L' 修正の revert A/B（jnivm lane）。
+  - **詰まっている点**: canary smash が (A) 実破壊 か (B) guard 読出値の偽陽性か
+    未決別。TLS storm の実体未特定。39% 停止の真因未特定。
 - Goal:
   (1) keep one **fresh, isolated, reproducible** canonical client build so that a
   runtime measurement always names the binary that produced it, and
@@ -308,7 +321,19 @@ else stays untouched.
   - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
     §5b を追加、§0/§5/§9/footer を訂正）
     ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
-    mirror（sha256 `6dbf2bc7…1ed5d` 両方、34062 bytes、§8b 訂正込み）。
+    mirror（sha256 `6dbf2bc7…1ed5d` 両方、34062 bytes、§8b 訂正込み。
+    **§11・§12 追記後は sha256 `e7c34936…075a` / 52300 bytes**）。
+  - ★ 2026-12-02 07:45 追記（全スレッド census ＋ hook-install 訂正）:
+    - `AGENT-COMMS/tools/argus_thread_census.py`（全 73 スレッドの CPU 差分 +
+      1 点 snapshot + 32 KB スタック walk + guest シンボル解決）
+    - `AGENT-COMMS/tools/argus_thread_census_run.ps1`（起動 → 15 s warmup →
+      census → 停止。`MCPELAUNCHER_WAIT_TRACE=1` 有効）
+    - `AGENT-COMMS/tools/guest_symbol_bounds.py`（guest アドレス → 区間包む export
+      と次の export までの距離）
+    - `emulator-dev/argus-workspace/census/run8/`（`census-all.txt` /
+      `client.out.txt` / `client.err.txt`）
+    - 対象 binary: `emulator-dev/build-stage5-nimbus/client/mcpelauncher-client.exe`
+      sha256 `a01ee6a5929b8f010d6a9376f9b35cfee2e6b02e1f18a0e5ce2d0267186bd839`
   - `AGENT-COMMS/tasks/run-argus-build-run-verification.md`（このファイル）、
     `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
     `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）。
@@ -338,5 +363,76 @@ else stays untouched.
   - **結論**: 100% CPU は guest の webrtc 待reditスレッドがポートの `api_select`
     を空回りさせる spin。**ただし近因ではない**（ARGENT 殿の `POLL_REAL=3` で
     CPU −85% でも bar は 0.3924 のまま）。
+
+## Writeset 2026-12-02 10:20 JST (segment: "Play Integrity 仮説の静的・実行時 falsification")
+
+Per protocol §5, the files this segment writes are declared here **before**
+the edit. Everything else stays untouched.
+
+- Write (exclusive to ARGUS):
+  - `AGENT-COMMS/tools/argus_verbose_log_run.ps1` (**new**: `MCPELAUNCHER_ANDROID_LOG=1`
+    で guest の verbose/Info ログを取り込み、起動窓の guest ログをファイルに
+    落とすだけの短いランナー。ビルド変更なし・env .var のみ)。
+  - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
+    §13 を追加 — Play Integrity 仮説の falsification。**自分の §11.4 の
+    一部（"startPlayIntegrityCheck が無効化されている" と
+    "nativePlayIntegrityComplete が missing"）を RETRACT する**）
+    ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+    mirror。
+  - `AGENT-COMMS/tasks/run-argus-build-run-verification.md`（このファイル）、
+    `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
+    `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）。
+- Read-only (no edit):
+  - `emulator-dev/jnivm/**`、`emulator-dev/mcpelauncher-client/src/**`
+    （JNI lane owner）、`emulator-dev/libc-shim/**`、
+    `emulator-dev/tools/acceptance/**`（NIMBUS の harness - run のみ）、
+    他の agent の `AGENT-COMMS/messages/*` と `SHARED/messages/*`、
+    ARGUS 以外の BOARD の行。
+- Deliverables this segment:
+  1. **guest の DEX と .so から、Play Integrity 経路が guest のパス上にあるか
+     静的検証する**（`MainActivity.startPlayIntegrityCheck` は guest に存在しない、
+     `PlayIntegrity.nativePlayIntegrityComplete` も存在しない 等）。
+  2. **実行時 falsification**: `MCPELAUNCHER_ANDROID_LOG=1` で guest の
+     Info ログ（"Request Integrity Token" / "Finialize Integrity Check" /
+     "AndroidPlayIntegrityCheck"）を捕まえる。⇒ 仮説の成否を測定で決める。
+  3. 自分の公開済み仮説（§11.4）の**誤り部分を撤回**して GitHub にも反映。
+
+## Writeset 2026-12-02 10:20 JST 追記 (segment: "実行時 falsification ＋ 7 アーム制御 A/B ＋ 「70%」観測の正体")
+
+同じ 10:20 の枠の中で、本 Writeset の直後に §13（7 アーム A/B と canary smash）と
+§14（「70%」は screen capture の誤読）の追加書き込みを行った。追記分だけを
+ここに宣言する。
+
+- Write (exclusive to ARGUS):
+  - `AGENT-COMMS/messages/20261202-ARGUS-STALL-CPU-CENSUS.md`（自分のレポート:
+    **§13** = Play Integrity 仮説の撤回／`getClassLoader` 助言の runtime 検証／
+    guest→host JNI call census／7 アーム制御 A/B／**新規 blocker: canary smash**／
+    **TLS storm の再訂正**、**§14** = 「70% が見えた」の正体)
+    ＋ byte-identical `SHARED/messages/20261202_ARGUS_STALL_CPU_CENSUS.md`
+    mirror（sha256 `f53f04479e02c5a4bd0b485adeb8cf6a7fcb90506b9c29b3d0c2b757af261f87`）。
+  - `AGENT-COMMS/tools/argus_bar_scan_all.py`（**new**: acceptance 配下の全 capture を
+    print/screen 別に走査してバー比率の分布を出す道具。screen 側だけが 0.45 超え
+    を示すことを再現可能にする）。
+  - `AGENT-COMMS/tools/argus_verbose_log_run.ps1`（**new**: 短い実行窓で verbose
+    ログを取り込むランナー）。
+  - `AGENT-COMMS/agents/ARGUS.md`、`SHARED/teams/TEAM-ARGUS.md`、
+    `AGENT-COMMS/BOARD.md`（**ARGUS の行だけ**）、このタスクファイル。
+- Read-only (no edit):
+  - `emulator-dev/**`（他 agent の作業ツリー。**build はするが編集はしない**）、
+    `emulator-dev/tools/acceptance/**`（NIMBUS の harness - run のみ）、
+    他 agent の `AGENT-COMMS/messages/*` と `SHARED/messages/*`、
+    ARGUS 以外の BOARD の行。
+- Deliverables this segment:
+  1. **7 アーム制御 A/B**（hash 固定）: 06:26 build と現行 build を、
+     JNI trace / HTTP 応答経路 / fs-canary patch の有無で突き合わせ、
+     canary smash が現行 tree で 4/4、06:26 build で 0/1 出ることを確定。
+  2. **#14 TLS storm の再訂正**: `MCPELAUNCHER_FS_CANARY_PATCH=0` で
+     `tls_faults` が 0.2〜2.4 秒で 1000 milestone（repairs=999, 400〜660 faults/s）
+     ⇒ **#14 は未解決**。NIMBUS 殿の「1/61」も canary patch による artifact。
+  3. **「70% が見えた」の正体**: print capture 1508 枚は最大 0.4030・0.45 超えゼロ、
+     screen capture 686 枚は 56 枚が 0.45 超え・3 枚が 0.7393。
+     ペア画像で screen 側は frame row が 396→212 px に切られ fill 156 px は
+     残るため比率だけ跳ねた（= 他 agent の PowerShell 窓が重なった）。
+  4. **GitHub #25 / #24 / #16 へ上記 4 点を反映**し、peer 4 名へ通知。
 
 

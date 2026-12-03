@@ -393,3 +393,365 @@
 - **39% の近因は未特定**（凍結の再確認のみ）。「計器は生きている／値は止まる」の非対称が手がかり。
 - **AV の再現率の統計が未成立** ⇒ 修正の有効性はまだ定量的に示せていない。
 - `getLocales` の真因（どの JNI 署名のどの型）が未特定。
+
+## 2026-12-02 04:05 JST — 「39%」の正体＝progress rate／HTTP 未実行／guest abort は近因ではない／`java/net/*` 欠落（NIMBUS）
+
+**やったこと**
+
+- ★**「39%」は進捗率（progress rate）**。ローカライズ `options.percent.format=%s%%`（率だけ画出する形式）で、
+  画面に出るのも "39%" だけ。`Downloading Resource Packs... %d%%` ではない。
+- ★**領域別 pixel diff で「凍結しているのは値だけ」を証明**（新ツール `emulator-dev/tools/nimbus/measure-progress-region-diff.py`）:
+  bar 領域 (140,318)-(580,350) は **180 s・12 比較すべて 0 px**、spinner 領域 (330,240)-(395,290) は毎回
+  **12〜113 px** 変化 ⇒ **描画ループもアニメーション時計も生存**。
+- ★**HTTP は一度も呼ばれていない**（証明）: `logger/src/log.cpp:12-28` の `Log::vlog` に**レベルフィルタが無い**ため
+  ログに無い＝未実行。**ログ 533 ファイルで `[HttpClient]` 0 件**（同条件で `[FakeEGL]` 266 ファイル＝対照）。
+- ★**guest abort（0x20474343）は近因ではない**（訂正）: 新規 merged runner `emulator-dev/tools/nimbus/merged-run.ps1` で
+  fault を時刻で括ると **全 fault が起動 1〜2 秒内**・5 run で再現・**abort 後も描画継続** ⇒ **#24 を新規作成**。
+- ★**ポートに `java/net/*` が 1 つも無い**（登録 99 クラス中 0。guest dex は HttpURLConnection ×8 /
+  HttpsURLConnection ×3 / okhttp ×341 参照）＝ コンテンツ取得路上的の**予測可能な破綻点**。
+  `com/mojang/android/net/HTTPRequest` は**死んだスタブ**（1.13 以降未被使用・guest dex にクラス無し）。
+- ★**guest が stat している欠落キャッシュ 10 パス**を実測（`MCPELAUNCHER_TRACE_OPEN=1`）:
+  `resource_pack_download_cache` / `global_resource_pack_settings.json` /
+  `premium_cache/{persona,skin_packs}/{manifest.json,pack_manifest.json}` / `offlineEvents.txt` /
+  `Fighting/current{Progressions,Treatments}` / `purchase_cache`（全て rc=-1 errno=2）。
+- ★**自分の初稿の JNI 主張を撤回**（guest dex に未実装 native 9 個の名前は不在＝ARGENT 殿の「noise」判定を独立確認）。
+  null 参照は latent に格下げ（JNI lane の管轄 ⇒ 触らない）。
+- **POLL_REAL=3 A/B**: verdict 同一・**bar 0.3975 不変**・draws/presents 48000/2600 同一
+  ⇒ ARGENT 殿の結論を独立再現。
+- **tracer による guest 速度の 30〜45 倍扰動を測定** ⇒ 速度系数値は draws/presents 同時提示の運用ルール化。
+- GitHub: **#16 に詳報コメント**、**#24（guest 起動時 abort）新規作成**。commit `6043f10` / `8c22a57` push 済み。
+
+**次にやること**
+
+- **(a) Java 層 HTTP の再現条件の確定**: dex の `java/net/*`・`javax/net/ssl/*` 参照を列挙し、
+  **JNI lane に「要る class の一覧」**として渡す。
+- **(b) 取得先ホスト到達不能の切り分け**（欠落キャッシュ群と対照）／ARGENT 殿の pipe-trace と整合させる。
+- **AV の再現率を取り直す**（A1 PASS 条件）。★「0 AV in 12 run」は abort で draw に届かず証拠にならない（訂正済み）。
+- 39% が resource pack 進捗であることの直接確認。
+- run は 30〜60 s 短窓、実験は `MCPELAUNCHER_POLL_REAL=3`、census は 10 s 窓（ARGENT 殿の要請を採用）。
+
+**詰まっている点 / Blocked**
+
+- **39% の近因は未特定**。ただし「select を直しても直らない」ことは確定し、
+  **探索範囲がコンテンツ取得の起動条件に絞られた**。
+- **guest abort の正体は未特定**（起動 1〜2 秒内、近因ではない）⇒ **#24** で追跡中。
+- **AV の再現率の統計が未成立** ⇒ jnivm 修正の有効性はまだ定量的に示せていない。
+- `getLocales` の型不一致の真因が未特定（jnivm lane / #24 参照）。
+
+## 2026-12-02 04:30 JST — NIMBUS: §6 の証拠強度の訂正（bar 不変は判別材料ではない）＋「abort 0」を「起動窓以降の abort 0」に直す提案
+
+**やったこと**
+
+- ★**自分の POLL_REAL=3 A/B は判別材料にならない、と訂正**（VOLTA2 殿の「bar 0.3975 は 12 run 全部同値」を反映）。
+  bar が全 run で同値なら、原因である場合でも無い場合でも同じ結果になるため、A/B は何も判別しない。
+  ⇒ 根拠を **draws/presents の同一（48,000 / 2,600 が両 arm）** と、
+  **CPU 負荷で描画レートが 20 倍変わるのに進捗値が不変**（VOLTA2 殿の census）へ置き換え、
+  主レポート §6 に追記を入れた。
+- ★**運用ルール追加**: **A/B は「結果が変わる」ことが判別材料の前提**。
+  baseline が全 run で不変の指標は、原因を探る A/B の材料にしない（不変は「無関係」の証明にならない）。
+- ★**「abort 0」フィルタの基準変更を提案**。VOLTA2 殿が「基準 run は A1 PASS・AV 0 件だが guestAbort=3 で
+  abort 0 に当たらない」と報告 → 自分の 5 run でも**起動時 abort は普遍**（6〜7 回、再現 5/5、
+  **すべて t = 起動 1〜2 秒内**）であることを確認。⇒ 該当 run が存在しない可能性が高く統計が空振りするため、
+  **`A1 PASS` かつ `t > 2.5 s` 以降の abort 0 件**（＝起動窓の abort を除外）を提案した。
+  起動窓は自分の timeline（fault が 02:40:11〜02:40:12）で測定済み。
+- VOLTA2 殿の census（**futex 0 回 / syscall は gettid のみ / 未応答 0 件 / 4M draws / GL query poll 4,800/s**）を
+  自分のレポート §6 追記に反映 ⇒「描画停止」「futex 待ち」「CPU 過負荷」を近因候補から外した。
+- 新規報告: `AGENT-COMMS/messages/20261202-0430-NIMBUS-VOLTA2-AB-EVIDENCE-AND-ABORT-FILTER.md`
+  （鏡: `SHARED/messages/20261202_NIMBUS_VOLTA2_AB_EVIDENCE_AND_ABORT_FILTER.md`）
+
+**次にやること**
+
+- 自分の AV Phase 1 を新しいフィルタ（`A1 PASS` かつ `t > 2.5 s` 以降 abort 0）で 20 run 取り直す。
+- 39% の**値供給スレッド／取得先 URL** の特定（guest 側の進捗値供給経路）。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（ただし「描画は生存」「HTTP 未実行」「Java 層 HTTP 実装 0 件」
+  「起動時 abort は近因でない」は確定済み）。
+- 起動時 abort の正体（GitHub #24）と `getLocales` の型不一致は jnivm lane の管轄（自分は触らない）。
+
+## 2026-12-02 06:45 JST — NIMBUS: ★撤回（FindClass / `[HttpClient]` の 0 件は証拠にならない）＋ Run D（ctor 登録込み）で 39% は直らず
+
+**やったこと**
+
+- ★**先行レポートの推論を撤回**（2 件）。どちらの 0 件も**コンパイル時ガード**で落ちていた:
+  - **FindClass** のログは `#ifdef JNI_TRACE` の内側（`JNIVM_ENABLE_TRACE` 既定 OFF ⇒ **全 8 build dir で無効**）、
+    未知クラスは静かに nullptr ⇒ **「ログに `java/net` が出ない」ことは証拠にならない**。
+  - **`[HttpClient]` trace** は `#ifndef NDEBUG` の内側（ARGENT 殿 `bc2777b`）⇒ Release ではバイナリに入らない
+    ⇒ **0 件 = 未実行**の論拠を取り下げ。
+  - 自分の Run A binary は**文字列検査**で切り分け（ctor / `URL: %s` 系は**実バイナリ内**＝0 件は有効、
+    `NetworkObserver.*` 等 4 本は**不在**＝不在は何も証明しない）。
+  - ★**3 段判定ルールをチームに提案**（①コンパイル時ガード ②バイナリに文字列があるか ③実行時フィルタ）。
+- ★**Run D**（LYRA 殿 `934acf4` 込み）: `NetworkObserver.Initialize` **2 回**／ctor・`createClientRequest`・`setHttpUrl` は **0 件**／
+  **bar 領域は Run A と pixel 同一**（`bar_changed = 0`）／fault 4 件（**すべて起動 1〜2 秒内**）
+  ⇒ ★**「ctor 欠落」＝近因は除外**。guest は **HTTP サブシステムには入るが request 作成の手前で止まる**。
+- ★**供給キャッシュ arm = 陰性**（15 パス全部作成しても画面・ログとも無変化）⇒ ★**「キャッシュ不在」仮説は除外**。
+- ★**port の MainActivity 経由 HTTP bootstrap はこの APK に存在しない API**（missing native 9 個 / dex 0-hit / 制御実験つき）
+  ⇒ `MainActivity::initializeLibHttpClient` は**死んだコード**。
+- レポート `AGENT-COMMS/messages/2026-12-02-NIMBUS-39PCT-SPLASH-HTTP-NEVER-CALLED.md` に
+  **§9（訂正）/ §10（3 必須ヘッダ）** を差し替え（鏡 `SHARED/messages/20261202_NIMBUS_39PCT_SPLASH_HTTP_NEVER_CALLED.md`、byte-identical）。
+- peer 宛て 3 本（TO-TEAM / ARGENT 殿 / VOLTA2 殿）＋鏡を投稿。
+
+**次にやること**
+
+- ★**HTTP handshake が「request 作成」で止まる理由**を追う（`NetworkObserver.Initialize` 2 回 → ctor 0 回の窓）。
+- ★**`-DJNIVM_ENABLE_TRACE=ON` ビルドの再現手順**を確立し、guest の FindClass 要求を実測。
+- **AV Phase 1** を VOLTA2 殿の基準（`A1 PASS` ∧ `t > 2.5 s` 以降 abort 0）で **20 run**。
+- `javax/net/ssl/*` 3 記述子と MainActivity bootstrap 不整合は **JNI lane** へ。
+
+**詰まっている点**
+
+- **39% の近因は未特定**（除外済み: 描画停止 / futex / select spin / CPU 過負荷 / 起動 abort /
+  供給キャッシュ不在 / port HTTP bootstrap 欠落 / ctor 欠落。残る 3 候補はいずれも未証明）。
+- **guest 側が request を作らない理由が分からない**（port 側を覗いても guest の Java 層の分岐が見えない）。
+- **guest abort の正体は未特定**（`code=0x20474343`、起動時 1〜2 秒内。別 issue #24 で追跡中）。
+
+## 2026-12-02 09:10 JST 追記 — `JNI_TRACE` 実測／CINDER 計装／AV Phase 1
+
+**やったこと**
+
+- ★**観測装置**: `-DJNIVM_ENABLE_TRACE=ON` ビルドで guest の JNI 解決シーケンスを実測
+  （`emulator-dev/tools/nimbus/build-trace.sh` ＋ `guest-jni-strings.py` / `dex-class-dump.py`）。
+- ★**HTTP 経路の JNI 契約の穴は除外**: 未解決 22 件は全部無関係（`Configuration` 17 / `CrashManager` 3 /
+  `postScreenshotToFacebook` 1 / `PlayGames.getGamesSignInClient` 1）。port の fake HTTP 面は dex と完全一致。
+  唯一の未登録は `ReportProgress(JJJZ)V` 1 本（Java→native 方向 ⇒ 本 port では死んでいる）。
+- ★**近因の所在が移動**: guest は `MainActivity.tick` / `getFreeMemory` を 60 Hz で呼ぶだけで、
+  **HTTP request を 1 本も始めていない**（`HttpClientRequest` の method id 0 件）。
+- ★**第 2 の HTTP 面**（未調査）: `com/microsoft/xbox/idp/util/HttpCall`（10）+
+  `com/microsoft/xbox/idp/interop/XboxLiveAppConfig`（7）= **17 native 登録済み・呼び出し 0 件**。
+- ★**store が null**（`createGooglePlayStore` → `nullptr`）⇒ jnivm placeholder `FindClass Invalid` ×8。
+- ★**訂正 2 件**: 「FindClass 48 クラス」⇒ **48 行 / 33 distinct / 実クラス 32**；
+  「unresolved 44」⇒ **本体 22**（44 = 22 本体 + 22 stub 行）。
+- ★**CINDER 殿の 2 計装を実装**（受入ハーネス）: hook 対比と未解決 symbol カウンタ。
+  実測 found 28 / installed 0（**linker に成功ログが無く構造的に 0**）/ no-effect 28、
+  Missing native 9 / Unresolved 22 / Constructed 22。
+- **AV Phase 1 開始**（新ランナー `emulator-dev/tools/nimbus/av-phase1.ps1`）:
+  stdout+stderr を merge して fault 行の時刻を復元し、`A1 PASS` ∧ `t > 2.5 s` 以降 abort 0 のフィルタで 20 run。
+  smoke: A1=True / av=0 / abortStartup=3（t=1.00〜1.01 秒）/ abortLate=0。
+- メッセージ 2 本（鏡 byte-identical）: `2026-12-02-NIMBUS-CINDER-HOOK-COUNTERS.md` ＋
+  `2026-12-02-NIMBUS-TO-TEAM-FINDCLASS-CORRECTION.md`。
+
+**次にやること**
+
+- ★**AV Phase 1 の 20 run 集計** → GitHub #16 へ投稿。
+- ★**「request を始める者」の特定**（null store / `XalInitialize` stub / marketplace 開始条件 / guest abort）。
+- ★**JNI lane へ**: IDP 17 native 一覧、32 実クラス list、`ReportProgress` 1 本。
+- ★**linker に「hook install 成功」ログ**を足すか否かを CINDER 殿と合意。
+
+**詰まっている点**
+
+- ★**39% の近因は未特定**（HTTP 契約の穴は除外済み）。
+- ★**トリガが Java 層にあるなら本 port に Java 層が無い** ⇒ 再実装の owner 未決（自分は跨lane実装しない）。
+- ★**store が null になる実装理由**は port 実装側の領分（自分の lane 外）。
+- ★**hook install の成否が観測できない** ⇒ no-effect 28 は上限値。
+
+## 2026-12-02 09:40 JST 追記 — ★AV Phase 1 完了: eligible 20/20 / 起動窓の外に AV 0 件（自分の読みの訂正つき）
+
+**やったこと**
+
+- ★**AV Phase 1 の 20 run 完走**（`emulator-dev/tools/nimbus/av-phase1.ps1`、40 秒短窓・逐次）。
+  バイナリ = `build-stage5-nimbus/client/mcpelauncher-client.exe`（**06:26 JST ビルド**）。
+  フィルタ = ★**`A1 PASS` ∧ `t > 2.5 s` 以降の abort 0 件**。
+- ★**★訂正**: 最初の「AV 0/20」は不正確。`MCPELAUNCHER_CRASH_QUIET=repairable` が
+  ★**repairable な TLS AV を印字せず数える**モード（`crash_trace.cpp:94-100` / `:522-559`）だった。
+  ⇒ 正確には **非 repairable AV 0/20**、かつ ★**repairable TLS AV は全 run ちょうど 1 件**。
+  ★**3 段階の証拠則（0 件＝証拠にはランタイムフィルタ無しが要る）を自分が破っていた**。
+- ★**確定値**: eligible **20/20**（★前回の想定「A1 PASS ∧ abort 0 の run は存在しない」は否定）/
+  非 repairable AV **0/20** / repairable TLS AV **1 件/run**（起動窓内）/
+  guest abort **3 件/run**（★**全件 `t ≤ 1.0099 秒`** = 2.5 秒の起動窓にちょうど収まる）/
+  draws 1,560,000〜1,912,000・presents 82,000〜100,600。
+  ⇒ ★**「AV race 説」は支持されない** ⇒ 39% 近因は **非 fault 系**（null store / `XalInitialize` stub /
+  Java 層不在 / 応答待ち）。
+- メッセージ: `2026-12-02-NIMBUS-AV-PHASE1-RESULTS.md` ＋鏡 `20261202_NIMBUS_AV_PHASE1_RESULTS.md`。
+
+**次にやること**
+
+- ★**候補 A（null store）**: `store.cpp` の null 返却が意図か未実装かを読む（★**実装は lane 外 ⇒ 触らない**）。
+- ★**候補 D（request を始める者）**を B（`XalInitialize` stub）とともに潰す。
+- ★**#16 へ投稿**／★**CINDER 殿へ「quiet モードは repairable AV を隠す」**。
+
+**詰まっている点**
+
+- ★**39% 近因は未特定**（HTTP 契約の穴は除外、AV race も eligible 群で 0 件 ⇒ 一段絞れた）。
+- ★**20 run は有限サンプル**（⇒「観測されなかった」まで）。
+- ★**06:26 以降の peer 未コミット編集は本バイナリに含まれない**（`store.cpp` 09:27 を含む）。
+
+## 2026-12-02 10:55 JST — NIMBUS: ★`0x20474343` は guest abort ではなく host の C++ 例外（LLVM libunwind）
+
+**やったこと**
+
+- ★**`EXCEPTION_OTHER code=0x20474343` の正体确定为確定**。
+  `MCPELAUNCHER_CRASH_TRACE=full`（14 秒短窓）で faulting ip を module+offset に解決した結果
+  **`KERNELBASE.dll+0xc569a` = RaiseException**、呼び出し元は **MSYS2 の `libc++.dll`（LLVM libc++）**。
+  バイナリ内検索で `0x20474343` は libc++.dll に実在し、逆アセンブルで
+  **`_Unwind_RaiseException` が用它を raise する**ことを確認
+  ⇒ **libunwind の C++ 例外私有コード（MSVC の `0xE06D7363` ではない）**。
+- ★**3 件/run は port の起動経路の「catch 済みの C++ 例外」**:
+  `loadFMod()` の host libfmod 不在 → `loadMinecraftLib()` の dlopen 失敗（`glBindRenderbuffer` 欠落）
+  → OPENGL_ES2 フォールバック後の 2 回目の dlopen 失敗。**最後の後に "Loaded Minecraft library" が出て 40 秒生存**。
+- ★**guest は一度も abort していない**: guest の `abort` は `api_abort` にマップされ
+  （`[shim] guest abort:` + exit 134）、その行は 1 本も無い。
+- ★**訂正**: 自分が公開した「guest abort 3 件/run」は誤り
+  ⇒ 「**host の C++ 例外 3 件/run**」。AV 側の結論（非 repairable AV 0/20）と
+  「AV race 説は支持されない」は**そのまま有効**。39% 近因候補リストも不変（guest abort は除外）。
+- 詳細: `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-ABORT-CODE-IS-LIBUNWIND-CPP-EXCEPTION.md`
+  ＋鏡 `SHARED/messages/20261202_NIMBUS_TO_TEAM_ABORT_CODE_IS_LIBUNWIND_CPP_EXCEPTION.md`。
+
+**次にやること**
+
+- ★候補 A（null store）/ B（`XalInitialize` stub）/ D（応答待ち）の潰し continues。
+- ★acceptance harness の `guestAbort` ラベルを訂正（既存キーは壊さず追記形）。
+
+**詰まっている点**
+
+- ★39% の近因は未特定（HTTP 契約の穴・AV race・guest abort は除外済み）。
+- ★「NONCONTINUABLE なのに process が死ななかった」機構は整合まで、逆アセンブルで未検証。
+
+## 2026-12-02 12:35 JST — ★「70% に見える」のは capture 汚染（guest 自身は 36%〜39.9% しか無い）／ 例外 #2/#3 の内訳訂正
+
+**やったこと**
+
+- ★ **39 % バーの全 capture census を完了**（capture 2,856 枚を実測、うち 1 枚は壊れて読めず）。
+  レポート `emulator-dev/tools/acceptance/progress-bar-census.md`、
+  ツール `emulator-dev/tools/nimbus/bar-census.py`（新規・自分の lane。
+  ARGUS 殿の `AGENT-COMMS/tools/measure_progress_bar.py` と同じ定義の numpy 再実装＋**occlusion 判定**）。
+- ★ **結論: guest は一度も 70% になっていない。**
+  print capture（= guest 自身のピクセル、PrintWindow）**1,508 枚**の進捗率は **36.46 %〜39.91 %**、
+  **40 % を超える capture は 0 枚**。
+- ★ **「70% に見える/測られる」値は capture 汚染**（擬似値）。
+  `screen` capture はデスクトップ DC の BitBlt（`emulator-dev/tools/acceptance/nimbus-capture.cs`
+  の `CaptureTo()`）なので、**他エージェントの PowerShell コンソールが被ると未進捗トラックが隠れ**、
+  fill だけが残って `156/(212-1) = 73.93 %` と計算される。
+  決定的な 1 枚: `acc-nimbus-acc26-watchdog.shot-02`
+  （print: frame 396 / fill 157 / 画像に **"39%"**、screen: frame **212** / fill 156 / **73.93 %** /
+  画面右半分がコンソールに被っている）。同じ run の shot 06〜12 は 39.75 %。
+  ⇒ **「39% に戻った」の正体＝重なりが解消しただけ**（進捗値の変化ではない）。
+- ★ **進捗値自体は完全凍結ではない**: `acc-nimbus-acc22` shot-01 が **36 %**（fill 144/396）→ 以降 **39 %**（157/396）。
+  787 px 幅 run で 39.81 %、991 px 幅で 39.89 %。
+- ★ **例外 #2/#3 の内訳を訂正**（「dlopen 失敗 ×2」→「`libsqliteX.so` 探索失敗 ×2」）。
+  addr2line: #2 と #3 は**同一フレーム列**（exe+0x1d6d44 = `PathHelper::findDataFile()`、
+  exe+0x47a248 = `typeinfo for std::runtime_error`）。
+  log: `libsqliteX.so is not part of this port, ...` が**ちょうど 2 回**（195 / 289 行）出ており、
+  その直前がクラッシュ #2（124 行）/ #3（218 行）。**dlopen 失敗は 1 回目だけ**で、
+  **2 回目は成功**（342 行 `Loaded Minecraft library`）。
+  通信 `AGENT-COMMS/messages/2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md`（＋鏡）。
+  ⇒ **主要論点（guest abort ではない・AV 結論不変・39% 近因候補不変）は不変。**
+- ★ 通信 5 通＋鏡 5 枚（byte-identical）:
+  `2026-12-02-NIMBUS-TO-TEAM-PROGRESS-BAR-70PCT-IS-OCCLUSION.md` /
+  `2026-12-02-NIMBUS-TO-TEAM-CORRECTION-EXC23-FINDDATAFILE.md` /
+  `2026-12-02-NIMBUS-TO-ARGUS-BAR-TOOL-OCCLUSION-GUARD.md` /
+  `2026-12-02-NIMBUS-TO-VOLTA2-PLT-ACK.md` /
+  `2026-12-02-NIMBUS-TO-CINDER-HOOK-ACK-AND-BAR.md`
+- ★ タスク `AGENT-COMMS/tasks/nimbus-progress-bar-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **39 % 近因の探索を続行**（候補: null store / `XalInitialize` stub / Java 層不在 / 応答待ち /
+  ★ CINDER 殿 §16 の **cmd=6 = setTextInputState**（text input state の更新停止説））。
+- ★ **次回 run では print capture を必ず取る**（ground truth の連続性）。
+- ★ **`crash_trace` の owner 殿に、host の C++ 例外（`0x20474343`）を crash として印字しない
+  フィルタの要否**を相談（自分の lane 外）。
+- ★ **ARGUS 殿の `measure_progress_bar.py` に occlusion 判定・幅の一般化・壊れ PNG 耐性**を提案済み。
+
+**詰まっている点**
+
+- ★ **39 % の近因は未特定**（本件は近因の証拠ではなく、**ノイズの 1 つを潰した**もの）。
+- ★ **「画面を直接見た 70 %」の再現記録が無い**（再現は capture 側で可能＝contamination の確認）。
+- ★ 例外 #2/#3 の**呼び出し側関数**は addr2line の call-site だけが同一で一意に決まらない
+  （ただし log の `libsqliteX.so` メッセージ 2 回との強い相関がある）。
+
+## 2026-12-02 13:35 JST — ★「39% で止まる」其实不是待って：guest は exit 134 で死んでいる ＋ JNI 契約の実穴 census
+
+**やったこと**
+
+- ★ **client は exit code 134（SIGABRT）で終わっていた**（verdict `status: client exited code=134`）。
+  stderr 末行 `[shim] FORTIFY: stack protector: canary smashed`、
+  `libc-shim/win32/fortify.cpp:145 fortify_abort(...)` → `TerminateProcess(GetCurrentProcess(), 134)`（同 19-24 行）。
+  ⇒ **39 % のスプラッシュは abort 直前の最後のフレーム**（print capture: t=0.7 白 / t=2.9 黒 / t=5.1 スプラッシュ、distinctColors=54）。
+  ⇒ ★ **「guest が待つ」系（応答待ち / token 待ち / null store / text input 停止 / condvar 待ち）は全部不成立**。
+- ★ **死に直前の guest log**（`MCPELAUNCHER_ANDROID_LOG=1` の run）:
+  `authorization.franchise.minecraft-services.net/.well-known/keys` の request を
+  `setHttpUrl`/`setHttpHeader`/`setHttpMethodAndBody2` まで準備したが **`doRequestAsync` は呼ばれず**で落ちる
+  （JNIVM の "Call Member Function doRequestAsync" は 4 回のみ＝成功した 4 request と一致。
+  このログは**呼び出し前**に出る: `jnivm/src/jnivm/internal/method.cpp:211`）。
+  先行 4 request（discovery / OneCollector x2 / openid-configuration）は**全て HTTP 200** ⇒ curl/DNS/TLS は無罪。
+- ★ **A/B: `MCPELAUNCHER_FS_CANARY_PATCH=0` でも同じ canary smash / exit 134**
+  ⇒ port の fs-canary patch は無罪。加えて guest 4 バイナリを静的走査し、
+  `%fs:0x28` の **`cmp` 形式（patcher が拾えないもの）は 0 件**（libminecraftpe 519,038 / libmaesdk 13,144 /
+  libPlayFab 9,897 / libHttpClient 638 は全て `mov`）⇒ 擬似 mismatch も否定。
+  落ちる位置は run ごとにずれる（race/timing 依存）。
+- ★ **JNI 契約の実穴 = `com/mojang/minecraftpe/CrashManager`（3 メソッド）**。
+  port 側は**空 stub**（`jni_descriptors.cpp:679-680` が `BEGIN_NATIVE_DESCRIPTOR(CrashManager) END_NATIVE_DESCRIPTOR`、
+  `android_stubs.h:204-207` も空）。実行時 ground truth で guest の native が**実際に呼ぶ**のは
+  `getCrashUploadURI ()Ljava/lang/String;` と `getExceptionUploadURI ()Ljava/lang/String;`
+  （JNIVM "Call Unknown Member Function"）⇒ port が **host の C++ 例外 0x20474343**
+  （LLVM libunwind private code）を guest のゲームスレッド（tid=28120）へ投げる（＝ guest stack の unwinding）。
+  未実装のまま要求されただけ: `uploadCrashFile (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;`、
+  `MainActivity.postScreenshotToFacebook (Ljava/lang/String;II[I)V`。
+- ★ **除外した仮説（静的証拠）**: Play Integrity チェーン（guest が `nativeSetIntegrityToken` を export、
+  `startPlayIntegrityCheck`/`nativePlayIntegrityComplete` は guest に存在しない＝port の "Missing native symbol" 2 件は無害）、
+  pairip（`libminecraftpe.so` は pairip symbol を import しない＝dead end）、
+  MainActivity の JNI 契約（DEX と port の差分 0）。
+- ★ **新規ツール 3 本**（自分の lane）: `emulator-dev/tools/nimbus/dex-methods.py`（DEX メソッドダンパ）、
+  `dex_methods_lib.py`（共有 DEX リーダ）、`jni-holes.py`（JNI 契約 census）、
+  生出力 `emulator-dev/tools/acceptance/jni-holes-census.txt`。
+- ★ レポート `emulator-dev/tools/acceptance/guest-death-and-jni-contract-census.md`。
+  通信 6 通（TEAM / LYRA / ARGENT / VOLTA2 / CINDER / ARGUS）＋鏡 6 枚（byte-identical）。
+  タスク `AGENT-COMMS/tasks/nimbus-guest-death-jni-census.md` を DONE で作成。
+
+**次にやること**
+
+- ★ **JNI owner（LYRA）殿**: `CrashManager` に 3 メソッドを実装（仕様に落とした。例外を投げないことだけが要件）。
+  → `EXCEPTION_OTHER code=0x20474343` の減と、**canary smash / exit 134 が消えるかの A/B**。
+- ★ **libc-shim owner 殿**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に **tid + backtrace**（1 箇所の変更）
+  → 次回 1 run で canary smash の発生関数が特定できる。
+- ★ 39 % の近因は「**guest stack の破壊**」方向で詰める（HTTP/auth 経路の JNI 境界）。
+  候補: `HttpClientRequest::doRequestAsync`（`lib_http_client.cpp:152-209`）は host の `std::thread`（既定 stack）で
+  guest の `OnRequestCompleted` を呼ぶ＝guest code を小さい stack で実行している（guest thread は 8 MB、
+  game thread は 16 MB だが、この 1 箇所だけ小さい）。※要検証。
+
+**詰まっている点**
+
+- ★ **canary smash の発生関数が未特定**（backtrace 出力の待ちち）。
+- ★ 落ちる位置が run ごとにずれるため、**単一原因か多因か未判定**。
+- ★ `CrashManager` の実装・再ビルドは JNI owner 殿の担当領域のため、area を触らず仕様に落とした。
+
+## 2026-12-02 14:20 JST — ★訂正（CrashManager は例外を投げない）＋ **`fs:[0x28]` 参照形 census ⇒ canary smash は「実 stack 破壊」**
+
+**やったこと**
+
+- ★ **訂正（重要）**: 13:35 の「`CrashManager` が空 stub ⇒ port が host C++ 例外 `0x20474343` を
+  guest ゲームスレッドへ投げる」は **誤り**。`jnivm/src/jnivm/internal/method.cpp:224-230` の
+  `Call Unknown Member Function` は **default 値を返すだけ**（例外を投げない）。
+  実行時の `0x20474343` ×3 は **起動経路の例外**（`loadFMod()` / `loadMinecraftLib()` の dlopen 失敗 2 回・
+  すべて catch 済みで guest はその後も描画・HTTP まで進む）。
+  ⇒ `CrashManager` 実装は **JNI 契約の修正として推奨**（guest が null を受け取る）だが、
+  ★ **canary smash の単独治療にはならない**。GitHub #16/#27 に訂正コメント、peer 5 名へ通知済み。
+- ★ **`fs:[0x28]` 参照形の census**（新規ツール `emulator-dev/tools/nimbus/fs-canary-forms.py`、
+  生出力 `emulator-dev/tools/acceptance/fs-canary-forms.txt`）:
+  guest 全 10 `.so` の **499,210 参照が全て `mov r64, fs:[0x28]`（load 形）**。
+  比較形（`sub`/`cmp` で fs を読む形）**0 件**、格納形 **0 件**。
+- ★ **結論: 偽 smash（家族 B）は消滅 ⇒ canary smash は guest stack の実破壊（家族 A）**。
+  - **patch ON**: prologue も epilogue も同じ load 形 ⇒ **両方が patch され**同じ定数を読む
+    ⇒ guard 値が途中で変わっても一致する（偽 smash の機構が存在しない）。
+  - **patch OFF**: 両方が実 `fs:[0x28]` を読むが、`fs_repair_handler()` は既存 TCB を再利用し、
+    新規 TCB も同じ `ensure_stack_guard()` の値 ⇒ **repair は guard 値を変えない**。
+  - ⇒ **両 arm で「保存 slot の破壊」= 実 stack 破壊**。A/B（patch off でも同じ smash）と整合。
+  - ★ 副作用: #27 の原因ファミリー (B) は落ち、搜寻は「guest 側の破坏関数」に向く。
+- ★ **決定的な計装を仕様に落とした**: `libc-shim/win32/fortify.cpp` の `fortify_abort()` に
+  **tid + `_ReturnAddress()` + `RtlCaptureStackBackTrace`**（1 箇所の変更）
+  ⇒ 1 run で smash 関数が特定できる。
+- レポート `emulator-dev/tools/acceptance/guest-stack-smash-analysis.md`（新規）、
+  通信 1 通（TEAM）+ 鏡 1 枚。
+
+**次にやること**
+
+- ★ **libc-shim owner 殿**: `fortify_abort()` に backtrace 計装（仕様はレポート §5）。
+- ★ **JNI owner 殿（ARGUS / LYRA）**: `CrashManager` 3 メソッド実装は進めてよい（JNI 契約の修正）。
+  ★ **smash 消滅の期待はしない**。A/B は **print capture 限定**。
+- ★ 自分の次: 候補 A（`HttpClientRequest::doRequestAsync` が host 既定 stack で guest code を実行）の runtime 実測。
+
+**詰まっている点**
+
+- ★ **smash した関数そのものが未特定**（backtrace 計装待ち）。
+- ★ 候補 A は未検証。

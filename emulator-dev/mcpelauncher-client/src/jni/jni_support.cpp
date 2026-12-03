@@ -176,6 +176,8 @@ void JniSupport::registerJniClasses() {
     vm.registerClass<XalDeviceInfo>();
     vm.registerClass<XalPresenceManager>();
     vm.registerClass<XalLogger>();
+    vm.registerClass<XalLogEntry>();
+    vm.registerClass<XalLoggerLogLevel>();
 
     vm.registerClass<JBase64>();
     vm.registerClass<Arrays>();
@@ -251,14 +253,28 @@ void JniSupport::registerMinecraftNatives(void* (*symResolver)(const char*)) {
     // Binding WebView's entry to the WebView_* name made RegisterNatives fail
     // with "Missing native symbol" and the sign-in result could never be
     // handed back to the guest.
+    //
+    // The signatures are the ones classes3.dex declares for
+    // Lcom/microsoft/xal/browser/BrowserLaunchActivity; (all of them are
+    // "native static public"):
+    //   urlOperationSucceeded (JLjava/lang/String;ZLjava/lang/String;)V
+    //   urlOperationCanceled  (JZLjava/lang/String;)V
+    //   urlOperationFailed    (JZLjava/lang/String;)V
+    //   checkIsLoaded         ()V
+    // checkIsLoaded was registered as "()Z" before; the DEX says "()V" and the
+    // exported implementation returns nothing (it only writes a trace line).
     registerNatives(WebView::getDescriptor(), {
                                                   {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V",
                                                    "Java_com_microsoft_xal_browser_BrowserLaunchActivity_urlOperationSucceeded"},
+                                                  {"urlOperationCanceled", "(JZLjava/lang/String;)V",
+                                                   "Java_com_microsoft_xal_browser_BrowserLaunchActivity_urlOperationCanceled"},
                                               },
                     symResolver);
     registerNatives(BrowserLaunchActivity::getDescriptor(), {
                                                                 {"urlOperationSucceeded", "(JLjava/lang/String;ZLjava/lang/String;)V"},
-                                                                {"checkIsLoaded", "()Z"},
+                                                                {"urlOperationCanceled", "(JZLjava/lang/String;)V"},
+                                                                {"urlOperationFailed", "(JZLjava/lang/String;)V"},
+                                                                {"checkIsLoaded", "()V"},
                                                             },
                     symResolver);
     registerNatives(NativeInputStream::getDescriptor(), {
@@ -320,12 +336,17 @@ void JniSupport::registerNatives(std::shared_ptr<FakeJni::JClass const> clazz,
         // 2026-12-02: the guest's WebView class is a thin Java wrapper around
         // BrowserLaunchActivity's natives, so "Java_com_microsoft_xal_browser_
         // WebView_urlOperationSucceeded" does not exist in the guest .so.  The
-        // NativeEntry can name the concrete guest symbol explicitly.
-        auto cppSymName = ent.symbol ? std::string(ent.symbol)
-                                     : std::string("Java_") + cppClassName + "_" + ent.name;
-        auto cppSym = symResolver(cppSymName.c_str());
+        // NativeEntry can name the concrete guest symbol explicitly.  The
+        // default name is still tried first, so a guest that exports it keeps
+        // working; the override is only the fallback.
+        auto defaultSymName = std::string("Java_") + cppClassName + "_" + ent.name;
+        auto cppSym = symResolver(defaultSymName.c_str());
+        if(cppSym == nullptr && ent.symbol) {
+            cppSym = symResolver(ent.symbol);
+        }
         if(cppSym == nullptr) {
-            Log::error("JniSupport", "Missing native symbol: %s", cppSymName.c_str());
+            Log::error("JniSupport", "Missing native symbol: %s%s%s", defaultSymName.c_str(),
+                        ent.symbol ? " / " : "", ent.symbol ? ent.symbol : "");
             continue;
         }
 

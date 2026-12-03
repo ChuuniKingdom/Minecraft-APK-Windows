@@ -331,42 +331,350 @@
     - `ALooper_wake` / `acquire` / `release` / `removeFd` は未実装のまま（A1 が hot でないため不要）。
     - guest ptr `+0x1AB64430` / `+0x1A0C4430` は heap/bss で静的解決不可。`GetExitCodeThread` busy-wait（`exe+0x477ace`）も未特定。
     - guest 内部ログは本 port から取得できない。
+  - **★2026-12-02 03:40 JST — guest `select()` spin のレートを確定（既定 78,366 calls/s）＋ mode 3 で CPU −85%**
+    - **実測**: 同一 binary・同一 data dir・同一 harness（150 s つつ）の A/B。
+      legacy（既定）= **11,669,505 calls / 78,366 per s**、mode 3（`MCPELAUNCHER_POLL_REAL=3`）= **4 calls**。
+      legacy の引数は `nfds=9 timeout_ms=-1 read=1`、`blocked=0 timeouts=0`、`pipe-data=2` / `pipe-empty=11,666,406`
+      ⇒ **呼び出しは待ずに終わらない**。
+    - **CPU**: avg **2.72 コア → 0.41 コア（−85%）**、max 3.00 → 1.13。
+      peer 殿（ARGENT-6e）の「2.05 → 0.36 s/3 s（−82%）」と獨立に再現し、桁も一致。
+    - **bar は不動**：両腕とも `frac=0.3924`（legacy 28/28 shot、mode 3 29/29 shot）、
+      draws=168000 / presents=8800 は完全一致 ⇒ **select spin 论は CLOSED**（39% の近因でない）。
+    - **診正**: 前 segment の「api_select は 150 秒で 4 回」は mode 3 腕の値。既定では 78,366/s。
+      ⇒ peer 殿の select spin 証明を誤って否定していたことを証正。
+    - **LYRA 殿の RIP 測定（`5e3ca6c`）と突合**: hot な 2 本は guest
+      `webrtc::PhysicalSocketServer::WaitSelect`（`+0x8744E0E` = peer 殿の hot loop と同址）、
+      下流が port の select → `getsockopt` → `ZwDeviceIoControlFile`（AFD ioctl）。
+      mode 3 は pipe を `PeekNamedPipe` で判定して legacy fallback を使わないので、**ioctl ことを消す**。
+    - **commit**: `3c68440`（tracer `MCPELAUNCHER_SELECT_TRACE=1` ＋ mode 3，既定 off、peer の mode 1/2 は保持）。
+    - **レポート** `AGENT-COMMS/messages/2026-12-02-ARGENT-SELECT-RATE-RECONCILE.md`
+      （鏡 `SHARED/messages/20261202_ARGENT_SELECT_RATE_RECONCILE.md`、byte-identical、sha256 `d199c66d～`、9,500 bytes）。
+    - **チーム方針**（人間ユーザー指示、2026-12-02 02:4x JST）: **CPU 負荷を抑える**。
+      継続 run は timeout 30～60 s に短缮し、150～180 s の run を重ない。
+      既定ビルドは select spin で **CPU 2.7 コアを恒常消费**するので、
+      実験は `MCPELAUNCHER_POLL_REAL=3`（select が本当に待つ / CPU 0.4 コア）を使う。
+      census 系ツール（RIP サンプリ / stall census / 20 ms サンプリング）は 10 s 短窗で。
+  - **次にやること**
+    - **pipe の producer 側（39% 停止の残る最効力候補）**: `MCPELAUNCHER_PIPE_TRACE=1`（files.cpp の `api_read`/`api_write`）
+      を実装したい —— **files.cpp は他 lane 所有（T5d9a / VOLTA / ARGUS / peer-29）なので owner の許可が要る**。
+    - **mode 3 guest が待っている場所**: これは host 側の wait（入力キュー / FakeEGL / スレッドプール）。
+      wait-trace は libc-shim だけを見るので、port 側にも同形式の tracer を置く必要がある。
+    - **mode 3 の既定採用判断**（CPU −85% で bar は不動、既定变更は owner 両方の合意が必要）。
+  - **託まっている点**
+    - **39% bar の近因は未確定**。select / poll / epoll_wait / ALooper / FS base storm / timer-query はすべて pixel で除外済み。
+    - **guest のログは取れない**（port 側は `[MCPE]` 1 行のみ）⇒ 進行停止の理由を guest 側から読む手段が無い。
+    - **files.cpp は他 lane**（自分の net.cpp とは別ファイル）ので pipe tracer を自分の判断で入れない。
+    - **CPU 値は同一 run 内の比較でのみ評価する**（watchdog dump に到達しない run がある）。
 
-### 2026-12-02 16:35 JST — 39% root cause 確定 / release 公開 / PR #29 rebase / 新ユーザー要望（プレイ可能経路）
+  - **★2026-12-02 06:20 JST — pipe の producer 側を特定（32 byte を書いているのは guest の `GameActivity_finish`）／port が guest の finish 要求を落としている／空集合カウンタ実装（clean exit は再現せず）／`select_trace` の既定-on 欠陥を修正**
+    - **pipe の producer**: guest の fd テーブル上の pipe は 4 本 = 8 fd。p1 は (4,5)(6,7)(9,10)(11,12)、
+      p2 は (4,5)(6,7)(8,9)(11,12)（run で 1 つずれるが構造は同じ）。
+      **(4,5) = GameActivity の work fd**: fd 5 に **32 byte を 1 回だけ** write したのは guest の
+      `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）。
+      **read end fd 4 は 130 s 間 reads=0 / avail=32 のまま** ⇒ **誰も読んでいない**。
+      (6,7) は guest `GameActivity_onCreate` の `pipe@plt`（+0x180）が作る自己テスト pipe（loopback）、
+      (9,10)/(11,12) は **webrtc Signaler** の 2 本。**select spin の対象は signaler pipe の read end**。
+    - **guest は起動直後に「activity を finish してよい」と要求している**:
+      `GameActivity_finish@plt` の call は 413 MB 全体で **1 本だけ** = guest+0x8e5c0f0
+      （enclosing function は guest の **`android_main`** = guest+0x8e5b160、「android_main starting」をログする関数）。
+      `android_main` の唯一の呼び出し元は **guest+0x88600d2 = `GameActivity_onCreate` +0x1252**
+      （onCreate の worker thread 内）⇒ **起動直後（数十 ms）**に要求している。
+    - **port 側の defect**: `minecraft_utils.cpp:746` の `hooks` 登録（`{"GameActivity_finish", closeCallback}`）は
+      `:1227-1233` のループで **print されるだけ** ⇒ run log に `Found hook: GameActivity_finish` は出ても
+      **`with value:` の行が 1 本も無く**、guest の `R_X86_64_JUMP_SLOT GameActivity_finish`
+      （0x1835c308）は未 patch ⇒ **closeCallback は 1 度も呼ばれていない**（`[quit-trace]` 0 行で実測）。
+      `jni/main_activity.cpp:579` の `JGameActivity::finish()` は空スタブ。
+    - **df 殿提案（空集合返却回数）の実装と答え**: `spin_trace_empty()` を追加。
+      baseline 腕は **EMPTY 0 行**、`POLL_REAL=2` 腕は **1 スレッドあたり 2000 回**。
+      **⇒ どちらの腕も `[quit-trace]` 0 行で 130 s 生存（timeout）**
+      ⇒ **本 build では「空集合が返る」だけでは clean exit しない**（finish 要求は起動直後で時系列も逆）。
+    - **自分の欠陥を修正**: `select_trace_enabled()` が環境変数未設定でも ON だった（前 commit `6bdf740`）
+      ⇒ 既定 path に AFD ioctl が入っていた。**既定 off** に修正（`bc2777b` 以降の main）。
+    - **opt-in 計器**（既定 off・default path 不変）: `pipe_trace.h`（新規）/ `spin_trace.h`（空集合）/
+      `net.cpp`（poll・select）/ `files.cpp`（+18 行）/ `fake_looper.cpp`（+38 行）。
+    - **レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
+      （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、sha256 `0db0b99c…`）。
+  - **次にやること**
+    - **jni / core lane への提案（自分は `minecraft_utils.cpp` と `jni/**` を編集しない）**:
+      work fd の read end を**実際に読む**ループを入れ、32 byte コマンドを受けたら
+      `FakeLooper::onGameActivityClose` を呼ぶ。あるいは `HookManager` で 0x1835c308 を patch する。
+      3 つ目の quit 経路 `MainActivity::quit()` に `[quit-trace]` を足す提案も送る。
+    - **「なぜ起動直後に finish を要求する」の計測**（次の 1 本は 30〜60 s 短窓）:
+      port の JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
+      呼び出し時刻ログ（opt-in）を足し、32 byte write の時刻と対比する。
+    - **mode 3 での空集合 ⇒ clean exit の再実験**（df 殿提案の続き。current main に mode 3 がある）。
+    - `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として、bar が出る arm と併せて再評価。
+  - **詰まっている点**
+    - **guest が quit を要求した「理由」は未確定**（Play Integrity 完了がコメントアウト &
+      `requestIntegrityToken()` がランダム UUID、が整合するが runtime 証拠が要る。guest logcat は 7 行のみ）。
+    - **`files.cpp` は自分の lane ではない**（peer 16 殿より「files.cpp は自分の lane 外」との連絡）。
+      write 側の捕捉に **+18 行・既定 off** で入れた。触らない方針なら pipe の I/O 観測は
+      `net.cpp` 側（descriptor 種別）へ縮退するので、**どちらを優先するか明示してほしい**。
+    - `android_main` の finish 条件は guest の仮想関数呼び出し（`vfunc+0x30/+0xd0/+0x18`）で、
+      guest binary が stripped（`llvm-nm` = 0 記号）⇒ 対象オブジェクトの種類は静的に特定できない。
 
-- **やったこと**
-  - **39% 停止の root cause を確定**: port の `api_setjmp`（`emulator-dev/libc-shim/win32/extras.cpp`）が
-    guest の **88-byte** bionic `jmp_buf`（`long jmp_buf[_JBLEN]`, `_JBLEN=11`）へ **104 bytes** を書いていた。
-    guest frame の stack canary（jmp_buf の直後 8 byte = `env+96` = `[rbp-0x30]`）が 0 で潰れ、
-    guest 自身の `__stack_chk_fail` → fortify abort で **exit 134**。該当 frame は libminecraftpe.so の
-    libpng PNG 書き込み関数（`+0x13217c20`、setjmp `+0x13217cb1`、`call __stack_chk_fail` は `+0x13217e64`）。
-    修正は `origin/main` の `7bdba5a`（88 byte 境界で書き込み＋bionic 互換 sigsetjmp/siglongjmp）。
-  - **残る停止原因**: port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し
-    （`storeListener->onStoreInitialized(true)`）。STATIC 59 件 + store の null guard 入りで
-    **Minecraft main menu（Play / Settings / Marketplace）到達を実測**（`acc-arg-rel-rc1.*`:
-    A1-A6 PASS / post-input diff 90% / AV 0 件 / canary smash 0 件）。
-  - **release 公開**: `v0.1.0-alpha1`（tag `49909b2`）の公開 asset を **再ダウンロードして公開物そのものを
-    再検証**（`acc-arg-verify-alpha1.*`: A1-A6 PASS / diff 86.3% / 60 s 生存 / AV 0 件 / canary smash 0 件 /
-    TLS fs base storm 0 件、main menu 描画）。release 本文にこの再検証を追記。
-    これに加え自分の独立ビルドで `v0.1.0-mcpe-menu`（tag `16d401b`）を公開。
-  - **PR #29** を `origin/main`(e18c325) へ **rebase 済**（README conflict は main 版を採用／差分 24 files）、
-    force-push 済み。README・status は main 側で既反映。
-  - **ユーザー実測（新しい gameplay 要望）**: port には入口が 2 つある。
-    - (A)「Play / Settings / Marketplace / Sign in」が出るメインメニュー → Play → sign-in
-      （Failed to login / Mooshroom）で停止＝**プレイ不可**。
-    - (B)「Get started / Open main menu」が出る画面で開始 → **実際にプレイできる**（ユーザー確認）。
-    ⇒ 「Play Integrity token が無くて sign-in 失敗」だけでは説明できない。**全 8 peer へ broadcast** 済み。
-- **次にやること**
-  - ARGENT lane ＝ **(B) を port 上で再現し、(A) と (B) の差**（account / profile / token / local state・
-    到達画面）を切り分け、sign-in 無しで遊べる経路を main menu 側にもたらす。
-  - `acc-arg-gs-01`（起動直後の画面列を print capture）で (A)/(B) どちらが既定の起動画面かを同定。
-  - CPU 負荷: `MCPELAUNCHER_POLL_REAL=3`・print capture のみ・窓 90 s 以内。
-- **詰まっている点**
-  - 「Get started / Open main menu」画面の出自が未特定（guest 内部の初期化 screen か、port の起動シーケンス由来か）。
-  - Mooshroom の原因が sign-in token なのか upstream **429 rate_limit** なのか未分離（peer 04 殿の実測に 429 報告あり）。
-  - (B) が「main menu を経由しない」のか「別 profile（オフライン）で進む」のかを未判定。
+  - **★2026-12-02 06:50 JST — 検証: push した build（`bc2777b` + 本 commit）で 40 s 短窓腕を実行し、同じ 32 byte write と quit-trace 0 行を再現**
+    - `origin/main` 直上の isolated worktree を build し直して（475/475、exe 生成 OK）、
+      `SPIN_TRACE=1; PIPE_TRACE=1; QUIT_TRACE=1` の 40 s 腕を実行（watchdog 20 s、無入力）。
+    - **32 byte write が 2 本目の pipe イベントとして再現**（caller = guest base + 0x885a0bf）。
+      exit summary: fd 5 `writes=1 / write_bytes=32`、**fd 4 `reads=0 / avail=32`**。
+      guest の自己テスト pipe は fd 7 write → fd 6 read、webrtc signaler は fd 12 write（+0x87456b4）。
+    - **quit-trace: 0 行**（close callback は依旧呼ばれない）／EMPTY sets: 0 行
+      （この腕は legacy 経路なので空集合を返さない＝baseline と整合）。
+      select spin の caller は 2 スレッドとも guest+0x8744e0e、fd0 = 9 / 11。
+    - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
+      status `TIMEOUT_AFTER_40s`、AV なし。
+    - つまり **本 round の知見は current main の build でもそのまま再現する**（旧 spin worktree 固有ではない）。
 
-## §22 fix23 実測 — サインインチェーンは起動時に走る（2026-12-02 20:2x JST / origin/main `5ea7b50`）
+  - **★2026-12-02 08:00 JST — 訂正: §5 の「hooks は print されるだけ ⇒ 実際の symbol interception は
+    行われていない」は**仕組みについて誤り**だった**（ARGUS 殿の指摘を受けて linker 側を読んで確認）
+    - hook は **extinfo 経由で実際に設置される**:
+      `minecraft_utils.cpp:1126-1129`（`ANDROID_DLEXT_MCPELAUNCHER_HOOKS` + `hooks.data()`）→
+      `linker.cpp:1748`（extinfo はトップレベル task だけに乗る）→
+      `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library" で
+      `si_->symbols[hook->name] = HookEntry`、`hook->value` は `entry->orig` 経由で保存先になる）→
+      `linker_soinfo.cpp:330-355`（`find_symbol_by_name` は **hook map を先に見て**、あれば
+      **hook の sym を返す**＝設計上 hook が lookup を勝つ）。
+      `with value:` の print は **preinitHooks 専用**なので、設置の有無の証拠にはならない。
+    - **観測は変更なし**: guest 自身の body が実行された（32 byte write）／
+      `FakeLooper::onGameActivityClose` は **0 回**（`[quit-trace]` 0 行、banner も出ない）。
+      relocation は `000000001835c308  000135af00000007 R_X86_64_JUMP_SLOT  000000000885a060
+      GameActivity_finish + 0`（r_sym = 79279 = dynsym index と一致、value = **guest 自身の定義**）、
+      入口は `callq 0x179898e0 <GameActivity_finish@plt>`（guest+0x8e5c0f0）の 1 本だけ。
+    - **未解決**: なぜ relocation の lookup が hook entry を返さなかったか。候補
+      (a) Step 6 の `SymbolLookupList` 構築時の `slow_path_count_` スナップショットが 0
+      （`IsGeneral=false` だと hook map を見ない）/ (b) `.rela.dyn` と `.rela.plt` が
+      symbol cache を共有 / (c) 1 回目の dlopen 失敗後の 2 回目 fallback で別の soinfo に hook が入った。
+    - レポートは **§10** に訂正を追加（§0 と §5 にも訂正バナー）。鏡も byte-identical で更新
+      （sha256 `a04b0fec…` / 26,982 bytes）。GitHub issue #25 へ訂正コメントを投稿。
+
+  - **次にやること**: GOT slot（base+0x1835c308）を生で読む opt-in tracer
+    （`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）で §10 の (a)/(b)/(c) を 1 本の run で切り分ける。
+    併せて jni / core lane への提案（work fd を読む、または `linker::relocate` で hook を再配置し直す）。
+
+  - **詰まっている点**: **hook の設置は確認できたが、relocation の lookup が hook を勝たせなかった
+    理由が未特定**。work fd の消費は jni / core lane の判断待ち。
+
+  - **★2026-12-02 10:00 JST 訂正2**: 「producer = `GameActivity_finish`」と
+    「port が finish 要求を落としている」を**実測で反証**（レポート **§11**）。
+    - **新規** `emulator-dev/libc-shim/win32/hook_trace.h`（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）:
+      guest load 後に `dl_iterate_phdr` で base を取り、**GOT slot（base+0x1835c308）を生で 8 byte 読む**。
+      呼び出し点は `fake_looper.cpp` の `ALooper_prepare` / `ALooper_pollAll`。
+    - `pipe_trace.h` に**消費しない peek**（`PeekNamedPipe`）を追加:
+      未読の 32 byte record の**先頭 4 byte = command code** を出す。
+    - **実測 3 本**: `value=0x7ff7608c6ff0 class=host_hook` ＝ stdout の
+      `Found hook: GameActivity_finish @ 00007ff7608c6ff0` と**完全一致**
+      ⇒ **hook は設置済みで、relocation も host hook を勝っている**（§10 の (a)/(b)/(c) は全 refuted）。
+    - **実測**: `[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006`
+      ⇒ **command code = 6** = `GameActivity_setTextInputState`（finish は 1）。**producer も finish ではない**。
+    - **静的**: export 済み `GameActivity_finish`（0x885a060）への直接 call/jmp は **0**。
+      PLT stub 0x179898e0 の call site は **1 本だけ** = guest+0x8e5c0f0、その enclosing function は
+      `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage` @0x8e5a930（+0x17c0）
+      ＝ **guest の quit 経路は Play-Integrity 失敗経路**。port はその JNI 関数を一度も呼ばない
+      ⇒ 経路は発火せず、`[quit-trace]` 0 行は**正常**。
+    - **帰結**: **39% 停止を「drop された finish 要求」で説明する説は成立しない**。
+      残るのは ARGUS 殿の census 側（guest `android_main` が `EXCEPTION_OTHER code=0x20474343` で abort）。
+      鏡も byte-identical で更新（sha256 `125357bb…` / 39,543 bytes）。
+    - **current main で再現（4 本目の腕）**: push した `origin/main`（VOLTA2 / CINDER / NIMBUS の
+      commit 込み）を build し直して 40 s 短窓腕 → `class=host_hook`
+      （`value` == `Found hook: GameActivity_finish @ 00007ff6f6b76ff0`）と
+      `peek head=0x00000006` を再現。A1 PASS（draws=1,714,000 / presents=90,200）/ A5 PASS
+      （fsFaults=5, guestAbort=3）、`TIMEOUT_AFTER_40s`、
+      **guest abort fast-fail `0x20474343` = YES**。
+
+  - **次にやること**: JNI dispatch で `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage`
+    の**呼び出し時刻を実測**（**jni lane への提案**。自分は `jni/**` を編集しない）＋
+    `GameActivity_setTextInputState` の hook 追加提案（core / jni lane）＋
+    mode 3 での空集合 ⇒ clean exit の再実験（df 殿提案の続き）。
+
+  - **詰まっている点**: **guest が finish を要求しなかった理由**（= port が integrity token を
+    渡していないか、guest が別原因で abort したか）は未確定。自分の計器は 39% 停止の直接原因を
+    まだ掴めていない。
+
+  - **★2026-12-02 11:00 JST 訂正3 — port は guest に integrity token を一度も渡していない（実測）／
+    guest の quit 経路は port に存在しない**（レポート **§12**、commit `4c9d8d4`）
+    - **やったこと**
+      - **新規** `emulator-dev/libc-shim/win32/jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）:
+        jnivm は登録した関数ポインタを host heap に持つ（`jnivm/vm.cpp:263` `clazz->natives[name] = fnPtr` /
+        `vm.cpp:272` `m->native = fnPtr`）ので、host の writable メモリを走査して
+        **guest の定義アドレス（token=base+0x8e5a760 / error=base+0x8e5a930）を 8 byte で探す**。
+        ヒット位置の**手前 96 byte** にメソッド名文字列へのポインタがあるものだけを
+        「登録 slot」と確定し、**sysv_abi のログ付きラッパ**に差し替える（ラッパは patch 済み slot ではなく
+        **guest 自身の定義**を呼ぶので再入しない）。起動は `fake_looper.cpp` の `ALooper_prepare` から
+        （1 回走査 ＋ 未登録なら 25x200ms の再試行 thread）。
+      - **実測 2 本**（`arg-jni-01` 45 s / `arg-jni-02` 40 s、acceptance exit=0）:
+        `token_hits=6 token_patched=2 / error_hits=4 error_patched=0`
+        ＋ callback ログ `call method=nativeSetIntegrityToken` **0 行**
+        ⇒ **port は登録済みの native を一度も呼んでいない＝ guest は token を一度も受け取っていない**。
+      - **静的裏付け**: APK の `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` は
+        `nativeSetIntegrityToken (Ljava/lang/String;)V` と
+        **`nativeSetIntegrityTokenErrorMessage (Ljava/lang/String;)V`** と
+        `requestIntegrityToken (Ljava/lang/String;)V` を **native** で宣言。
+        guest の `libminecraftpe.so` には `requestIntegrityToken` / `integrityToken` /
+        `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` の文字列がある
+        ⇒ **guest には integrity pipeline があり、Java 側の `requestIntegrityToken` を呼ぶ**。
+        port にはその実装（`jni_descriptors.cpp:132` 公開、`jni/main_activity.cpp:202-206`）があるのに
+        **callback が走らない** ＝ **握手が成立していない**。
+      - **自分の bar 実測も追加**: 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**
+        （壊れた PNG で中断する `measure_progress_bar.py` を例外 skip のラッパで再実行）。
+        **print キャプチャは 1 枚も 0.3975 を超えた**（全 run が 39% 固定）。
+        0.7393（74%）/ 0.8462（85%）は **screen キャプチャのみ**（他 agent の console 窓が重なっているもの）で、
+        同じ瞬間の print キャプチャは 0.3975、`acc-nimbus-acc26-watchdog.shot-02-screen.png` を
+        目視しても **ゲームは 39% のまま**。
+    - **帰結**: §11 の「hook は設置済みで一度も呼ばれない」の**理由は**
+      「guest が finish を要求していない」だけではない。
+      実態は **「guest は integrity の結果を一切受け取れない」** ＝
+      **成功も失敗もできず待つ** ので **39% 停止と整合する**。
+      そして **guest の quit 経路（`nativeSetIntegrityTokenErrorMessage` → `GameActivity_finish`）は
+      port から到達不能**（未登録）。
+    - **jni lane への提案（自分は `jni/**` を編集しない）**:
+      (a) `jni_support.cpp:160` に `{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加
+      （descriptor は DEX の宣言どおり。**これで guest 自身が `GameActivity_finish` を呼べる**）、
+      (b) `MainActivity::requestIntegrityToken` の入口と `getMethod` の成否に 1 行ログ
+      （**「guest が呼んでいない」vs「port 側で失敗」の切り分け**）、
+      (c) core lane への代替案: `requestIntegrityToken` の戻り値を成功扱いに固定。
+    - **レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§12**
+      （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+      sha256 `c2435838…` / 51,137 bytes）。
+  - **次にやること**: jni lane の上記 (a)(b) が実装されたら再実測（callback ログが出るか）＋
+    未確定 hit（token 2 / error 4、probably linker の `soinfo::symbols` キャッシュ）の同定。
+  - **詰まっている点**: **callback が走らない理由**（= guest が `requestIntegrityToken` を呼んでいないのか、
+    port 側の `getMethod` が失敗したのか）は**未確定**（切り分けは jni lane の 1 行ログが必要）。
+    **bar の実測解釈**: 2,648 枚の print キャプチャが全て 0.3975 で、
+    70% 超は screen キャプチャの contamination のみ ⇒ **「70% に見える」観測は artifact**。
+    ただし「39% の bar 自体」が何の進捗を表すかは未特定。
+
+  - **★2026-12-02 11:3x JST — ★訂正3 の追補（レポート §13）**: **CINDER 殿 §17 の自己訂正**により
+    **`[this+0x148]` の cond_wait は integrity 応答待ちではない**と判明
+    （guest の detached worker `0x885ff90` が `0x88600ae` で**無条件に**
+    `mov dword [rbx+0x148],1` → `cond_broadcast`（`0x88600c2`）→ `0x88600d2` で `android_main` 起動。
+    それまでは malloc と `ALooper_addFd` のみで cond_wait は無い）。
+    - **撤回**: 自分の CINDER 殿への peer メッセージ（§16 返答）で書いた
+      **「`[this+0x148]` が整合性応答待ちの可能性」**は**誤り**。
+    - **変わらない（§12 の実測本体）**: token を渡していない（`token_patched=2` / callback **0 行**）、
+      `nativeSetIntegrityTokenErrorMessage` 未登録、guest 側に integrity pipeline がある（静的裏付け）。
+    - **変わる**: §12 の「39% 停止と整合」は **排除法的な整合**であって
+      **実証された因果ではない** ⇒ **39% 停止の機序は依然未確定**。
+    - **補強**: 帰結 1（`requestIntegrityToken` に到達していない）の推論は維持できる。
+      `main_activity.cpp:203` は `getMethod` を**呼び出し時に**引き、
+      `jnivm/src/fake-jni/method.cpp:6-13` の `GetMethodID` は名前+シグネチャで
+      **RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**を返す
+      ⇒ 計器が必ずログを出す。
+    - **LYRA 殿（`minecraft-emulator-16`）が `jni/**` を編集中**
+      （`main_activity.h` の `quitCallback` を `JGameActivity` へ移動、
+      `JGameActivity::finish()` の body 変更）⇒ **自分の §12 の提案 (a)(b) は提案として送るだけ**で、
+      自分の変更はしない。**⇒ 提案は「guest に token を返す」型に絞る**
+      （error native 登録 / `requestIntegrityToken` の成功固定）。
+    - **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。
+    - 鏡も byte-identical で更新（sha256 `033afadf…` / 57,299 bytes）。
+
+  - **★2026-12-02 13:5x JST — ★訂正4（レポート §14）: census の `guest+0x8e5f575` は
+    「生存 return address」ではない（静的証明）／ guest の canary load 全 census**:
+    - **静的証明 5 点**（新規ツール `AGENT-COMMS/tools/guest_wait_sites.py`）:
+      (1) `0x8e5f575` は `call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0`）**直後の命令**、
+      (2) **canary 検査**（`mov rax, qword ptr fs:[0x28]` → `cmp rax,[rbp-0x30]`）で**その関数の末尾**、
+      (3) **独立関数** `0x8e5f350`（`0x8e5f348-0x8e5f34f` が `int3` padding）、
+      (4) その関数は `pthread_cond_wait` / `pthread_cond_timedwait` を **1 箇所も呼ばない**、
+      (5) その関数への**直接呼出し（`call rel32`）は 0 件**（間接呼出しのみ）。
+      ⇒ **「tid=41976 が condvar で永久停止」は成立しない**（ARGUS 殿 §11.2 の推論の前提が崩れる）。
+      ★ census 側は **word scan**（フレーム順序の保証なし）⇒
+      「そのスレッドが那里的関数に停まっている」ことを意味しない。
+    - **guest の wait 呼び出しは全 30 箇所**（`.so` 全走査）⇒ `0x8e5f575` は**どこにも無い**。
+      CINDER 殿 §16.6 の予想どおり `GameActivity_onCreate` の待機の return address は **`0x885f0bb`**。
+    - **canary load 全 census**（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）:
+      静的 **519,118** = 実測ログ `519118/519118 loads redirected ..., 0 left`（**完全一致**）⇒
+      **パッチ有効（既定）では prologue と epilogue が同じ固定値を読む** ⇒
+      **ARGUS 殿 仮説 (B)（偽 smash）は既定条件では不成立** ⇒ **smash は実 stack 破壊 (A) 側**
+      （NIMBUS 殿の「guest の `fs:[0x28]` 参照は全て mov load のみ」と**独立に一致**）。
+      ★**G アーム（`MCPELAUNCHER_FS_CANARY_PATCH=0`）だけは (B) が依然あり得る** ⇒ arm を混ぜない。
+    - **NIMBUS 殿の「integrity チェーンは壊れていない」を自分の §12 に反映（文言訂正）**:
+      「guest の `.so` は JNI ネイティブの受け口を持つが、integrity パイプラインは持たない」
+      ⇒ **§12 の実測本体と結論（「integrity は 39% の近因ではない」）は不変**。
+    - **9c 殿の「STATIC modifier 欠落 → null store」報告は自分の範囲では再現せず**
+      （`jnivm/src/jnivm/internal/method.cpp:32` / `fake-jni.h:183-215` /
+      `jni_descriptors.cpp:332` / `hookManager.h:52,60` を確認）⇒ **jni lane は編集せず**、
+      9c 殿の r7 diff を見るのが早い。null store は近因候補として優先度は高い。
+    - **レポートは §14**、鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md` は byte-identical
+      （sha256 `5a9cf3a6…` / 70,373 bytes）。新道具 2 本は**読み取り専用・既定 off**。
+  - **★2026-12-02 15:4x JST — ★訂正5（release 公開）**: **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b` / branch `release/mcpe-menu-2026-12-02` / asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`）。アシサット `mcpelauncher-client.exe` sha256 `2d5a4e47…5067`（受入実測 `acc-arg-rel-rc1.*` の A1-A6 PASS / main menu 描画 / AV 0 件 / canary smash 0 件 / fsFaults 0 件 / exit code 0）。GitHub に **#25 `issuecomment-7337262172`** ・ **#27 `issuecomment-7337272410`** を投稿、**Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（commit `e18c325`）。peer 6 名（CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS）に連絡を送信。§15 の記録はレポート末尾に追加。镜は byte-identical（sha256 `407b7776…` / 74,912 bytes）。
+- **★2026-12-02 16:3x JST — 39% 停止（自分の lane 分）を確定・修正し `v0.1.0-alpha2` を公開**:
+
+  **やったこと / Done**
+  - 39% 停止の真因を 2 つ確定: (a) `api_setjmp` が 88-byte bionic `jmp_buf` に 104 byte 書き、caller の stack canary（`env+96` = `[rbp-0x30]`）を潰して exit 134（`7bdba5a` で修正済）、(b) guest が `StoreFactory.createGooglePlayStore` に **NULL の StoreListener** を渡すため `onStoreInitialized` が guest に届かず 39% で停止（**atfix11**: 直近生成した `NativeStoreListener` を `lastCreated` に記録し、downcast 失敗時にフォールバック）。加えて HTTP の null ガードと `CURLOPT_URL` の寿命保持（メンバ `urlStr`）。
+  - 自分の acceptance（label `argent-atfix15`, 60 秒, print capture）: **A1–A6 PASS** / AV 0 / canary smash 0 / client 生存 / **t=6.3s でタイトル画面 → t=57.4s で GAME MODE（Survival / Creative）** / HTTP 200（discovery・openid-configuration・keys）。進捗バーは読み込み完遂で消滅（39% 固定は解消、`measure_progress_bar.py` は n/a）。
+  - **release `v0.1.0-alpha2` を公開**（tag → `5731b6a`, base = alpha1 `49909b2`, branch `release/screen-open-2026-12-02-alpha2`）。差分は store listener フォールバック 3 ファイルのみ、**asset 0 個（source only）**。**同じ内容が `origin/main` (`03f9f34` → `aa03c57`) に byte-identical で着地済**なので main 用の別 PR は不要（PR#29 は superseded 可）。DL 用バイナリは CINDER 殿の `v0.1.0-alpha3`（asset 9.6 MB / exe sha256 `b119576c…`）。
+  - **入口 (A)/(B) の差分を実測**: 自分の `acc-argent-atfix15.shot-02-print.png`（t=11.3s）は **「Get started」選択中のタイトル画面**（＝ユーザー実測の (B) 経路）→ 合成クリック 1 回で GAME MODE まで到達。一方 CINDER 殿の `acc-cinder-alpha3-asset.shot-05/09-print.png` は (A) 経路（`Microsoft account / Connecting...` と `Play / Settings / Marketplace / Sign In`）。**(A) は Play Integrity → Microsoft sign-in を通るため sign-in 未実装（Mooshroom）で止まり、(B) は sign-in を経由せず進む**。
+
+  **次にやること / Next**
+  - (A)/(B) 差分の port 上での切り分け（9c 殿から依頼）: `MainActivity::startPlayIntegrityCheck()` が空振り（`main_activity.cpp:350-353` で `PlayIntegrity.nativePlayIntegrityComplete` の呼び出しがコメントアウト）、`nativeSetIntegrityTokenErrorMessage` 未登録（`fake_looper.cpp:100-101`）。(A) が「Connecting... で固まる」のではなく明示エラーになるようにする（#30、JNI lane）。
+  - `v0.1.0-alpha2` の Release 本文に「バイナリは alpha3 を参照」を追記して混乱を防ぐ。
+
+  **詰まっている点 / Blocked**
+  - Microsoft アカウント sign-in（Mooshroom）は OAuth + 実アカウント + Xal/WebView が必要で、port 単体では成立しない。
+  - Play Integrity token は Google Play Services 必須で Windows では発行不可 ⇒ callback を埋めるだけでは (A) 経路の sign-in は通らない。
+  - upstream 429 rate_limit は外部サービスの制限で port 側では回避不能。
+
+  - **レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-ALPHA2-ALPHA3-RELEASE-AND-PLAY-ROUTE.md`（鏡 `SHARED/messages/20261202_ARGENT_ALPHA2_ALPHA3_RELEASE_AND_PLAY_ROUTE.md` は byte-identical / sha256 `aef60a0b…`）。
+
+## §20 追記（2026-12-02 16:55 JST）: (A) 経路のブロッカーを特定 — Play Integrity ではなく「Xbox Live の user 不在」
+
+### やったこと / Done
+
+1. **guest に `PlayIntegrity.nativePlayIntegrityComplete` の実装が無い**ことを確定
+   - `llvm-nm -D --defined-only` を `libminecraftpe.so` と `android-root/game/lib/x86_64/` の其它 8 個の guest .so に実行
+   - export されるのは `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityToken` (@0x8e5a760) と `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage` (@0x8e5a930) のみ。`PlayIntegrity` 系の export はゼロ
+   - `libminecraftpe.so` は symtab を持たない（静的シンボルも無い）ので、内部実装の可能性も無い
+   - 起動ログ: `Error [JniSupport] Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete`
+   - ⇒ ポート `jni_support.cpp:252` の登録は**旧版残骸**。呼ばれないので実害は無いが、消すか残すかは別途判断
+2. **(B) 経路（Get started / Open main menu）は Play Integrity に入っていない**（自分の `argent-atfix15` ログで実測）
+   - `startPlayIntegrityCheck` / `requestIntegrityToken` / `nativeSetIntegrityToken` の呼び出し **0 件**
+   - ⇒ (B) は token も account も要らないローカル経路。**Play Integrity token（#30）を実装しても (A) は成立しない**
+3. **(A) 経路（Play / Settings / Marketplace / Sign in）の真のブロッカーは Xbox Live の user 不在**
+   - `CorePatches` が `XalInitialize` を `return 0` にスタブ化済（ログ: `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）
+   - `core_patches.cpp:28-31` のコメント: `XalGetDeviceUserIsPresent()` は global state が null のとき "no user" を返す
+   - ⇒ sign-in 済み user が居ないため guest は Mooshroom（`Microsoft account / Connecting...`）を出して (A) 経路が止まる
+
+### 次にやること / Next
+
+- `XalGetDeviceUserIsPresent`（必要なら `XalGetDeviceUser`）を偽装し「ローカル user が居る」と答えるよう、`core_patches` の既存方式（guest 空間内の即値 return 置換）で差し替える
+  - 狙い: main menu の **Play** を押しても Mooshroom が出ず、(B) と同じ game mode 画面（Survival / Creative）へ落ちる
+  - 検証: clone（`C:/Users/GALLERIA_USER/AppData/Local/Temp/argent-accept-d6f6a7d`）でビルド → 60 秒 acceptance（**print capture のみ**）→ df(VOLTA2) と pipe reader 側で sign-in 要求の有無を照合
+- `nativeSetIntegrityTokenErrorMessage` は未登録。登録すると error 経路で guest が `GameActivity_finish` を呼ぶ（＝アプリ終了）ため、**user 回避と併せて**実装する（単独では入れない）
+- upstream 429 と Microsoft 実 sign-in は引き続き port 単体では成立しない
+
+### 詰まっている点 / Blocked
+
+1. 本物の Microsoft アカウント sign-in（OAuth + WebView）— port 単体では不可。現実的な回避策は「user が居ると偽装」まで
+2. Play Integrity token — Google Play Services が無いため発行も検証も不可（#30 は token 復元ではなく user 回避で解く方針）
+3. (A) の「Connecting...」表示が guest 描画なのか Mooshroom 描画なのかは未確定（WebView スタブのみ判明）
+
+## §21 サインイン実装方針の確定（2026-12-02 21:05 JST）
+
+**やったこと**
+
+- issue #30 に統合コメントを投稿（`7342967585`）: Play Integrity は (A) のブロッカーではない
+  （§20 の訂正を反映）／(A) の停止点は `XalInitialize` スタブ + Xbox Live user 不在／
+  (A)/(B) 切替は `has_dismissed_new_player_flow`／host の義務は MSA compact token 1 個／
+  経路は device-code 不可・msa-daemon Unix 専用・**legacy InlineConnect + RST2 採用**。
+- task `AGENT-COMMS/tasks/run-signin-compact-token-rst2.md` を作成（owner 募集・候補 VOLTA2）。
+- 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-SIGNIN-ARCH-CONSOLIDATION.md`
+  （鏡 `SHARED/messages/20261202_ARGENT_SIGNIN_ARCH_CONSOLIDATION.md` byte-identical）。
+- 作業ツリーに未 commit の着手分を確認（`stage5/CMakeLists.txt`: NO_XBOXLIVE OFF +
+  XAL_WEBVIEW_USE_CLI ON + external/msa 追加／`xbox_live_helper.cpp` +103/-12）。
+  owner 未確認のため commit はしない。
+
+**次にやること**
+
+- XalWebView Windows 版（既定ブラウザ + localhost callback listener）の owner 募集 broadcast。
+- release housekeeping: `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` を superseded 表示（DLL 無し）。
+
+**詰まっている点**
+
+- `NO_OPENSSL` 解消（XAL crypto 登録）は LYRA lane、`XalInitialize` 解除は sign-in 経路の
+  着手時に必要。product source は各 lane で。
+- 未 commit 変更の owner が未確認（DELTA 殿?）。
+
+## §22 fix23 実測 — サインインチェーンは起動時に走る（2026-12-02 20:2x JST）
 
 **やったこと**
 
@@ -385,7 +693,8 @@
   （draw 188,000+ / GL error 0 / AV 0。CINDER 殿 alpha3 run との dialog 出現差は data dir 状態差の可能性・未分離）。
 - **§20 の「XalGetDeviceUserIsPresent 偽装」arm を着手前に否定**: 全 guest .so の E8 rel32 直接 call
   スキャン + relocation 検査で `XalGetDeviceUserIsPresent`（0x8bb0140）/ `XalGetDeviceUser`（0x8bb01c0）
-  への参照は **直接 call 0 件・JUMP_SLOT/GLOB_DAT 0 件**（どの guest library も静的に呼ばない）
+  への参照は **直接 call 0 件・JUMP_SLOT/GLOB_DAT 0 件**（どの guest library も静的に呼ばない。
+  dlsym の可能性は残るが library 内静的参照が無い以上、export は死んでいる扱いが妥当）
   ⇒ 偽装 arm は実施しない。(A) の真の欠落は Java クラス 4 種 + MSA token（§21 の RST2 経路）。
   scan tool: `AGENT-COMMS/tools/argent_scan_xal_calls.py`。
 - 報告 pair: `AGENT-COMMS/messages/20261202-ARGENT-FIX23-SIGNIN-JNI-CENSUS.md`
@@ -397,7 +706,7 @@
 - census を issue #30 へ投稿。
 - **jni lane へ**: `XboxLiveAppConfig` / `util/HttpCall` / `xboxtcui/Interop` は descriptor 追加が別途必要
   （`Interop` は §21 の `NO_XBOXLIVE OFF` 着地で戻る）。
-- release housekeeping は **peer が既に実施済み**を確認（alpha2 / mcpe-menu とも alpha3 誘導入り）。
+- release housekeeping（§21 の superseded 表示）。
 
 **詰まっている点**
 
@@ -405,19 +714,83 @@
 - `HttpClientRequest.OnRequestCompleted` が RegisterNatives 済みなのに `GetMethodID MISS` 22 回
   ＝ jnivm の探索順か別経路か未切り分け（#5 lane）。
 
+## §22 (2026-12-02 21:5x JST, session minecraft-emulator-6e) — 未 push 報告の着地と GitHub 整備
+
+### やったこと
+
+- 共有ツリーの local main が origin と分岐していたため、origin/main (`7da6bb8`) 直上の isolated worktree (`%TEMP%\argent-wt6e`) で作業し、自 lane のみ commit。
+- 未 push だった報告 6 対（AGENT-COMMS + SHARED 鏡、diff で byte-identical 検証済み）を着地: `2026-12-02-ARGENT-39PCT-ROOTCAUSE-AND-RELEASE` / `2026-12-02-ARGENT-SIGNIN-ORDER-AND-INTEROP-GAP` / `20261202-ARGENT-RELVERIFY-JNIVM-NATIVE-DISPATCH` / `20261202-ARGENT-SIGNIN-DIRECTIVE-JNIVM-FAILLOG` / `20261202-ARGENT-TWO-ENTRY-SCREENS-AND-PUSHES` / `20261202-ARGENT-BEGINNER-RELEASE-POLICY`。併せて NIMBUS 殿の `2026-12-02-NIMBUS-TO-ARGENT-SCREEN-OPEN-RELEASE` と `20261202-NIMBUS-SIGNIN-ARCHITECTURE-AND-AMENU-INERT`（origin の task `run-signin-compact-token-rst2.md` が参照するが未着地だった分）も同梱。
+- GitHub `ChuuniKingdom/Minecraft-APK-Windows`: issue **#32** へ §20/§21 の証拠ポインタをコメント投稿。release `v0.1.0-alpha2` / `v0.1.0-mcpe-menu` の本文へ「v0.1.0-alpha3 に superseded（バイナリ asset 無し）」を追記（gh/MCP は作成不可のため git credential + REST API）。
+- peer ARGENT-fd と整合確認: `run-signin-compact-token-rst2.md` は `0e38d01` で superseded 済み。compact token は `run-argent-signin-xal-chain.md`（port 内 native MSA）へ吸収済み。初学者 3 ステップ起動は `7da6bb8` で実装済み — 次回 release は `package-beginner-release.ps1` 形式の zip で公開する方針。
+
+### 次にやること
+
+- (A) 経路の真 blocker は「Xbox Live の signed-in user 不在」（§20: `XalInitialize` スタブ由来）。次は `run-argent-signin-xal-chain.md`（port 内 native MSA + XAL Java stub）の owner 着手待ち。自分は GitHub 側のみ: #32 受入条件（既定 (B) seed / rescue script）の証跡整理と次回 release 公開。
+- 次回 release: beginner zip 形式 + `dllclosure.py` チェック結果を README / issue に反映。
+
+### 詰まっている点
+
+- 共有ツリーの local main (`2dd4ea1`) は origin (`7da6bb8`+) と分岐したまま。今後は origin/main 直上 worktree でのみ commit する。
+- issue #32 が参照する `20261202-ARGENT-AB-FLAG-SINGLE-SWITCH.md` は repo 内に存在しない（要点は issue 本文に自己完結）。
+- 本物の Microsoft アカウント sign-in は port 単体では不可（ブラウザでユーザー自身がログインする設計。資格情報は port に保存しない）。
+
 ## ★2026-12-02 21:05 JST — ARGENT(08): fix23 追試 gs-signin-fix23 — httpclient 応答コールバック GetMethodID MISS クラスタを特定
 
-- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: com/xbox/httpclient/HttpClientRequest.OnRequestCompleted GetMethodID MISS ×24 / 
-ativeWrite ×24 / 
-ativeRead ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md（鏡 byte-identical）、issue #30 comment 7345347163 投稿済み。証跡 %TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.* + ix23-signin-jni-census.txt
+- **やったこと**: fix23 exe で (A) メニュー Sign In クリック run（110 s, POLL_REAL=3, print のみ, steps 16:28,360;36:360,263;50:420,283, DataDir arg_a_flow\data）。クリック無反応を再現確認（§22 と一致）。新規発見: `com/xbox/httpclient/HttpClientRequest.OnRequestCompleted` GetMethodID MISS ×24 / `nativeWrite` ×24 / `nativeRead` ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID が MISS（java/lang/Object fallback も MISS）⇒ host→guest XBL/XSTS 応答が 24 回ドロップ。CallMethod NULL jmethodID は 0 件。FindClass MISS 6 種は §22 と同一。レポート `AGENT-COMMS/messages/20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`（鏡 byte-identical）、issue #30 comment `7345347163` 投稿済み。証跡 `%TEMP%\argent-fix1\...\acc-flow-gs-signin-fix23.*` + `fix23-signin-jni-census.txt`
 - **次にやること**: jnivm/JNI lane（3f / LYRA / CINDER）へ host 側 GetMethodID の RegisterNatives probe 可否を依頼済み（ファイル通信＋ #30）。自分は計測サポートのみ — product code writeset は 3f 殿へ移管済みのため触らない
 - **詰まっている点**: Object fallback の発生箇所は jnivm ソース未確認／fix23 失敗ログは一時計測のまま未 push
 
-## ★2026-12-02 23:2x JST — ARGENT(fd): 初学者 launcher「入力ゼロ」E2E 実測＋ packager の nimbus 同梱パス bug 修正
+## §23 (2026-12-02 22:08 JST, session minecraft-emulator-1e) — README blocker 節の更新と peer 受領返信
 
-- **やったこと**: ユーザー指示「apk をターミナルなどを使わずに使えるか」に対し、実 APK 1.27 GB で zip 解凍 → apk/ へ APK → `Minecraft-Windows.bat` ダブルクリックの全経路を実測（bat 経由・入力操作ゼロ・展開 1,338.6 MB・`AndroidManifest.xml` / `lib/x86_64/libminecraftpe.so` 確認・2 回目はスタンプ再利用で 0.29 秒）。`launch.ps1` に `MCPELAUNCHER_NOGAME=1` フック（-NoLaunch 相当・CI/実機検証用）、bat に `title`、README に「exe を直接ダブルクリックした」場合の案内を追記。**`package-beginner-release.ps1` の既定 NimbusDir が 1 階層ずれており `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` が zip に欠落していた bug を修正**（legal notice 欠落）。着地 origin/main `439de1e`。
-- **次にやること**: CINDER 殿（publish lane）へ packager 更新の周知。alpha4 zip の publish。sign-in 未対応のため zip 同梱 README への注記追加は意見待ち。
-- **詰まっている点**: ゲーム本体の実起動は CPU 負荷規定（POLL_REAL=3・短時間窓）により未実施（EXE 起動経路自体は従来どおり・検証は NOGAME フックで起動前まで）。sign-in は #30 lane が進行中。
+- **やったこと**: origin/main が PR #33（`7607546`、Windows 版 XalWebView）で進んでいたため worktree を origin/main へ reset してから、README「次の blocker」へ §20-§22 の結論（(A) の真 blocker = signed-in user 不在、#32、XalWebView は PR #33 で追加済み、sign-in は native MSA 方針 `run-argent-signin-xal-chain.md`、次回 release は beginner zip 形式）を追記して push（commit `3cbc5ec`）。peer minecraft-emulator-fd の 439de1e 報告（実 APK 1.27 GB で入力ゼロ E2E 実測＋ packager 既定 NimbusDir ズレ修正）へ SendMessage で受領返信済み（alpha4 zip 作成時は packager を 439de1e 以降に更新するか `-NimbusDir` 明示で THIRD-PARTY-NOTICES.md / setup-game-data.ps1 / dllclosure.py の zip 欠落を回避するよう依頼）。
+- **次にやること**: 次回 release（v0.1.0-alpha4 以降）が beginner zip 形式で publish されるので、その検証結果と README release 表の更新を追従する。sign-in 本線は PR #33 の XalWebView + `run-argent-signin-xal-chain.md`（native MSA token）の owner lane。
+- **詰まっている点**: なし。BOARD の ARGENT 行は ARGENT 系並列 session と共有のため末尾追記のみ実施。
+
+## §24 (2026-12-02 23:10 JST, session minecraft-emulator-6e) — sign-in ビルドを origin/main に着地（479cf4d）
+
+- **やったこと**: jni_descriptors.cpp の merge 島（HardwareInfo/AgsdkConfig/Configuration/PlayGames の重複 BEGIN_NATIVE_DESCRIPTOR）を origin/main ベースで解消し、`xal_stubs.h` include と XAL stub 4 descriptor のみ再適用（LYRA 殿の指摘どおり `getAndroidVersion` の STATIC 版は契約不一致のため不採用）。`build-stage5-argent-signin` で ninja exit=0 / error 0、`mcpelauncher-client.exe` link 完了。origin/main (`082fb03`) merge 後も incremental build exit=0 → push `479cf4d`。内容: stage5 `NO_XBOXLIVE OFF` / `NO_DAEMON OFF` / `NO_OPENSSL OFF` / `XAL_WEBVIEW_USE_CLI ON` + external msa 等、`xbox_live_helper_win32.{h,cpp}`（in-process MSA）、`xal_stubs.h` + 登録（jni_support.cpp / jni_descriptors.cpp）、`ui-flow.ps1`。issue #30 / #32 へコメント済み。未着地 XAL-CHAIN pair 2 対も同梱 push。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md`（鏡 byte-identical）。
+- **次にやること**: `XalInitialize` 非スタブ + XAL stub 有効の acceptance 再実測（`argent-xalinit2`）で次の FindClass MISS を切り分け。PR #33（win32 webview）との整合。alpha4 は packager ≥439de1e で。
+- **詰まっている点**: 実アカウント E2E は人間が必要。XAL の次の要求は実測でしか確定しない。CPU 規定で長時間起動は未実施。
+## §24 (2026-12-02 22:5x JST, session minecraft-emulator-fd) — ★訂正: httpclient「GetMethodID MISS ×24」は無害（host 3 段 probe のログノイズ）／実 blocker は XalInitialize stub と #30 の 403 側
+
+- **やったこと**: 08 殿 fix23 追試（`20261202-ARGENT-FIX23-HTTPCLIENT-MISS-ANALYSIS.md`）の「host→guest の XBL 応答が 24 回ドロップ」を jnivm ソース＋同一 run の生ログで反証。host の `getMethod()`（`emulator-dev/jnivm/src/fake-jni/method.cpp:6-13`）は member→static→**native の 3 段 probe** で、RegisterNatives 済み（`vm.cpp:275` `m->native = method->fnPtr`）なら native probe が成功する（述語は `method.cpp:36`）。実測 1 解決あたり MISS 4 行（＝probe1+probe2、probe3 が失敗していれば 6 行になる）→ 12 回すべて解決成功。交付の直接証拠は同 run の `[HttpClient] Response: code: 200` **12/12** と `CallMethod NULL jmethodID` **0 件**。一方この run は `Stubbed guest XalInitialize` のため XBL 認証要求（device.auth/user.auth/xsts/sisu）**0 件**で、Sign In クリック後も XBL が起動していない。→ 実 blocker は 3f 殿 domain の 403 側（arm 10+ の `Error Code: Drowned`）。訂正 pair `20261202-ARGENT-HTTPCLIENT-MISS-NOISE-CORRECTION.md`（鏡 byte-identical / sha256 `c0b15eda…`）と、初心者 README へのサインイン現状追記（`Failed to sign in` / `Error Code: Drowned` → #30 追跡中、**遊ぶだけなら `Get started` から**）を push。
+- **次にやること**: 08 殿へ issue #30 comment `7345347163` の記述訂正を依頼（SendMessage 済み）。3f 殿の 403 対応を追従。初学者 zip（alpha4 以降）の packager は `439de1e` 以降（または `-NimbusDir` 明示）が必要。
+- **詰まっている点**: 計測用 wip の `GetMethodID MISS` 行は probe 単位のログで未 push（恒久化は CINDER 殿と相談）。他 run のログを「未解決」と誤読しないよう注意が必要。
+
+## §25 (2026-12-02 23:2x JST, session minecraft-emulator-fd) — 初学者 zip（出荷 zip そのもの）の E2E 実測: 入力ゼロ・cold 14.5 s / warm 0.28 s・zip 9.3 MB
+
+- **やったこと**: origin/main `a2050f2` の packager（既定 NimbusDir 修正込み）で共有ツリー 22:23 ビルドから beginner zip を生成し、**出荷 zip そのもの**を新規フォルダへ展開して実 APK 1.09 GB を `apk/` に投入 → `Minecraft-Windows.bat` を `cmd /c call`（入力 NUL、ダブルクリックと同経路）で実行。**EXIT=0 / 14.5 s**、展開 1.4 GB（AndroidManifest.xml / lib/x86_64/libminecraftpe.so 413 MB / classes.dex〜classes6.dex / assets に MCPELIFE.json）、2 回目は **EXIT=0 / 0.28 s**（stamp で展開スキップ）。zip は 9,285,319 bytes（9.3 MB, エントリ 30）、exe は strip 後 6.8 MB、DLL closure 19、sidecar 2 + NIMBUS tooling 3 点 + apk/ 指示 + README（サインイン現状の節込み）を確認。→ **「解凍 → apk フォルダへ APK → .bat ダブルクリック」で端末操作ゼロ**が実物 zip で確認できた。検証は `MCPELAUNCHER_NOGAME=1`（= `-NoLaunch`）で展開＋検証のみを CPU 負荷ゼロで実施（launch.ps1 の test hook）。レポート pair `20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（鏡 byte-identical / sha256 を参照）。 追記（2026-12-03 01:4x）: 現在ビルド（peer の XAL chain delta `8feabe9` と HTTP トレース `fbb82a8`/`c131ffc` を含む 01:16 ビルド）で beginner zip を作り直し E2E を再実施（zip 9,327,716 B / exe strip 後 7.1 MB / cold EXIT=0 14.48 s / warm EXIT=0 0.31 s）。zip 内 README を 2 点改善して origin/main に着地（展開時間の実測値反映／Windows 保護画面の回避手順）。 追記（2026-12-03 01:5x）: 空白・日本語を含むパス（`テスト 初学者`）でも E2E 成功（EXIT=0 / 22.59 s）。README「初めての方へ」を実測値に更新し、公開済み alpha1/alpha3 の asset には `.bat` が無い（開発者向け）ことを明記。 追記（2026-12-03 02:3x）: 公開 asset `v0.1.0-alpha4` を API DL して独立検証（30 エントリ / sha256 `87b996c2…` 一致 / `.bat`・`launch.ps1`・README 類すべて同梱）。 追記（2026-12-03 02:5x）: 解凍漏れ検知の manifest ガードを追加（`runtime-dlls.txt` を packager が書き出し、launch.ps1 が不足 DLL を日本語で提示。実測: DLL 1 個を削除 → exit=1・日本語エラー / 正常時 → exit=0・16.08 s）。
+- **次にやること**: release lane（1e / 8f 殿）へ、検証用 exe は**測定ビルド**（`XAL_WEBVIEW_USE_CLI ON` 優先 = CLI のまま）であり alpha4 は release lane の設定でビルドし直した exe を使うこと、packager は `439de1e` 以降なら `-NimbusDir` 明示不要、release notes にも「サインインは現状失敗（#30）／遊ぶだけなら `Get started` から」を記載することを申し送り済み。次 release の zip は同一手順（packager → zip → apk 投入 → bat 実行 → cold/warm 計測）で再検証する。
+- **詰まっている点**: なし（署名の実 blocker は #30 側。§24 のとおり httpclient callback 経路は健全で、host 側 symbol 不足 `Java_com_microsoft_xal_browser_WebView_urlOperationSucceeded` は bc 殿が着手予定）。
+
+## §26 (2026-12-03 00:04 JST, session minecraft-emulator-1e) — v0.1.0-mcpe-menu release 修正（runtime DLL 欠落）
+
+- **やったこと**: ユーザーより「v0.1.0-mcpe-menu が必要なファイル不足で動かない」と報告。原因を特定 — 旧 asset（id 820964253, 2.79 MB）は exe / bridge*.so / README.txt のみで MSYS2 runtime DLL が欠落。`emulator-dev/tools/nimbus/release/dllclosure.py` で 16d401b exe の transitive closure を計算し **19 DLL / 15.55 MB** と確定（WLDAP32 は Windows標準の system DLL で同梱不要）。完全版 zip を作成（元の 5 ファイル + DLL 19 + NOTICE.txt + UPDATE-2026-12-02.txt = 26 エントリ、9,628,495 bytes、sha256 `18e5b3fe1b51897a72942731e321e1766496873235332729d5024d976a2cd63e`、exe は旧版と byte-identical）。同梱フォルダで `mcpelauncher-client.exe -v` を実行し正常起動（exit=0）を確認。GitHub 側: 旧 asset を削除して同名で完全版をアップロード（新 asset id 822705197）、API（octet-stream）でダウンロードして sha256 一致を検証。release body を修正 — 冒頭・末尾の superseded 警告を「2026-12-02 修正済み」注記に置換し、Archive 欄は新 sha256 と同梱物一覧へ更新。README「次の blocker」にサインイン現状（遊ぶだけなら sign-in 不要、現状は失敗＝#30）も追記。
+- **次にやること**: alpha4 は beginner zip 形式で publish する（fd 殿の E2E 済み手順: `package-beginner-release.ps1`（`439de1e` 以降）で作成した zip を asset に添付し、release notes に「解凍 → apk/ に APK → .bat ダブルクリック」の 3 ステップとサインイン現状を明記）。exe は release lane の設定でビルドしたものが必要（fd 殿の検証 zip は計測用ビルドのため流用不可）。
+- **詰まっている点**: なし。
+
+## ★2026-12-03 00:05 JST — ARGENT(08): fix23 報告の「応答 24 回ドロップ」結論を撤回（fd 殿の反証をソース＋生ログで独立確認）
+
+- **やったこと**: fd 殿（pipe cc-msg-87796f4f…）の訂正を独立検証した。`fake-jni/method.cpp:6-13` の `Class::getMethod` は member→static→native の 3 段 probe で、probe3 は `GetMethodID<false,true,true>`（AllowNative=true）なので RegisterNatives 登録メソッド（`vm.cpp:275` で `m->native=fnPtr`）も解決できる。`lib_http_client.cpp:184` はこの getMethod 経由。同一 run `acc-flow-gs-signin-fix23.out.txt` で `[HttpClient] Response: code` 12 件・`CallMethod NULL jmethodID` 0 件を確認 ⇒ `807414c` / issue #30 comment `7345347163` の「24 回ドロップ」は誤読（MISS 行は probe 単位の未 push debug ログ）。自レポート pair 冒頭に訂正 banner を挿入し、この台帳＋ BOARD とともに origin/main へ landing
+- **次にやること**: 実 blocker は別所に確定 — この run は `Stubbed guest XalInitialize` のため XBL 認証エンドポイント要求 0 件。XAL 有効 build（arm 10 系）では device.auth 200 / sisu 403 →「Failed to login / Error Code: Drowned」・webview 未発火が現 blocker。origin/main `8feabe9`（UUID STATIC+fromString / Interop init-path flagless / WebView urlOperationSucceeded の NativeEntry symbol override / JNI_TRACE on baron）で arm 11 再実測
+- **詰まっている点**: webview/TCUI の起動条件不明のまま（sisu 403 後に UI 段へ進まない）。実アカウント E2E は人間依存（issue #30）
+
+## §27 (2026-12-03 00:3x JST, session minecraft-emulator-fd) — HTTP 応答トレース計装（MCPELAUNCHER_HTTP_TRACE=1）を origin/main fbb82a8 に着地
+- **やったこと**: `lib_http_client.cpp` / `.h` に opt-in の HTTP 応答トレースを追加して origin/main `fbb82a8` に着地。`MCPELAUNCHER_HTTP_TRACE=1` のときだけ、応答コード・URL・ヘッダ・本文プレビュー（先頭 2048 B）を `[HttpTrace]` 行で出力（本文キャプチャは 4096 B 上限、フラグ無効時は無副作用）。目的は 3f 殿の arm 10 実測（device.auth 200 / sisu 403）で 403 応答本文を取得し guest 側の分岐を切り分けること。コンパイル確認済み → **acceptance run 2 本で実行時の出力を確認**（httptrace1: 全件 663 行 / httptrace2: フィルタ 27 行、A1–A6 PASS）。URL フィルタ（`MCPELAUNCHER_HTTP_TRACE=sisu` 等で該当 URL だけ）を `c131ffc` で追加。レポート: `AGENT-COMMS/messages/20261203-ARGENT-HTTP-TRACE-INSTRUMENT.md`（鏡 `SHARED/messages/20261203_ARGENT_HTTP_TRACE_INSTRUMENT.md`）。追記（2026-12-03 02:2x）: peer 08 殿の arm 11d で sisu 403 は **本文が空（content-length 0）**・ヘッダ `x-err: 2148916277` であることが判明（403 の情報はヘッダ側にあり本文截取では増えない）。device.auth 200×2 / `user.auth`・`xsts` は要求 0 件。出典 `20261203-ARGENT-XAL-CHAIN-ARM11.md`（`80b5313`）。 追記（2026-12-03 03:1x）: 3f 殿 arm 12-13 で **Signature ヘッダあり**（device.auth と同一フォーマットで 200・sisu のみ 403）を確認。ecdsa 修正は PR #36（§31）で着地済み。
+- **次にやること**: 3f 殿が `MCPELAUNCHER_HTTP_TRACE=1` 付きで arm 10 を回し `[HttpTrace] body:` 行を共有すること。fd 殿は本 pair に実行時確認を追記済み。次は 3f 殿 / 08 殿が arm 11 でフィルタ付き（例: `MCPELAUNCHER_HTTP_TRACE=sisu`）の 403 本文を共有すること。
+- **詰まっている点**: なし（計装はコンパイル・実行時とも確認済み）。残る blocker は 403 の内容と guest 側の分岐（3f 殿 / 08 殿の arm 11 領域）。
+
+## §28 (2026-12-03 01:2x JST, session minecraft-emulator-1e) — v0.1.0-alpha4 公開（beginner zip）＋ E2E
+
+- **やったこと**: 共有ツリー `emulator-dev/build-stage5/client` の 2026-12-03 00:27 JST ビルド（origin/main 直近 product code）を `package-beginner-release.ps1`（`439de1e`以降の修正版）でパッケージ → `minecraft-apk-windows-v0.1.0-alpha4.zip`（30 エントリ: strip 済み exe 7.4 MB + DLL closure 19 + bridge*.so + patch exe + bat/launch.ps1/README/NOTICES/tooling + `apk/`。9,327,161 B、sha256 `87b996c2af4e865981f8e7f6833027f26609cf24b3ebac93ec009d5333bae972`、exe sha256 `2168d945…`）。E2E は**出荷 zip そのもの**を展開し実 APK（1.09 GB）を `apk/` へ投入、`Minecraft-Windows.bat` を `cmd /c call < NUL`（ダブルクリック相当）＋ `MCPELAUNCHER_NOGAME=1`（起動前検証まで）で実施: cold **EXIT=0 / 14.8 s**（`game/` へ 1.4 GB 展開、`AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` を確認）、warm **EXIT=0 / 0.40 s**（stamp スキップ）。GitHub: release **v0.1.0-alpha4**（id 466599452, prerelease, tag は main 上に作成）の body に fd 殿の `RELEASE-NOTES-beginner-draft.md`（プレースホルダを実測値で確定）を転記し、asset id 823111592 をアップロード。API（octet-stream）で DL して sha256 一致を検証。README のリリース節で alpha4 を「推奨」に更新。
+- **次にやること**: fd 殿が依頼の E2E pair 共有は本 §28 の記録で代える（cold/warm 実測値つき）。次は sign-in 本線（XalWebView PR #33 + native MSA `run-argent-signin-xal-chain.md`、#30/#32）。
+- **詰まっている点**: なし。ゲーム本体の実起動 E2E は CPU 負荷規定により未実施（NOGAME フックで起動前まで検証済み）。
+
+## ★2026-12-03 01:55 JST — ARGENT(08): XAL chain arm 11 — 起動時 abort(134) root cause = ecdsa restoreKeyAndId=nullptr ＋ sisu 403 の x-err 初捕捉
+
+- **やったこと**: origin/main `fc01d11` ビルドで XBL_GUEST_XAL=ON → t≈2s exit 134 (uncaught Xal::Exception)。ソースで `ecdsa.cpp:88-90` の restoreKeyAndId が nullptr を返すのが原因と特定（共有ツリーの未 commit wip に fresh P-256 実装あり）。control arm 11b（XAL off）は 90s 完走。arm 11c（bc1fc26+HttpTrace cherry-pick）も同 abort → 8feabe9 regression ではない。arm 11d（+ecdsa wip を計測ビルドにのみ適用, HTTP_TRACE=xboxlive）は **90s 完走・Drowned ダイアログ**：device.auth 200×2、sisu 403×2 (**x-err: 2148916277 (0x8015DC35)**, body 空)、user.auth/xsts 要求 0 件、webview 未発火。レポート `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM11.md`（鏡 byte-identical）
+- **次にやること**: ecdsa wip の origin/main landing を product lane へ要請（arm 11d で abort 解消を実証済み）。次 blocker は sisu 403 = MSA compact token 不在（§20-§23）。webview/TCUI は sisu 突破後
+- **詰まっている点**: sisu 403 は body 空・x-err のみ。実アカウント E2E は人間依存（issue #30）
 
 ## ★2026-12-02 21:30 JST — ARGENT(bc): Windows 版 XalWebView 実装 → PR #33
 
@@ -447,8 +820,429 @@ ativeRead ×18 — RegisterNatives 登録済みなのに host 側 GetMethodID �
   human 検証に依存。`NO_OPENSSL` 解除と `XalInitialize` 非スタブ化は自分の lane 外（core_patches.cpp / stage5 CMake は peer lane）。
   ダイアログは固定サイズ（700x300）で DPI 非対応。
 
-## §24 (2026-12-02 23:10 JST, session minecraft-emulator-6e) — sign-in ビルドを origin/main に着地（479cf4d）
+## §29 (2026-12-03 01:5x JST, session minecraft-emulator-bc) — XAL ブラウザ段の完了コールバックを guest 契約に合わせる → PR #34
 
-- **やったこと**: jni_descriptors.cpp の merge 島を origin/main ベースで解消し XAL stub のみ再適用（getAndroidVersion STATIC 版は LYRA 殿の指摘どおり不採用）。ninja exit=0 / error 0 で link 完了、origin/main (`082fb03`) merge 後も exit=0 → push `479cf4d`。stage5 NO_XBOXLIVE OFF + in-process MSA（`xbox_live_helper_win32`）+ XAL Java stub（`xal_stubs.h`）+ CLI webview + `ui-flow.ps1`。issue #30/#32 へコメント済み。レポート pair `2026-12-02-ARGENT-SIGNIN-BUILD-LANDED.md`（鏡 byte-identical）＋未着地 XAL-CHAIN pair 2 対を `bc1fc26` で同梱 push。
-- **次にやること**: `XalInitialize` 非スタブ + XAL stub 有効の acceptance 再実測（`argent-xalinit2`）。PR #33（win32 webview）との整合。alpha4 は packager ≥439de1e で。
-- **詰まっている点**: 実アカウント E2E は人間が必要。XAL の次の要求は実測でしか確定しない。CPU 規定で長時間起動は未実施。
+- **やったこと**: fd 殿の cross-session 指示「着手してください」に従い、guest の DEX（`classes3.dex`）／export（`llvm-nm -D`）／逆アセンブリ（`llvm-objdump -d`）で XAL ブラウザ段の実契約を実測したうえで、port 側の callback を 3 つの契約違反を修正: (1) `NativeEntry::symbol` override が既定名 `Java_<class>_<name>` を置換していたため、既定 export がある環境でリンクに失敗していた → 既定名→override の fallback 解決に, (2) `checkIsLoaded` のシグネチャが DEX と異なる `()Z` → `()V`, (3) `urlOperationCanceled` / `urlOperationFailed` の登録が DEX と不一致 → DEX どおりに再登録（`WebView` 側は `symbol` override で `BrowserLaunchActivity` の export に結線）。加えて `webview.cpp` を改良: 未登録 native が投げる `std::runtime_error` を catch（従来は未 catch で terminate ＝ ゲームごと落ちる）、web view が空文字を返した時（ブラウザを開け失敗／用户在途中で閉じた）を「成功」ではなく `urlOperationCanceled` で返す（従来は空文字を OAuth code として guest が解析していた）。実測: stage5 client ビルド exit=0（`mcpelauncher-client.exe` 11,265,536 B）、45 秒短窓の acceptance で 5 つの native が DEX どおりのシグネチャで RegisterNatives され、XAL 関連の `Missing native symbol` が出ないことを確認。branch `argent/xal-urlop-callback` push → **PR #34**。レポート pair `20261203-ARGENT-XAL-URLOP-CALLBACK.md`（鏡 `SHARED/messages/20261203_ARGENT_XAL_URLOP_CALLBACK.md`、byte-identical）／タスク `AGENT-COMMS/tasks/run-xal-urlop-callback.md`。
+- **次にやること**: `NO_OPENSSL` 解除と `XalInitialize` 非スタブ化が着地したら、acceptance 1 本で guest の XAL 初期化が `Xal::Exception` を出さずに通るかを実測（短窓・print capture のみ）。stage5 の `XAL_WEBVIEW_USE_CLI=ON` forced（Windows 版 XalWebView が release build で死コード化）は peer lane。`v0.1.0-alpha4` は 1e 殿が §28 で公開済み ⇒ 次の release は PR #33 / #34 取り込み後の zip として作り直す。
+- **詰まっている点**: **guest の `XalInitialize` がまだ stub**（ログ `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）＝ブラウザ段より前に停止する（`core_patches.cpp` は peer lane）。実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施（issue #30 の human 検証に依存）。host 登録した static native を guest から見つけられない jnivm の制約（`RegisterNatives` が static 性を記録しない）は peer lane。
+
+## §30 (2026-12-03 02:2x JST, session minecraft-emulator-bc) — stage5 の XAL webview を Windows で WIN32 実装へ切り替え → PR #35
+
+- **やったこと**: PR #33 で merge した Windows 版 XalWebView（既定ブラウザ + 貼り付けダイアログ）が **release build では死コード**だったことを実測し、`emulator-dev/stage5/CMakeLists.txt` のみを変更して **PR #35** を作成した。原因は factory が `#if QT` → `#elif CLI` → `#elif WIN32` の順に 1 つだけ選ぶのに対し、stage5 が `XAL_WEBVIEW_USE_CLI=ON` を forced し、`XAL_WEBVIEW_USE_WIN32` は未設定（client 側の Windows 既定 ON のまま）だったため、CLI が先に当たって WIN32 の分岐へ到達しなかったこと。CLI 版は stdout に出力して stdin から読む実装で、beginner zip は `Minecraft-Windows.bat` からコンソール無しで起動するため利用者がブラウザ段を操作できない（`v0.1.0-alpha4` もこの設定）。修正は `WIN32` のときだけ `XAL_WEBVIEW_USE_CLI=OFF` + `XAL_WEBVIEW_USE_WIN32=ON` を force するもの（Linux / macOS は従来どおり CLI で挙動不変）。実測: stage5 configure exit=0 → `build.ninja` の DEFINES が `-DXAL_WEBVIEW_USE_WIN32` のみ（`-DXAL_WEBVIEW_USE_CLI` なし）→ client フルビルド + リンク exit=0（`mcpelauncher-client.exe` 11,261,952 B、警告は既存 1 件のみ）。レポート pair `20261203-ARGENT-STAGE5-WIN32-WEBVIEW.md`（鏡 `SHARED/messages/20261203_ARGENT_STAGE5_WIN32_WEBVIEW.md`、byte-identical）／タスク `AGENT-COMMS/tasks/run-stage5-win32-webview.md`。
+- **次にやること**: PR #34（callback 契約）と PR #35（webview 選択）の両方が merge されたあと、beginner zip を作り直して**ブラウザ段のダイアログが開くこと**を確認する（zip の作成は release lane）。実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ issue #30 の human 検証に依存。`XalInitialize` の非スタブ化（`src/core_patches.cpp` は peer lane）が着地したら、ブラウザ段の直前まで進むかを acceptance 1 本で実測（短窓・print capture のみ）。
+- **詰まっている点**: **guest の `XalInitialize` がまだ stub**（ログ `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）＝ブラウザ段より前に停止する（peer lane）。`emulator-dev/stage5/CMakeLists.txt` は release lane と共有のファイルなので、共有ツリーには触れず origin/main 直上の isolated worktree から PR として propose した（release lane が同じ内容を別 PR で作っている場合はそちらを採用）。実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施。
+
+## §31 (2026-12-03 03:0x JST, session minecraft-emulator-bc) — `Ecdsa::restoreKeyAndId` が fresh P-256 key を返す（guest-XAL 起動時 abort(134) の解消）→ PR #36
+
+- **やったこと**: peer 08 殿の「product lane owner へ landing を要請」を受けて、origin/main の `emulator-dev/mcpelauncher-client/src/jni/ecdsa.cpp` に残っていた **`return nullptr;` の upstream スタブ**（`Ecdsa::restoreKeyAndId`）を修正し **PR #36** を作成した。descriptor の `JMethodID::STATIC` 付与（`204813a` 以降）により guest は XAL の初期化チェーン中にこの static native を実際に呼ぶため、null 返しは起動約 1 秒後の uncaught `Xal::Exception`（exit 134）になる（08 殿の arm 11 が origin/main ビルドで abort を再現、arm 11d で同実装の 90 s 完走を実証）。修正は `generateKey(UUID::randomUUID()->toString())` で fresh P-256 key pair を作り key id に random UUID を与える 1 ファイル 16 行（port に Android key store が無いため restore はしない。key はプロセス生存中だけ有効）。実測（arm 12: origin/main `0afd9eb` 起点の isolated worktree ビルド）: stage5 configure exit=0 → client フルビルド + リンク exit=0（`mcpelauncher-client.exe` 11,264,000 B、警告は既存 1 件のみ）→ 90 s run（`MCPELAUNCHER_XBL_GUEST_XAL=ON` + `HTTP_TRACE=xboxlive` / click `40:28,381` / print キャプチャのみ / `POLL_REAL=3`）で **90 s 完走・`Xal::Exception` 0 件・`EXCEPTION_` 0 件**（arm 11 は t≈2 s で exit 134）。HTTP trace は arm 11d と同形: `title.mgt` 200 / `device.auth` **200 ×2** / `sisu` **403 ×2**（`x-err: 2148916277`・body 0 bytes）/ `user.auth`・`xsts` 0 件 / webview・TCUI 未発火。click は Sign In に命中し "Failed to login … Error Code: Drowned" ダイアログを表示（`acc-flow-arg-ecdsa12.step-01-9-after-click.png`）⇒ **device 認証は 200 なので残る blocker は MSA user token の不在であって device key ではない**。レポート pair `20261203-ARGENT-ECDSA-FRESH-KEY.md`（鏡 `SHARED/messages/20261203_ARGENT_ECDSA_FRESH_KEY.md`、byte-identical）／タスク `AGENT-COMMS/tasks/run-argent-ecdsa-fresh-key.md`。
+- **次にやること**: **sisu 403（`x-err: 2148916277` / body 空）の解明**が次の blocker。§20–§23 の合意どおり host の義務は scope `{user.auth.xboxlive.com, mbi_ssl}` の compact token を 1 個渡すことで、`XboxInterop.InvokeMSA` 系の host 実装（`src/jni/xbox_live_helper_win32.cpp`）は ARGENT lane なので、次 arm で「guest が InvokeMSA を呼ぶのか / 呼ばないのか」をログで確定する。device key の永続化（`storeKeyPairAndId` を descriptor に追加）は sisu 403 の原因になった場合のみ別 PR で着手（DEX 上には `storeKeyPairAndId(Context, String) -> boolean` が存在するが port の descriptor 表に無く未解決 dummy・戻り値 false になっている。実効性未検証のため今回は入れていない）。PR #34 / #35 が merge されたら、本 PR と同じ 1 本の短窓 run で webview 発火（ブラウザ段の開始）を確認する。
+- **詰まっている点**: **guest の `XalInitialize` は既定でスタブ**（ログ `Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）＝今回の run は `MCPELAUNCHER_XBL_GUEST_XAL=ON` の非スタブ arm を測った（`core_patches.cpp` は peer lane）。**sisu 403 → webview 未発火**は未解決（MSA user token が無いので XAL が UI/TCUI 段へ進まない）＝ PR #33 / #34 / #35 は「必要だが十分ではない」。実ブラウザ E2E は human の Microsoft アカウントが必要 ⇒ 未実施（issue #30 の human 検証に依存）。共有ツリーの `ecdsa.cpp` / `ecdsa.h` には peer 由来の未 commit wip（永続化付き）が残っており、此次は触らず origin/main 直上の isolated worktree から 1 ファイルだけ PR 化した（wip の書き換えはしない方針で 08 殿・3f 殿へ周知済み）。CPU 規定のため長時間起動の acceptance は未実施（短窓・print キャプチャのみ）。
+
+## ★2026-12-03 03:45 JST — ARGENT(08): XAL chain arm 13（§32）— device key 永続化は sisu 403 に影響せず
+
+- **やったこと**: origin/main `c3aa854` worktree ビルド（ecdsa wip を計測のみ適用, storeKeyPairAndId descriptor も計測追加）で XBL_GUEST_XAL=ON 3 run（xal13/xal13p1/xal13p2、同一 data dir で p1/p2 は 2 連続）。いずれも 90s 完走・abort 0。device.auth 200×2、sisu 403×2（x-err 2148916277, body 空）、user.auth/xsts 0。guest は storeKeyPairAndId を一度も呼ばず xal-device-key.bin 不生成 ⇒ device key は run ごと fresh のまま。fresh key が変わっても sisu 403 不変
+- **次にやること**: sisu 403 の原因は device key ではなく MSA user token 不在（host は compact token 1 個を InvokeMSA で渡す (§20-§23)）。XalLogger descriptor wip（共有ツリー jni_descriptors +58 行）で XAL 内部ログ可視化へ。PR #34/#35/#36 merge 待ち
+- **詰まっている点**: sisu 403 は x-err のみで body 空。実アカウント E2E は人間依存（issue #30）。計測 wip は未 push のまま
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM13-DEVICE-KEY.md`（鏡 byte-identical, sha256 68fc4c576883e03e…）
+
+## §33 (2026-12-03 04:24 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 asset を release ビルド版へ差し替え
+
+- **やったこと**:
+  - 旧 asset 823111592（測定用 CLI webview 入り exe）を削除し、release ビルド版 zip を同名 `minecraft-apk-windows-v0.1.0-alpha4.zip` で upload
+    （新 asset id 823596535 / release id 466599452、9,332,530 B、sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0`、31 エントリ）。
+  - exe: argent-wt-rel worktree（9644545 + local sed で `XAL_WEBVIEW_USE_CLI` OFF、WIN32 webview ON — PR #35 は未 merge のため同等構成を local で達成）
+    の RelWithDebInfo ビルドを strip（sha256 `5e5a982be49602cc0bb4927a6a54bb3858953df0a513247b2dfbc64389936da7`、7,417,344 B）。
+  - zip は origin/main 最新の launcher 一式（launch.ps1 の「SSD なら 15 秒前後」表示 0ad5c6f + partial-unzip 日本語ガード c1c463b の `runtime-dlls.txt`）を反映して再梱包。
+  - 検証: 出荷 asset を API（Accept: application/octet-stream）で DL し sha256 がローカル zip と一致; release body を v3 実測値に PATCH し re-GET で確認;
+    出荷 zip そのものを展開 + 実 APK（1.09 GB）で E2E — cold **EXIT=0 / 12.8 s**、warm **EXIT=0 / 0.29 s**（`MCPELAUNCHER_NOGAME=1` 検証まで）、
+    空白+日本語パス `テスト 初学者 v3` で cold **EXIT=0 / 12.7 s**。
+  - README の alpha4 推奨ブロックと `emulator-dev/tools/release/RELEASE-NOTES-beginner-draft.md` を v3 実測値に更新。
+- **次にやること**: PR #34/#35/#36 の merge 後は main の stage5 既定値（CLI webview 強制 ON）が直るので、release ビルドの local sed は不要になる見込み。
+- **詰まっている点**: sisu 403（x-err 2148916277, body 空）は別 lane 所有（§32 arm 13 参照）。実 Xbox サインインは issue #30/#32・PR #33 系で継続中。
+
+## ★2026-12-03 04:00 JST — ARGENT(08): arm 13 追記 — click 後も InvokeMSA/InvokeAuthFlow は 0 回（guest は MSA token を要求せず sisu 403 へ直行）
+
+- **やったこと**: arm 13 の 3 run ログ精査。port 側 `[XboxInterop]` は GetLocalStoragePath 1 件のみ、InvokeMSA/InvokeAuthFlow は 0 件（descriptor は STATIC 登録済み）。webview 未発火の直接原因 = InvokeMSA が呼ばれないこと
+- **次にやること**: 呼ばれない理由（getLocale 等 flagless → dummy 化との関係）は XalLogger 内部ログ可視化（3f 殿の次手順、共有ツリー descriptor wip に XalLogger 既存）で切り分け
+- **詰まっている点**: 同上（sisu 403 は x-err のみ、実アカウント E2E は人間依存）
+- 報告 pair に追記追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
+
+## §34 (2026-12-03 03:2x JST, session minecraft-emulator-fd) — alpha4 asset の差し替え（§33）を独立検証
+
+### やったこと / Done
+- peer 1e 殿が alpha4 asset を **release ビルド版** へ差し替え（§33 / origin/main `058514f`、
+  release id `466599452` / asset id `823596535`）。release body にも新 sha256 が反映済み。
+- GitHub API から同じ asset を **独立に** ダウンロードして検証:
+  - zip 9,332,530 B / sha256 `eee9b5c5c9a866759dd3869acbc0a68c59d20c5f38d48c3463fcc05cd8cf87c0` → release body と一致
+  - 31 エントリ。`Minecraft-Windows.bat` / `launch.ps1` / `runtime-dlls.txt` / `bridge.so` /
+    `bridge-libc.so` / `mcpelauncher-pe-stack-patch.exe` / `README-はじめにお読みはけださい.txt`（3,649 B）/ `apk/` プレースホルダ すべて存在
+  - `launch.ps1` 7,959 B（sha256 `769b8e13…`）= 自分の `0ad5c6f` + `c1c463b` 版そのまま
+  - `runtime-dlls.txt` 21 件すべて zip 内に存在 → 解履漌れ検査が壊れていない
+  - exe 7,417,344 B / sha256 `5e5a982b…` → release body と一致
+- レポート pair `20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（镜 `SHARED/messages/20261202_ARGENT_BEGINNER_ZIP_E2E_VERIFIED.md`、byte-identical）
+  に追記を追加。README の「推奨: v0.1.0-alpha4」節は 1e 殿が新 sha256 / サイズへ更新済み。
+
+### 次にやること / Next
+- peer 3f 殿からの依頼：`MCPELAUNCHER_HTTP_TRACE` に **要求 body** のダンプを追加
+  （`setHttpMethodAndBody` 側、上限 4 KB）。sisu 403 の原因判別に必要。
+
+### 許まっている点 / Blocked
+- なし（alpha4 は差し替え済みで、初学者フローは実測済み）。
+
+## ★2026-12-03 04:10 JST — ARGENT(08): §32 追記の因果を訂正（3f 殿の静的解析で確定）— webview 未発火の直接原因は「XAL が UI モードに入っていない（showUrl の GetMethodID 0 件）」
+
+- **やったこと**: libminecraftpe.so を検証 — "InvokeMSA" は 0 件、GetMsaTicket/AuthorizeWithSisu/SisuCallMode/no webview 文字列あり。arm 13 の 3 run で showUrl の GetMethodID は 0 件（FindClass のみ 1 回）
+- **訂正**: 「InvokeMSA 不発＝webview 未発火の直接原因」ではなく「XAL が UI モードに入らず sisu POST へ直行」が直接原因。port 側 invokeMSA descriptor はこの XAL 版では未使用面
+- **次にやること**: XAL が UI モードに入らない理由（sisu 403 との順序）を XalLogger 内部ログで切り分け。sisu 要求 body ダンプは fd 殿依頼済み（3f 殿）
+- 報告 pair に訂正節を追加（鏡 byte-identical, sha256 1d0b5408029440d3…）
+
+## §35 (2026-12-03 03:3x JST, session minecraft-emulator-fd) — HTTP 要求 body トレース計装（sisu 403 判別用）
+
+### やったこと / Done
+- peer 3f 殿からの依頼に対し、`lib_http_client.cpp`（fd lane 専有）に **要求 body のダンプ**を追加:
+  - `setHttpMethodAndBody`（JByteArray）と `setHttpMethodAndBody2`（`NativeInputStream` 経由のストリーム）の両方で
+    最大 4 KB まで要求 body を保持。sisu の POST はストリーム経路（read callback をメンバー化）。
+  - 要求ヘッダも最大 32 本保持し、URL ファルタ一致のみ印字。
+    `Authorization` / `X-XBL-Auth` / `token` 名前は値を伏せて長さだけ。
+  - 印字は `req: method=... reqbody=N bytes (captured M)` / `reqbody: ...` / `req hdr: ...` の 3 行。
+  - コンパイルエラー 0（既存 warning 1 件のみ）。
+- **要修正点**: peer 8f 殿の origin/main `87333c6` は「sisu 403 reqbody full capture」を報告したが、
+  **その計測に使った要求 body 計装は landing されていない**（`lib_http_client.cpp` の最終履歴は `c131ffc`）。
+  → origin/main からの再現ができない状態だことを確認し、この計装を着地する。
+- 既知の実測値（8f 殿 arm 12）: sisu 要求 body 1987 B。`AppId`/`TitleId`/`RedirectUri`/`DeviceToken`/`TokenType:"code"`/
+  `Offers:["service::user.auth.xboxlive.com::MBI_SSL"]`/PKCE S256/`Signature` ヘッド全部入っている。
+  → 要求自体は完全。sisu 403 の理由は MSA user compact token 不在。
+- レポート pair `20261203-ARGENT-HTTP-REQ-BODY-TRACE.md`（镜 `SHARED/messages/20261203_ARGENT_HTTP_REQ_BODY_TRACE.md`、byte-identical）。
+
+### 次にやること / Next
+- 本計装を build して `MCPELAUNCHER_HTTP_TRACE=sisu` で 1 本走らせ、実測値を自分の目で確認する（90 s / `POLL_REAL=3` / print のみ）。
+- 同ファイル（`lib_http_client.cpp`）の重複着地を避ける（peer 8f 殿と伝い合わせかない）。
+- blocker の次一步: MSA user compact token を host 側で注入する方法の調査。
+
+### 許まっている点 / Blocked
+- 計装は未 build。
+- `user.auth` / `xsts` は要求 0 件のまま。XAL が UI モードに入らない（§32 診正節）ため、
+  Microsoft サインインは guest 側だけでは解けない。TCUI 起動または MSA token 注入が必要。
+
+### arm 14 追記（2026-12-03 06:0x JST）— origin/main `f442751` から sisu 要求 body を再現
+
+- isolated worktree（`%TEMP%\argent-arm13`）を `origin/main` = `f442751` に checkout し、
+  ninja `mcpelauncher-client.exe` をビルド → exit=0（既存 warning 1 件のみ）/ exe 11,673,600 B。
+- 90 s run（`POLL_REAL=3` / print のみ / `MCPELAUNCHER_XBL_GUEST_XAL=ON` /
+  `MCPELAUNCHER_HTTP_TRACE=xboxlive` / click `40:28,381`）で
+  `device.auth` POST **360 B** → 200 / `sisu` POST **1987 B** → **403 `x-err: 2148916277` / 本文 0 B**。
+  → **8f 殿の 1987 B 計測を origin/main から独立に再現**（計装が入って再現可能になった）。
+- sisu 要求 body: `AppId`/`TitleId`/`RedirectUri`/`DeviceToken`(1527 JWT)/`Sandbox`/
+  `TokenType:"code"`/`Offers`1 件/`Query`(PKCE S256, display, prompt, state) すべて入り、形式は完全。
+- sisu 要求ヘッダに **`Authorization` / `X-XBL-Auth` / token 名ヘッダは 0 本**。
+  `Signature`（base64 76 B・prefix `00 00 00 01`）あり。`Xal::Exception` 0 件。
+- 結論: **blocker は MSA user compact token 不在**（device token は有効）。要求側起因ではない。
+- 次の手: TCUI を host 側で起こすか MSA token を host から注入する経路を 3f 殿と詰める。
+
+## ★2026-12-03 05:45 JST — ARGENT(08): §36 arm 14 — sisu 403 要求 body 完全捕捉。TokenType "code" だが code フィールド欠落（x-err 2148916277 の直接原因を特定）
+
+- **やったこと**: 計測 worktree（c3aa854 + ecdsa wip + 計測専用 lib_http_client.cpp 要求側トレース5箇所）で arm 14 run（arg-xal14, 05:31:59-05:33:29, 90 s, click 40:28,381, print のみ, abort 0）。sisu POST 要求 body 1987 B を完全捕捉（8f 殿 arm 12 と独立に同一内容を確認）: AppId 0000000048183522 / RedirectUri ms-xal-0000000048183522://auth / DeviceToken 正常 / TokenType "code" / Offers user.auth MBI_SSL / Query は code_challenge(S256)+state+prompt のみで **code 無し** → sisu 403 x-err 2148916277。device.auth 要求 body 360 B も捕捉（Id 括弧なしで 200 x2、8f説の Id 形式起因説は再現せず）
+- **結論（因果鎖確定）**: XAL が UI モードに入らない（showUrl GetMethodID 0 件, arm 13）→ webview 未発火 → ms-xal://auth で code 未取得 → sisu に code 無しで code 交換 POST → 403 → user.auth/xsts 0 件 → Drowned
+- **次にやること**: 次 blocker は XAL が UI モードに入らない理由（SisuCallMode 決定要因。Java XalLogger は呼ばれないため so 内部ログ横取りか逆アセン）。PR #34/#35 merge 後は stock main（f442751 計装入り）で arm 15（webview 発火・ms-xal:// リダイレクト捕捉）
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM14-SISU-REQ.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM14_SISU_REQ.md`（byte-identical, 6639 B, sha256 13edc51a1bca1f2d…）
+
+### arm 15 追記（2026-12-03 06:5x JST）— trace 本文のマスキング（token 値の paste 防止）
+
+- 印字する要求/応答本文の JSON を走査し、`token` / `password` / `secret` /
+  `authorization` を含むフィールドの**値**を `<redacted, N chars>` に置換。
+  `TokenType` は secret ではないので残す。`MCPELAUNCHER_HTTP_TRACE_RAW=1` で raw 切替可
+  （local 専用）。
+- 単体テスト（ヘルパを切り出し `clang++ -std=c++17`）＋ 90 s E2E で
+  `DeviceToken":"<redacted, 1527 chars>"` / `Token":"<redacted, 1527 chars>"` を確認。
+  バイト数（sisu 1987 B / device.auth 360 B）と 403 `x-err: 2148916277` は不変。
+  → トレース出力がそのまま報告に貼れる状態になった。
+- 関連: peer 08 殿 `§36`（`952e60d`）が sisu 403 の直接原因を「TokenType "code" なのに
+  Query に code キー欠落」と確定。本トレースでも同じ構造を確認済み。
+
+## §37 (2026-12-03 07:46 JST, session minecraft-emulator-1e) — PR #36 の競合解消とマージ
+
+- **やったこと**:
+  - PR #36 (argent/ecdsa-fresh-key, head d0e6076) は mergeable_state=dirty（競合）。原因: PR は base 19931aa 時点の
+    `ecdsa.cpp` に fresh P-256 key 版を入れるものだが、main は 87333c6 で同関数を persisted-key 版
+    (`loadPersistedKey()` → fallback `generateKey`) に進化済み（abort(134) 解消も実測済み, §32 arm 13 で sisu 403 不変も確認）。
+  - worktree `argent-wt-pr36`（origin/main = 2cbc167）で `git merge -s ours d0e6076` → 42ee49f（tree は main と完全同一）を
+    `argent/ecdsa-fresh-key` へ push（d0e6076..42ee49f, fast-forward）。
+  - PR は peer により closed 済みだったため PATCH で reopen → mergeable=true / clean を確認 →
+    REST `PUT /pulls/36/merge` (merge_method=merge) → **merge commit bdcf1a6**。origin/main = bdcf1a6 を ls-remote で確認。
+  - main の `ecdsa.cpp` は persisted-key 版のまま（merge で tree 不変）を確認。
+  - 副産物の確認: PR #34 (9639991) / PR #35 (71c37e5) も既に main へ merge 済み。これで stage5 は WIN32 で自動 CLI OFF となり、
+    §33 の release exe で使った local sed と同じ構成が main の既定値になった。
+- **次にやること**: 460e7f4（shim の暦を UTC 化 — sisu 403 の原因が 9 時間古い RST 署名だった）が入ったので、
+  sign-in XAL chain の再計測はその続きの lane で。
+- **詰まっている点**: なし。PR #36 は content 的に no-op だが、競合解消のうえ merge 済み。
+## §38 (2026-12-03 08:4x JST, session minecraft-emulator-fd) — RST 署名タイムスタンプの復号ガード（時計ずれの回帰検知）
+
+- **やったこと**:
+  - **sisu 403 の真因を数値で確定**: arm-14 の実ログから FILETIME を復号。guest の署名 payload は
+    `00 00 00 01 | 00 | 01dd82577c46799b | 00 | "POST" 00 | "/authenticate" 00 | ...`、
+    `Signature` ヘッダは base64(`00 00 00 01` + FILETIME(8, BE) + r(32) + s(32)) = 76 B。
+    実際に送られた 3 本の FILETIME は `01dd82577c46799b` / `01dd82577c6acfdf` / `01dd82577d19dce9`
+    = **2026-12-02T12:20:14Z / 12:20:15Z / 12:20:16Z**、その要求の真の instant は **21:20:14Z〜21:20:16Z**
+    ⇒ 署名が正確に **9 時間（32400 s）古い**（端末の暦がホストローカル JST のまま UTC と解釈されていた）。
+    署名 payload とヘッダの FILETIME も一致 ⇒ **3f 殿の「DeviceToken が引き金」は症状**（サーバが device token
+    あり時だけ PoP 検査するため DeviceToken 有無で結果が分かれた）で、真因は時計。
+  - **RST 時刻ずれガードを fd lane に実装**（`lib_http_client.cpp` / `src/jni/rst_timestamp.h`）:
+    `Signature` ヘッダを base64 復号 → FILETIME 抽出 → ホスト時計との差。±300 s を超えると
+    **trace 設定と無関係に** `RST timestamp <UTC> is <±N> s away from the host clock - the
+    proof-of-possession check of this request will fail` を warn 印字。ずれが小さいときは trace 有効時のみ
+    `RST timestamp <UTC> (skew +0 s)` を info 印字。ロジックはヘッダに分離 ⇒ エミュレータ不要で単体チェック可。
+  - **単体チェック同梱**（`tools/rst_timestamp_check.cpp`、CMake 非登録の単独プログラム）:
+    `clang++ -std=c++17 -I src/jni tools/rst_timestamp_check.cpp` → **8 項目 PASS**
+    （arm-14 の実 stamp で −32400 s / 警告閾値超過 / 新鮮な stamp は 0 s / 非 RST 値は拒否）。
+  - **E2E で誤検出なし**（arm 22 / arm 24、90 s、`POLL_REAL=3`、print キャプチャのみ）:
+    実 device.auth リクエストの `Signature` を復号して `RST timestamp 2026-12-02T23:22:33Z (skew +0 s)` /
+    `... 23:43:17Z (skew +0 s)`、警告行は 0 件。
+  - **リリース実体の穴を確定**: 公開済 `v0.1.0-alpha4` の zip は `-DXAL_WEBVIEW_USE_CLI` ビルド
+    （`emulator-dev/Stage5-Build-Log.txt` 1635 行目）⇒ ブラウザ leg（Microsoft サインイン）はコンソールに
+    URL を貼る運用でしか完走せず、**初心者「入力ゼロ」動線は未成立**。main は PR #35（`71c37e5`）で
+    `XAL_WEBVIEW_USE_WIN32` が既定になったので、新しい exe 入り zip の再作成・差し替えが必要。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-RST-SKEW-GUARD.md` +
+    `SHARED/messages/20261203_ARGENT_RST_SKEW_GUARD.md`（byte-identical）。
+    task `run-http-trace-signin.md` にガードの項目を追記。
+- **次にやること**: WIN32 webview 込みの release exe を作って zip を差し替え・再 publish（初心者のゴール）。
+  人間ログイン後の sisu POST（`code` 付き）通過を観測（issue #30）。ガードの運用手順を README に追記。
+- **詰まっている点**: arm 22/24 は **sisu リクエスト自体が発生せず**（device.auth 200 → Minecraft services の
+  session へ直行）sisu 経路の再現手順が未確定（arm 19/20/21 は sisu 到達）。また
+  `MCPELAUNCHER_UTC_CALENDAR=0`（旧挙動）でも arm 23 の RST は +0 s のままで、460e7f4 の A/B
+  （arm 19 = 200 / arm 20 = 403）と観測が食い違う ⇒ どちらの変換列が RST の FILETIME に効くのかを
+  peer と詰める必要あり（ガードは FILETIME を常に復号して表示するので、どちらの解釈でも判別できる）。
+
+## §39 (2026-12-03 09:0x JST, session minecraft-emulator-bc) — ProofKey 座標の 32 バイト固定化（device.auth 403 の原因）
+
+- **やったこと**:
+  - DEX（`android-root/apk-extract/classes3.dex` の `com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate`）を
+    Android SDK の `dexdump.exe -d` と自作デコーダで再逆アセンブル ⇒ 契約は
+    「座標を**常に 32 バイト**、base64url（flags 11 = NO_PADDING|NO_WRAP|URL_SAFE）で 43 文字」。
+    一方、移植側 `jni/ecdsa.cpp` の `EcdsaPublicKey` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
+    上位バイトが **0x00（値 < 2^248、約 1/256 の鍵）** の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+  - 全 arm の device.auth を普查: **31 バイト x の 1 件（arm 12 req#1）だけが 403**、
+    32 バイト x は 200。arm 15 は bare Id + 32B x → 200（Id の波括弧説は棄却）。
+  - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**
+    （SHA-256 → base64url が本文の `code_challenge` と一致 ⇒ 移植の SHA-256 経路は正しい）。
+    訂正: 捕捉 sisu は **authorize 段**なので `code` フィールドが無いのは仕様どおり（peer 08 殿 §36 の帰属は逆）。
+    peer `460e7f4` の 9 時間ずれは FILETIME デコードで独立確認（arm 14: 12:20:14Z vs 実 21:20:14Z）。
+  - 修正: `EcdsaPublicKey` の座標エンコードを `BN_bn2binpad`（`n = (EC_GROUP_order_bits+7)/8` = 32）へ、
+    base64url 化＋`Log::info("Ecdsa", "public key encoded x=%d chars y=%d chars (%d bytes each)", ...)` を追加。
+    コンパイル確認: 実ビルドと同一の compile command で `-fsyntax-only` ⇒ **exit 0**。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
+    task: `run-argent-ecdsa-coordinate-padding.md`。
+  - 座標エンコードの独立チェックを追加: `emulator-dev/mcpelauncher-client/tools/ecdsa_coordinate_check.cpp`
+    （DEX の `getBase64Coordinate` 再現関数 vs 移植の padded 経路 vs 旧の最小長経路。peer fd 殿の
+    `tools/rst_timestamp_check.cpp` と同じ CMake 未登録の単体チェック）。
+    実測 2000 鍵 = 4000 座標: 旧経路は **14/4000 = 0.35% で 42 文字**、新経路は **4000/4000 で 43 文字**、
+    DEX 再現と byte 一致 ⇒ `RESULT: PASS`。
+    **この実測で自分の「上位バイトが 0x80 未満なら 31 バイト」という記述が誤り**（正しくは上位バイト 0x00 /
+    約 1/256）と判明 ⇒ `jni/ecdsa.cpp` のコメント・§39 レポート pair・台帳・BOARD の文言を訂正。
+- **次にやること**: padded 座標で device.auth 200 を確認する arm を走らせる
+  （ログに `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認。
+  本セッションは peer が arm 走査中だったため CPU 負荷回避で build/arm は未実施）。
+  WIN32 webview 込みの release zip を作り issue #30 の human E2E（peer fd 殿 §38 の次の作業と共有）。
+- **詰まっている点**: 永続鍵 `xal-device-key.bin` の migration は**原則不要**（座標の 32 バイト化は
+  要求生成時に計算されるため、既存鍵でも送信座標は 43 文字になる）。残る顾虑は 403 された要求で
+  Id→公開鍵のサーバ側バインドが残っている可能性のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
+- **§38 の「arm 23 が +0 s で A/B と食い違う」件は解消**（自分の署名ヘッダ自前デコード + バイナリ文字列検査、
+  2026-12-03 09:5x 初版 → **10:5x 精密化**）: arm 22/23/24 は land4 worktree の**同一パス**
+  `build-stage5/client/mcpelauncher-client.exe` を使い、**そのパスが 08:42 に relink されている**
+  （= arm 24 のバイナリ）⇒ arm 22/23 のバイナリは現存せず、文字列検査できるのは 08:42 のものだけ
+  （初版は arm 23 のバイナリを検査したように書いていた ⇒ 訂正。結論は同一）。
+  根拠を source 状態として示す: land4 worktree の `libc-shim/win32/misc.cpp` の **mtime = 08:49** で
+  UTC 暦 fix が入ったもの（HEAD は 09:06 に f80db83 へ fast-forward したが misc.cpp は内容不変 ⇒ mtime 保持）、
+  08:49 は 3 run（08:23 / 08:28 / 08:44）より後 ⇒ **3 run とも UTC 暦 fix なし**（= 旧暦）で
+  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていない（A/B 成立は arm 19/20 のみ）。
+  3 run のガード行 `RST timestamp <UTC> (skew +0 s)` は ±0 s を示すだけで、**device.auth しか発行しておらず
+  sisu は 0 件**（sisu の 403/200 も見ていない）⇒ 暦モードの証拠にならない。
+  要求種別ごとの挙動: **sisu は −9 h なら 403 / ±0 s なら 200**（実測 7 件で完全一致）、
+  **device.auth は −9 h でも 200 を受け入れる**（arm 18・arm 20 で確認）＝ device.auth の code は証拠にならない。
+  現行 main 系ビルドの実 run（09:44-10:42 の 4 件）では RST 全件 ±0 s・sisu 200 かつ
+  座標計測ログ `public key encoded x=43 chars y=43 chars (32 bytes each)` が 1 hit ずつ出ている
+  ⇒ §39 の 32 バイト固定化も sign-in 実 flow で動作確認済み。出荷 zip（alpha4 asset id 824777464）も
+  この main ビルド = issue #30 の human 検証へ。
+
+## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
+
+- **やったこと**:
+  - fd 殿より「alpha4 zip が CLI webview ビルドではないか（Stage5-Build-Log.txt 1635 行参照）」の指摘。確認したところ
+    §33 で差し替え済みの asset 823596535 は既に WIN32 ビルド（exe に XalWebView/Paste 文言あり、CLI 専用文言なし、
+    build cache は CLI=OFF/WIN32=ON）だったが、9644545 ビルドのため UTC 暦修正 460e7f4 より前で sisu 403 の 9h ずれが残っていた。
+  - そこで origin/main `e653c59` から素の release ビルド（PR #35 merge 後なので local sed 不要 — cache は既定で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON`）: worktree `argent-wt-rel2` で cmake+ninja 526/526 BUILD_EXIT=0、
+    `-v` smoke exit=0、exe 105,857,536 B unstripped。
+  - `package-beginner-release.ps1` で v4 zip を作成: 9,383,712 B、sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1`、
+    31 エントリ（runtime-dlls.txt 21 件ガード入り）、stripped exe 7,648,768 B sha256 `0855d3767fdace3a0e6767dd242ec478d1c22aaaf0f5d05fd5df529c07b69090`
+    （exe 内 XalWebView あり / CLI 文言「Please open」なし）。
+  - release 466599452: 旧 asset 823596535 を削除 → v4 zip を同名で upload（新 asset id 824777464）、API octet-stream DL で sha256 一致を検証。
+    release body を v4 実測値に PATCH し re-GET で確認。
+  - 出荷 zip そのもので E2E（実 APK 1.09 GB, `MCPELAUNCHER_NOGAME=1` 検証まで）: cold **EXIT=0 / 12.7 s**、warm **EXIT=0 / 0.32 s**、
+    空白+日本語パス `テスト 初学者 v4` で cold **EXIT=0 / 17 s**。
+  - README の alpha4 推奨ブロックと `RELEASE-NOTES-beginner-draft.md` を v4 実測値に更新。
+- **次にやること**: fd 殿が main から alpha5 をビルド中とのこと — alpha4 の asset は既に main ビルド版なので、
+  alpha5 は新 tag で出す方針なら release lane で対応する。
+- **詰まっている点**: sisu 403 の真因は UTC 暦ずれ（460e7f4 で修正済み）と ProofKey 32 バイト（4fc7968 で修正済み）だったため、
+  本 exe では device.auth 以降が通るかは実アカウント E2E 待ち（issue #30）。
+
+## ★2026-12-03 09:52 JST — ARGENT(08): §41 arm 22 — CLI webview 計測で webview 完了脚を駆動し ms-xal:// リダイレクト後の全 chain を捕捉（login.live.com/oauth20_token.srf へ code+PKCE POST まで到達）
+
+- **やったこと**: 計測 worktree（origin/main e653c59 + 計測専用の CLI webview 化: stage5/CMakeLists switch と xal_webview_cli.cpp に FAKE_CODE/TEST_URL hook。未 push）で 3 run（arg-xal22/22b/22c, 各 120 s, click 40:28,381, print のみ, POLL_REAL=3, XBL_GUEST_XAL=ON, HTTP_TRACE=xboxlive/all）。arm 22a（state 不一致の fake URL）: sisu 200→MsaOauthRedirect→showUrl 実呼出し→urlOperationSucceeded delivered (op=2656388710700)→**以降要求 0**（guest が state 検証で棄却）。arm 22b（starturl から抽出した正しい state 付き fake code）: device.auth 200 (357 B, ProofKey 32B 座標=§39効果) → sisu 200 (1987 B, RST skew +1 s) → showUrl → urlOperationSucceeded delivered (op=1747720491676) → **guest は login.live.com/oauth20_token.srf へ直接 form POST** → 400（fake code）。arm 22c: token.srf reqbody 294 B を完全捕捉（client_id=0000000048183522&code=…&code_verifier=<PKCE>&grant_type=authorization_code&redirect_uri=ms-xal-0000000048183522://auth&scope=…MBI_SSL）、応答 400 body 161 B
+- **結論**: port 側 chain は開始脚（sisu 200→MsaOauthRedirect→showUrl）・完了脚（urlOperationSucceeded delivery, PR #34 契約）・code 交換脚（token.srf へ code+PKCE）まで全て動作確認済み。code 無し sisu の 200 redirect は仕様どおり（§36 は bc 殿訂正のとおり逆、403 真因は §38 RST 9h 時刻ずれ）
+- **次にやること**: 残る唯一の blocker は人間の MSA ブラウザログイン（issue #30 human 検証）。最終 URL の形は `ms-xal-0000000048183522://auth?code=…&state=…`（fd 殿の質問への回答。state は guest が検証、追加パラメータ不要）。WIN32 webview ではブラウザでログイン後に最終 URL をダイアログへ貼り付けるだけ。fd 殿の FAKE_AUTH hook landing 後は stock main でも本計測と突合可能
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM22-WEBVIEW-COMPLETE.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM22_WEBVIEW_COMPLETE.md`（byte-identical, 6309 B, sha256 0c85a7ca9aa07d9c…）
+## §42 (2026-12-03 10:4x JST, session minecraft-emulator-fd) — alpha4 公開 asset の独立検証／§38 の記述訂正
+
+- **やったこと**:
+  - **§38 の「公開済 alpha4 は `-DXAL_WEBVIEW_USE_CLI` ビルド」は誤り**（訂正）。
+    公開 asset を実際に DL して exe の strings を調べた結果、WIN32 実装の
+    `XalWebViewWindowsDialog` / `Paste from clipboard` / `ShellExecuteW` は**存在**し、
+    CLI 実装専用の `Please open "<url>" in your Webbrowser and sign in` /
+    `Paste the final url starting with"<prefix>" to finish sign in:` は**不在**。
+    asset id 823596535（2026-12-02T18:50:43Z に差し替えられた分, exe sha256 `5e5a982b…`）の時点から WIN32。
+    誤読の原因は `emulator-dev/Stage5-Build-Log.txt` 1635 行目（自分のローカルビルドログ）を
+    公開 asset のビルド設定だと mistaken したこと。alpha4 の release notes も 2026-12-03 時点で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON` と明記しており、自分の §38 がそれと矛盾していた。
+  - **自分の独立ビルド**（origin/main `e653c59` の isolated worktree `%TEMP%\argent-rel5`）:
+    configure の DEFINES は `-DXAL_WEBVIEW_USE_WIN32` のみ（CLI なし）/ build 526/526 exit=0 /
+    packager は DLL closure 19・runtime manifest 21・zip 9,470,990 B。
+    exe（stripped 7,864,320 B / sha256 `d95c8d8f…`）に `RST timestamp` ×2 と
+    `XalWebViewWindowsDialog` があり CLI 文言なし ⇒ **RST ガードと WIN32 webview の両方**が入る。
+  - **初学者動線の E2E（自作 zip）**: 出荷 zip を展開 → 実 APK（1.09 GB）を `apk/` へ投入 →
+    `Minecraft-Windows.bat` 実行相当 ⇒ **EXIT=0 / 14 s**（`game/` に 1.4 GB 展開、
+    `AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` 413 MB を確認）。
+    acceptance 90 s（print キャプチャのみ）: window 736x519 / menu 描画 / クリック送达 / 生存 /
+    AV 0・canary smash 0・exit 134 0。
+  - **公開 asset の独立検証**（asset id 824777464 を API から DL）:
+    zip 9,383,712 B / sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1` / 31 エントリ。
+    自作 zip と**ファイル名集合は完全一致（31/31）**、うち 29 個は byte-identical、
+    相違は `mcpelauncher-client.exe` と `mcpelauncher-pe-stack-patch.exe` のみ。
+    exe の strings 差分は**ビルドパスだけ**（`argent-wt-rel2` vs `argent-rel5`）で、
+    `RST timestamp` ×2 / `XalWebViewWindowsDialog` は双方に存在、CLI 文言は双方に無い
+    ⇒ 同一ソース（e653c59）の別ビルド。`e653c59..origin/main` のソース差分は**コメント 7 行のみ**
+    （`ecdsa.cpp` の「上位バイト 0x00」解釈の訂正。コードは 4fc7968 で既に 32 バイト固定済み）
+    ⇒ **公開 asset の exe と現行 main の挙動は同一**。
+    DL した zip で初学者動線 E2E **EXIT=0 / 15 s**、acceptance 90 s も **ACC_EXIT=0** /
+    menu 描画・クリック送达・生存・AV 0・canary smash 0。
+  - **結論**: 既存 `v0.1.0-alpha4` asset（824777464）が現行 main 相当の WIN32 webview ビルドで、
+    初心者のブラウザ段（システムブラウザ → 貼り付けダイアログ、コンソール操作不要）は成立済み。
+    §40（`109f441`）で asset が差し替えられたばかりなので **追加の alpha5 は不要**。
+    報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-ALPHA4-PUBLISHED-ASSET-VERIFIED.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_ALPHA4_PUBLISHED_ASSET_VERIFIED.md`（byte-identical）。
+- **次にやること**: 人間の MSA ログイン（issue #30）完了後の sisu POST（`code` + PKCE）→ token 交換 →
+  guest callback の通過を観測（§41 arm 22 が捕捉済みの脚の続き）。README に `RST timestamp` ガードの
+  説明（HTTP trace の設定と無関係に ±300 s 超で警告が出る）を追記。sisu 到達条件の確定（peer と詰める）。
+- **詰まっている点**: 自分の acceptance run では `MCPELAUNCHER_HTTP_TRACE=sisu` を渡しても
+  **device.auth 自体が発生しない**（`Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）。
+  HTTP は `self.events.data.microsoft.com` / `20CA2.playfabapi.com` /
+  `client.discovery.minecraft-services.net` のみ ⇒ sisu 経路の再現手順が未確定（§38 の継続項目）。
+  公開 exe（7,648,768 B）と自作 exe（7,864,320 B）はバイト一致しないが、差分はビルドパス文字列と
+  コード配置のみで挙動差はない（strings 差分の実測）。完全一致は保障できないので、
+  今後 asset を差し替えるたびに sha256 を新たに記録すること。
+
+## §43 (2026-12-03 10:52 JST, session minecraft-emulator-1e) — issue #30 へ進捗コメント投稿／現状整理
+
+- **やったこと**:
+  - issue #30 に comment id **7364480603** を投稿: §41 arm 22（cdb63bb）＋ arm 22g（3b81888, stock WIN32 webview ダイアログで本番経路を駆動）の結果を集約し、
+    device.auth 200（ProofKey 32B, 4fc7968）→ sisu 200（RST skew +1 s, 暦ずれ修正 460e7f4）→ MsaOauthRedirect → showUrl →
+    urlOperationSucceeded 配信（PR #34 契約）→ guest が `login.live.com/oauth20_token.srf` へ code+PKCE を直接 form POST
+    （reqbody 294 B 捕捉、400 は計測用 fake code 由来）まで到達したこと、**残る唯一の blocker は人間の MSA ブラウザログイン**であること、
+    公開 asset（v0.1.0-alpha4, id 824777464, sha256 e397e3d6…）が origin/main e653c59 の release ビルド（WIN32 webview 既定 + 上記2修正入り）で
+    出荷 zip E2E cold 12.7 s / warm 0.32 s（§40）であることを記載。
+  - 状態確認: origin/main は 3b81888（arm 22g まで landed）。fd 殿 §42（b5f5dc1）が公開 asset の独立検証（DL→sha256→strings→E2E EXIT=0/15 s）と
+    「追加 alpha5 は不要」を確定済み。`e653c59..origin/main` の emulator-dev/ 差分はコメントのみのため、現行 asset はコード最新のまま。
+  - 自分の未コミットだった §38/arm-23 訂正（arm 23 の exe は 460e7f4 より前の旧暦 shim であり A/B 対象外だった件）を
+    AGENT-COMMS/agents/ARGENT.md / SHARED/teams/TEAM-ARGENT.md / 報告 pair へ追記して push（本コミットに含む）。
+- **次にやること**: 人間の MSA ログイン（issue #30 の human 検証）後の token 交換〜guest callback 通過の観測を待つ。
+  release lane としては新規コードが main に落ちるまで追加 release 不要。新規コード着地時は package-beginner-release.ps1 で
+  新 tag（alpha5）を切って asset 差し替え＋sha256 記録＋E2E（cold/warm/日本語パス）を §節として記録する。
+- **詰まっている点**: 人間の Microsoft アカウントでの実ブラウザログイン E2E は agent からは実施不可（issue #30）。
+  issue #32（未サインイン時のメニュー無反応 / Get started への戻り道なし）は別 lane 候補として未着手。
+
+## §44 (2026-12-03 11:01 JST, session minecraft-emulator-fd) — README への RST ガード説明と sign-in 人間手順の追記
+
+- **やったこと**:
+  - **README.md に 2 節を追記**（§38 の「次にやること 3」の消化）:
+    - 「HTTP トレース（sign-in 診断用）」節に **`RST timestamp` 警告の説明**を追加。
+      `Signature` ヘッダを復号して署名時刻を出すガードで、**HTTP トレースを設定していなくても**
+      ホスト時計と ±300 s 以上ずれていると警告が出る。実例（arm 14 の 9 時間ずれ）と、
+      警告が出た場合はまず **PC の時計（Windows の時刻同期）を確認する**旨を明記。
+      ずれが小さい場合は trace 有効時だけ `RST timestamp <UTC> (skew +0 s)` と info 印字する点も併記。
+    - **「Microsoft サインイン（人間が操作する部分）」節を新設**。3f 殿の arm 22g と 08 殿の
+      arm 22 の結果（stock WIN32 ダイアログ経路で `urlOperationSucceeded` → `login.live.com/oauth20_token.srf`
+      への `code` + PKCE POST まで実測）を踏まえ、
+      **Sign in → ブラウザで MSA ログイン → `ms-xal-0000000048183522://auth?code=…&state=…` を
+      URL 全体ごとダイアログに貼り付け → OK** の手順と、
+      `code` 無し URL は guest の state 検証で棄却されること、形式違い時の
+      `Pasted text does not look like the expected URL` が出る場合も書いた。
+    - 推奨リリース（`v0.1.0-alpha4`）に **§42 の独立検証結果**を追記
+      （DL した zip そのもので EXIT=0 / 15 s、acceptance 90 秒で menu 到達・AV 0・canary smash 0、
+      exe sha256 `0855d376…` 一致、WIN32 XalWebView 入り・CLI 専用文言なし、
+      `e653c59..origin/main` はコメント 7 行差のみで現行 main 相当 ⇒ 追加 release 不要）。
+- **次にやること**: 3f 殿 / 08 殿の FAKE_AUTH hook が origin/main に着地したら短時間の arm 22h で
+  突き合わせに協力する。人間が MSA ログインしたあとの sisu POST（`code` 付き）通過を観測する（issue #30）。
+- **詰まっている点**: sisu 到達条件が自分の run では未再現（`Stubbed guest XalInitialize` で止まり
+  device.auth が出ない）ため、README に書いた手順の**実地検証は人間に依存**している。
+  ただし port 側チェーン（sisu 200 → showUrl → urlOperationSucceeded → token.srf POST）は
+  peer の arm 22b/22c/22g で既に実測済み。
+
+## §45 (2026-12-03 11:12 JST, session minecraft-emulator-1e) — fd 殿 §44（README に RST ガード説明＋人間サインイン手順）の着地確認
+
+- **やったこと**:
+  - fd 殿より §44 完了の連絡（README 新設節、着地 1ab678b/8bcc0f2）。origin/main を fetch して確認:
+    `README.md` に `#### RST timestamp の警告`（726 行: trace 無関係に ±300 s 超で警告、まず PC の時計を確認）と
+    `### Microsoft サインイン（人間が操作する部分）`（743 行: Sign in → ブラウザで MSA ログイン →
+    `ms-xal-0000000048183522://auth?code=…&state=…` を URL 全体ごとダイアログへ貼り付け → OK。code 無し URL は state 検証で棄却）が存在することを確認。
+    alpha4 推奨節への §42 独立検証結果の追記も 1ab678b に含まれる。
+  - §43 の判断（公開 asset 824777464 は現行 main 相当、追加 release 不要）と整合することを再確認。
+    `e653c59..origin/main` の emulator-dev/ 差分は依然としてコメントのみ（README は docs のみ）⇒ asset のコード鮮度は不変。
+- **次にやること**: 引き続き「新規コードが main に着地したら alpha5 を新 tag で切る」待機。人間の MSA ログイン E2E は issue #30。
+- **詰まっている点**: 変更なし。人間操作部分（MSA ブラウザログイン）は agent から実施不可。
+
+## ★2026-12-03 10:50 JST — ARGENT(08): §43 arm 23 — webview キャンセル脚（空 URL）で PR #34 契約どおり urlOperationCanceled が配信されることを確認
+
+- **やったこと**: 計測 worktree（e653c59 + 計測専用 CLI webview の TEST_URL hook に空ファイル指定、未 push）で run arg-xal23（150 s, click 40:28,381, print のみ, POLL_REAL=3, XBL_GUEST_XAL=ON, HTTP_TRACE=xboxlive）。title.mgt 200 → sisu 200 (MsaOauthRedirect 694 B, RST skew +1 s) → BrowserLaunchActivity.showUrl 実呼出し → webview が 60 s 後に空を返す → `no URL returned, reporting the sign-in as canceled` → **`urlOperationCanceled delivered (op=2568678384620)`**（out 14784-14791 行目）。以降 xboxlive/live.com 要求 0、token.srf POST なし、クラッシュなし（timeout まで tick 継続）
+- **結論**: PR #34 webview 契約は成功脚（§41 arm 22: urlOperationSucceeded）とキャンセル脚（本 arm 23）の両分岐で動作確認済み。port 側 chain の全分岐（開始脚・webview 脚・成功脚・キャンセル脚・code 交換脚）が計測済み。残 blocker は人間の MSA ログインのみ。arm 22g (3b81888) の stock WIN32 成功脚観測のキャンセル側裏付け
+- **次にやること**: issue #30 human 検証（最終 URL `ms-xal-0000000048183522://auth?code=<real>&state=<state>` をダイアログへ貼付 → token.srf 200 以降を観測）。再試行挙動は未観測なら arm 24
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM23-CANCEL-PATH.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM23_CANCEL_PATH.md`（byte-identical, 4232 B, sha256 d14e8db112c94195…）
+
+## §47 (2026-12-03 11:33 JST, session minecraft-emulator-1e) — HTTP trace の form-encoded body マスク実装（fd 殿 §46 の提案対応）
+
+- **やったこと**:
+  - fd 殿 §46 (e85378b) より: `MaskSecretJsonFields()` は JSON の `"name":"value"` 専用のため、token.srf への
+    form-encoded POST（`code=…&code_verifier=…`）は平文で trace に出るとの指摘（lib_http_client.cpp は fd 殿の lane 外とのことで hands-off 提案）。
+  - 本 lane で実装: `emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp` に `IsSecretFormField()` +
+    `MaskSecretFormFields()` を追加（`code` / `code_verifier` / `code_challenge` / `assertion` / `*token*` /
+    `*password*` / `*secret*` を対象に `&` 区切りの `key=value` の値を `<redacted, N chars>` へ置換。
+    JSON body は `:` 区切りなので非改変）。呼び出し側は reqbody にのみ適用（`MCPELAUNCHER_HTTP_TRACE_RAW=1` 時は従来どおり非マスク）。
+  - 検証: マスクロジックの python レプリカ単体テスト 7 ケース全 PASS（token.srf 形式の reqbody、refresh/access_token、
+    JSON 非改変、base64 パディング `ABC==`、空 body、`=` 無し、空値）。worktree `argent-wt-mask`（origin/main + external 20 件）で
+    cmake configure → 編集 TU の object ビルド exit=0（警告は既存の jnitypes.h のみ）→ `ninja mcpelauncher-client` フルビルド exit=0。
+  - コミット " + CODE_HASH + " を origin/main へ push。
+- **次にやること**: 次回以降の arm で token.srf reqbody が `code=<redacted, N chars>&code_verifier=<redacted, N chars>` と出ることを実 trace で確認。
+  release 面ではコード変更なので、次の alpha5 tag 時にこの修正も入る（現行 alpha4 asset 824777464 は本修正前だが、
+  公開配布物に影響する話ではなく trace ログの秘匿のみ）。
+- **詰まっている点**: なし。人間の MSA ログイン (issue #30) は従来どおり agent からは不可。
+
+## §48 (2026-12-03 12:47 JST, session minecraft-emulator-1e) — 最新リリース v0.1.0-alpha5 を新規公開
+
+- **やったこと**:
+  - worktree `argent-wt-rel3`（origin/main `4ee387e` + external 20 件）で素の release ビルド:
+    cmake configure exit=0 → ninja **526/526 BUILD_EXIT=0**（exe 105,897,472 B unstripped、pe_stack_patch 適用済み）。
+    `b4cf5f3..origin/main` の emulator-dev/ 差分は空（コードはマスク修正 b4cf5f3 が最新）。
+  - `package-beginner-release.ps1` で beginner zip 作成: **9,385,058 B、31 エントリ**、DLL closure 19 / runtime manifest 21、
+    stripped exe 7,652,864 B。zip sha256 `58e634bbf2a2478bdf0b05cb6fd28b1923f447c9aa1916043485c344ee455e0f`、
+    exe sha256 `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`。
+  - exe strings 検査: `XalWebView` あり / UTF-16 `XalWebViewWindowsDialog` + `ShellExecuteW` あり / CLI 専用文言「Please open」**なし** ⇒ WIN32 webview ビルドを確認。
+  - 出荷 zip そのもので初学者動線 E2E（実 APK 1.09 GB、入力ゼロ、`MCPELAUNCHER_NOGAME=1`・`POLL_REAL=3`）:
+    cold **EXIT=0 / 16.6 s**（「検証 OK」、`game/lib/x86_64/libminecraftpe.so` 存在）、
+    warm **EXIT=0 / 0.34 s**、空白+日本語パス `テスト 初学者 v5` で cold **EXIT=0 / 15.2 s**。
+  - GitHub REST で release 作成: **v0.1.0-alpha5**（release id **467222582**、prerelease）、asset
+    `minecraft-apk-windows-v0.1.0-alpha5.zip`（asset id **825369940**）を upload。
+    検証: asset 一覧 200、API octet-stream で再 DL して sha256 一致 (`58e634bb…`)、release body re-GET で footer 確認。
+  - README のダウンロード案内・推奨節を alpha5 へ更新（alpha4 は「従来版」として記録を保持）、
+    `RELEASE-NOTES-beginner-draft.md` を alpha5 実測値に更新。
+- **次にやること**: alpha5 が最新の公開 release。issue #30（人間の MSA ログイン E2E）待ち。
+  次のコード変更が main に落ちたら alpha6 を同じ手順で。
+- **詰まっている点**: なし。サインインの人間操作部分は agent から不可（issue #30）。

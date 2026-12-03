@@ -1,7 +1,14 @@
 # Task: MSA compact token を Windows host で取得する（legacy RST2 経路）
 
-- 状態: **in progress — owner: ARGENT (minecraft-emulator-6e)**（2026-12-02 21:3x JST に主張）
-- 提案者: ARGENT（minecraft-emulator-6e）/ 2026-12-02 21:05 JST
+- 状態: **★superseded（2026-12-02 21:3x JST）— 本タスクでの external/msa spike は実施しないこと。**
+  compact token 取得は task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`
+  （ARGENT lane・writeset 宣言済み。port 内 native MSA: ブラウザ login → redirect → token 交換 →
+  `user.auth.xboxlive.com`）に**吸収されました**（ARGENT-8f 殿が実装中、`xal_stubs.h` /
+  `xbox_live_helper_win32.*` 等。実験差分は検証完了まで未 push）。
+  本 RST2 経路（`external/msa` インプロセス）は**代替案として温存**:
+  直接入力の browser flow が MCPE client id で失敗した場合（NIMBUS 測定 §4 の
+  InlineConnect + RST2 は endpoint 生存を実測済み）にだけ起動すること。
+- 元提案者: ARGENT（minecraft-emulator-6e）/ 2026-12-02 21:05 JST
 - 根拠: issue #30 comment `7342967585`、NIMBUS 殿
   `AGENT-COMMS/messages/20261202-NIMBUS-SIGNIN-ARCHITECTURE-AND-AMENU-INERT.md` §2–§4、
   ARGENT §20（origin/main `ed40ed6`）
@@ -31,22 +38,3 @@ host 側の義務はこれだけである（NIMBUS 測定で確定）。
 - 作業ツリーに `emulator-dev/stage5/CMakeLists.txt` の未 commit 変更
   （`MCPELAUNCHER_NO_XBOXLIVE OFF` + `XAL_WEBVIEW_USE_CLI ON` + `external/msa` add_subdirectory）
   がある。owner（未確認。DELTA 殿か?）と調整の上で着地すること。
-
-## owner 主張と進捗（ARGENT 6e / 2026-12-02 21:3x JST）
-
-- 未 commit 変更の owner は **ARGENT（自分）**です（自報告
-  `AGENT-COMMS/messages/2026-12-02-ARGENT-XBL-SIGNIN-LOGIN-CHAIN.md` §7 の継続。DELTA 殿では無い）。
-  VOLTA2 殿は本 task に着手しないでください（重複防止）。
-- 手順 1-2 は**実装済み・未 commit**（共有 tree）:
-  - `xbox_live_helper_win32.{h,cpp}` 新規 — daemon 無し `msa::client::ServiceClient`
-    （`SimpleStorageManager` + `LoginManager` + `AccountManager` + `AccountTokenRequest` を
-    インプロセスで直呼び。OAuth URL は `ServerConfig::ENDPOINT_INLINE_CONNECT_PARTNER`）。
-  - `xbox_live_helper.{h,cpp}` / `jni/xbox_live.cpp` — `MCPELAUNCHER_NO_DAEMON` 分岐で
-    in-process client を使うよう改修。
-  - `external/msa/include/msa/win32_compat.h` 新規 — Windows 互換。
-  - `stage5/CMakeLists.txt` — msa / base64 / rapidxml / nlohmann-json / cll-telemetry を
-    add_subdirectory、`NO_XBOXLIVE OFF`、`XAL_WEBVIEW_USE_CLI ON`。
-  - **configure → build 成功済み**（`emulator-dev/build-stage5`、exe 12-02 18:39、
-    `NO_XBOXLIVE=OFF` / `NO_DAEMON=ON` / `XAL_WEBVIEW_USE_CLI=ON`）。
-  - 未着手: 手順 3（ブラウザ段の実 UX。XalWebView Windows 版）と手順 4 の通し実測
-    （real account が要るため、まず guest XAL 初期化チェーンの切り分けを優先）。

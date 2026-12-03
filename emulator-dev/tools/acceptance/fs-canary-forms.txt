@@ -1,0 +1,44 @@
+# fs:[0x28] access shapes per guest library
+# libdir: emulator-dev\android-root\game\lib\x86_64
+
+libHttpClient.Android.so         size=313136
+    601       op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x1de0e, 0x1df39, 0x1df6e, 0x1ec5b, 0x1ede4, 0x1ee9d
+
+libMCPELIFE.so                   size=1846936
+    987       op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x31716, 0x31e39, 0x31ecc, 0x32093, 0x3229d, 0x3235d
+
+libMediaDecoders_Android.so      size=2492488
+    150       op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0xbd4b0, 0xbd90f, 0xc1ab3, 0xc1e7a, 0xc6e83, 0xc7125
+
+libPlayFabMultiplayer.so         size=4569184
+    4923      op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0xd5f75, 0xd625d, 0xd629b, 0xd65ee, 0xd71c4, 0xd735b
+
+libc++_shared.so                 (no fs:[0x28] access found)
+
+libconscrypt_jni.so              size=2501432
+    1736      op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x69b4b, 0x69baf, 0x69bdb, 0x69c3f, 0x6a709, 0x6a7bf
+
+libfmod.so                       (no fs:[0x28] access found)
+
+libmaesdk.so                     size=7305328
+    12989     op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x3165ba, 0x316601, 0x31666d, 0x316772, 0x31679c, 0x316885
+
+libminecraftpe.so                size=413239648
+    477699    op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x6baac5f, 0x6bab245, 0x6bab768, 0x6bab88c, 0x6baca86, 0x6bacb82
+
+libpairipcore.so                 size=607800
+    125       op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+              first offsets: 0x18996, 0x28dca, 0x28e0a, 0x28e33, 0x28e73, 0x28edb
+
+=== TOTAL across all libraries ===
+    499210    op=0x8B  mov r64, fs:[0x28]      (LOAD - the shape the patch rewrites)
+
+prologue shape (mov, patched by guest_tcb)      : 499210
+every other shape (left alone by the patch)      : 0

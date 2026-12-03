@@ -1,23 +1,38 @@
-#include <FileUtil.h>
+#include <EnvPathUtil.h>
 #include <mcpelauncher/path_helper.h>
 #include <log.h>
 #include "xbox_live.h"
 #include "../xbox_live_helper.h"
-#include <msa/client/error.h>
+#include <fstream>
+#include <sstream>
 
 std::shared_ptr<FakeJni::JString> XboxInterop::getLocalStoragePath(std::shared_ptr<Context> context) {
+    Log::info("XboxInterop", "GetLocalStoragePath");
     return std::make_shared<FakeJni::JString>(PathHelper::getPrimaryDataDirectory());
 }
 
 std::shared_ptr<FakeJni::JString> XboxInterop::readConfigFile(std::shared_ptr<Context> context) {
+    Log::info("XboxInterop", "ReadConfigFile");
     std::string str;
-    if(!FileUtil::readFile(PathHelper::findGameFile("assets/xboxservices.config"), str))
+    std::string configPath = PathHelper::findGameFile("assets/xboxservices.config");
+    std::ifstream file(configPath);
+    if (file.is_open()) {
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        str = buffer.str();
+    } else {
         str = "{}";
+    }
     return std::make_shared<FakeJni::JString>(str);
 }
 
 std::shared_ptr<FakeJni::JString> XboxInterop::getLocale() {
-    return std::make_shared<FakeJni::JString>("en");
+    Log::info("XboxInterop", "GetLocale");
+    // Java Locale.getDefault().toString() format is language_COUNTRY (e.g. "en_US").
+    // The guest XAL parses this and indexes the region part; a bare "en" made it
+    // throw an uncaught Xal::Exception right after GetLocale returned (arm 8,
+    // 2026-12-02 - last Interop call before the abort).
+    return std::make_shared<FakeJni::JString>("en_US");
 }
 
 void XboxInterop::invokeMSA(std::shared_ptr<Context> context, FakeJni::JInt requestCode, FakeJni::JBoolean isProd,
@@ -31,10 +46,10 @@ void XboxInterop::invokeMSA(std::shared_ptr<Context> context, FakeJni::JInt requ
             [vm, requestCode](std::string const &cid, std::string const &binaryToken) {
                 ticketCallback(*vm, binaryToken, requestCode, TICKET_OK, "");
             },
-            [vm, requestCode](simpleipc::rpc_error_code code, std::string const &err) {
-                if(code == msa::client::ErrorCodes::NoSuchAccount)
+            [vm, requestCode](int code, std::string const &err) {
+                if(code == msa::client::rpc_error_codes::connection_closed)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to acquire an account.");
-                else if(code == msa::client::ErrorCodes::MustShowUI)
+                else if(code == msa::client::rpc_error_codes::must_show_ui)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to update account information.");
                 else
                     ticketCallback(*vm, "", requestCode, TICKET_UNKNOWN_ERROR, err);
@@ -53,29 +68,46 @@ void XboxInterop::invokeAuthFlow(FakeJni::JLong userPtr, std::shared_ptr<Activit
 
     XboxLiveHelper::getInstance().invokeMsaAuthFlow([vm, userPtr](std::string const &cid, std::string const &binaryToken) {
         auto cb = std::make_shared<XboxLoginCallback>(*vm, userPtr, cid, binaryToken);
-        invokeXBLogin(*vm, userPtr, binaryToken, cb); }, [vm, userPtr](simpleipc::rpc_error_code c, std::string const &) {
-        if (c == msa::client::ErrorCodes::OperationCancelled)
+        invokeXBLogin(*vm, userPtr, binaryToken, cb); }, [vm, userPtr](int c, std::string const &) {
+        if (c == msa::client::rpc_error_codes::connection_closed)
             authFlowCallback(*vm, userPtr, AUTH_FLOW_CANCEL, "");
         else
             authFlowCallback(*vm, userPtr, AUTH_FLOW_ERROR, ""); });
 }
 
 void XboxInterop::initCLL(std::shared_ptr<Context> arg0, std::shared_ptr<FakeJni::JString> arg1) {
-    XboxLiveHelper::getInstance().initCll();
+    Log::info("XboxInterop", "InitCLL");
+    try {
+        XboxLiveHelper::getInstance().initCll();
+    } catch(std::exception const& e) {
+        Log::warn("XboxInterop", "InitCLL failed (guest continues without CLL): %s", e.what());
+    }
 }
 
 void XboxInterop::logCLL(std::shared_ptr<FakeJni::JString> ticket, std::shared_ptr<FakeJni::JString> name, std::shared_ptr<FakeJni::JString> data) {
-    cll::Event event(name->asStdString(), nlohmann::json::parse(data->asStdString()),
-                     cll::EventFlags::PersistenceCritical | cll::EventFlags::LatencyRealtime, {ticket->asStdString()});
-    XboxLiveHelper::getInstance().logCll(event);
+    Log::info("XboxInterop", "LogCLL name=%s", name ? name->asStdString().c_str() : "(null)");
+    if(!ticket || !name || !data) {
+        return;  // guest may pass nulls for optional fields; asStdString on null would fault
+    }
+    try {
+        cll::Event event(name->asStdString(), nlohmann::json::parse(data->asStdString()),
+                         cll::EventFlags::PersistenceCritical | cll::EventFlags::LatencyRealtime, {ticket->asStdString()});
+        XboxLiveHelper::getInstance().logCll(event);
+    } catch(std::exception const& e) {
+        // nlohmann::json::parse throws on non-JSON event payloads. A telemetry
+        // event must never tear down the guest: the XAL caller wraps this in
+        // catch(...) and rethrows Xal::Exception, which killed the whole client
+        // at startup (arm 7, 2026-12-02).
+        Log::warn("XboxInterop", "LogCLL dropped event '%s': %s", name->asStdString().c_str(), e.what());
+    }
 }
 
 void XboxInterop::ticketCallback(FakeJni::Jvm const &vm, std::string const &ticket, int requestCode, int errorCode,
-                                 std::string const &error) {
+                                 std::string const &errorStr) {
     FakeJni::LocalFrame env(vm);
     auto callback = getDescriptor()->getMethod("(Ljava/lang/String;IILjava/lang/String;)V", "ticket_callback");
     auto ticketRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(ticket));
-    auto errorStrRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(error));
+    auto errorStrRef = env.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(errorStr));
     callback->invoke(env.getJniEnv(), getDescriptor().get(), ticketRef, requestCode, errorCode, errorStrRef);
 }
 

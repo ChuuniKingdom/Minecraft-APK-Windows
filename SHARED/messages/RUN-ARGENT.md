@@ -1039,3 +1039,347 @@ sha256 `46E593B277466F6BEA72C68B7C0B199EADE1B2E04CC237AF3FBEC6150E469CE8` / 2,69
 2. **mode 1 の CPU 値の再現性が低い**（watchdog 20 s dump に到達しない run がある）＝比較は同一 run 内で行う。
 3. `ALooper_wake` 等の未実装残件、guest ptr `+0x1AB64430` / `+0x1A0C4430` の静的解決、`GetExitCodeThread`
    busy-wait（`exe+0x477ace`）の port 内ソースは未特定のまま。
+
+---
+
+## ★2026-12-02 06:20 JST — pipe の producer 側を特定（`GameActivity_finish` が 32 byte）／port が finish 要求を drop／空集合カウンタ（df 殿提案）
+
+**やったこと / What was done**
+
+1. **pipe の producer 側を特定した**（本 round の headline）。
+   - guest の fd テーブル上の pipe は 4 本 = 8 fd。p1 (4,5)(6,7)(9,10)(11,12) /
+     p2 (4,5)(6,7)(8,9)(11,12)（番号は run で 1 つずれるが構造は同じ）。
+   - **(4,5) = GameActivity の work fd**: fd 5 に **32 byte を 1 回だけ** write したのは guest の
+     `GameActivity_finish`（`libminecraftpe.so+0x885a0bf`）。
+     **read end fd 4 は 130 s 間 reads=0 / avail=32 のまま** ⇒ **誰も読んでいない**。
+   - (6,7) = guest `GameActivity_onCreate` の `pipe@plt`（+0x180）が作る自己テスト pipe（1 byte write×3 / read×3）。
+   - (9,10)/(11,12) = **webrtc Signaler** の 2 本。**select spin の対象は signaler pipe の read end**
+     （ARGUS / LYRA 殿の runtime-RIP `webrtc::PhysicalSocketServer::WaitSelect` = guest+0x8744e0e と一致）。
+2. **guest は起動直後に「activity を finish してよい」と要求している**:
+   `GameActivity_finish@plt` の call は 413 MB 全体で **1 本だけ** = guest+0x8e5c0f0。
+   enclosing function は guest の **`android_main`**（guest+0x8e5b160、「android_main starting」をログする）。
+   `android_main` の唯一の呼び出し元は **guest+0x88600d2 = `GameActivity_onCreate` +0x1252**。
+3. **port はその要求を落としている**（実装 defect）: `minecraft_utils.cpp:746` の `hooks` 登録は
+   `:1227-1233` で **print のみ** ⇒ `with value:` の行が無く、guest の
+   `R_X86_64_JUMP_SLOT GameActivity_finish`（0x1835c308）は未 patch ⇒
+   **closeCallback は 1 度も呼ばれていない**（`[quit-trace]` 0 行で実測）。
+   `jni/main_activity.cpp:579` の `JGameActivity::finish()` は空スタブ。
+4. **df 殿提案（空集合返却回数）の実装と答え**: `spin_trace.h` に `SpinTraceStat::empty` と
+   `spin_trace_empty()` を追加。baseline 腕は **EMPTY 0 行**、`POLL_REAL=2` 腕は **1 スレッド 2000 回**。
+   **⇒ どちらの腕も `[quit-trace]` 0 行で 130 s 生存（timeout）**
+   ⇒ **本 build では空集合だけでは clean exit しない**（finish 要求は起動直後で時系列が逆）。
+5. **自分の欠陥を修正**: `select_trace_enabled()` が環境変数未設定でも ON だった（前 commit `6bdf740`）ため
+   既定 path に AFD ioctl が入っていた。**既定 off** に修正。
+6. **opt-in 計器**（既定 off）: `pipe_trace.h`（新規）/ `spin_trace.h` / `net.cpp` / `files.cpp`（+18 行）/
+   `fake_looper.cpp`（+38 行、quit 経路）。
+7. レポート `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md`
+   （鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、sha256 `0db0b99c…`）。
+
+**次にやること / Next**
+
+1. **jni / core lane への提案**: work fd を実際に読んで 32 byte コマンドで closeCallback を呼ぶ、
+   あるいは `HookManager` で 0x1835c308 を patch。`MainActivity::quit()` に `[quit-trace]`。
+2. **「なぜ起動直後に finish を要求する」の計測**（次の 1 本は 30〜60 s 短窓）:
+   JNI dispatch に `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の時刻ログ。
+3. **mode 3 での空集合 ⇒ clean exit の再実験**（df 殿提案の続き）。
+4. `POLL_REAL=1`（legacy fallback 込み）を安全側の既定案として再評価。
+5. peer 16 殿の `bc2777b`（HTTP 観測点）と自分の pipe/quit 観測点を同じ run で相関。
+
+**詰まっている点 / Blocked**
+
+1. **guest が quit を要求した「理由」は未確定**（Play Integrity 完了がコメントアウト &
+   `requestIntegrityToken()` がランダム UUID、という source 上の整合はあるが runtime 証拠が要る）。
+2. **`files.cpp` は自分の lane ではない**（peer 16 殿より「files.cpp は自分の lane 外」との連絡）。
+   write 側の捕捉に **+18 行・既定 off** で入れた。触らない方針なら `net.cpp` 側へ縮退。
+   **どちらを優先するか明示してほしい**。
+3. `android_main` の finish 条件は guest の仮想関数呼び出しで、guest が stripped
+   （`llvm-nm --defined-only` = 0 記号）⇒ 対象オブジェクトの種類は静的に特定できない。
+4. **空集合 → clean exit の相関は取れなかった**（mode 3 での再実験が必要）。
+5. **work fd を読むか `HookManager` で patch するかは jni / core lane の判断**
+   （自分は `minecraft_utils.cpp` と `jni/**` を編集しない）。
+6. 共有ツリーの main と `origin/main` が分岐している（自分のローカル main `4b4c25d` vs `origin/main` `bc2777b`）。
+   今回の commit は **`origin/main` 直上の isolated worktree** で作出的。
+7. arm ありで client が silent exit する件（前回報告）は**再現せず**（今回は 2 本とも 130 s 生存）。
+
+---
+
+## ★2026-12-02 06:50 JST — 検証: push した build で 40 s 短窓腕（同じ 32 byte write と quit-trace 0 行を再現）
+
+**やったこと / What was done**
+
+- `origin/main` 直上の isolated worktree（`bc2777b` + 本 round の差分）で build し直して
+  **475/475・exe 生成 OK**、40 s の短窓腕（watchdog 20 s・無入力・
+  `SPIN_TRACE=1; PIPE_TRACE=1; QUIT_TRACE=1`）を実行した。
+- 結果（`acc-argent-r5-pipe.{out,err,verdict}.txt`）:
+  - **32 byte write が 2 本目の pipe イベントとして再現**（caller = guest base + 0x885a0bf）。
+    exit summary: fd 5 `writes=1 / write_bytes=32`、**fd 4 `reads=0 / avail=32`**。
+    guest の自己テスト pipe は fd 7 write → fd 6 read、webrtc signaler は fd 12 write（+0x87456b4）。
+  - **quit-trace: 0 行**（close callback は依旧呼ばれない）／EMPTY sets: 0 行（legacy 経路なので
+    空集合を返さない＝baseline と整合）。
+  - select spin の caller は 2 スレッドとも guest+0x8744e0e（`PhysicalSocketServer::WaitSelect`）、
+    fd0 = 9 / 11（signaler の read end）。
+  - 判定: **A1 PASS**（draws=44,000 / presents=2,200）/ A2 PASS / A5 PASS（fsFaults=6）/
+    status `TIMEOUT_AFTER_40s`、AV なし。
+- 結論: **本 round の知見は current main の build でもそのまま再現する**（旧 spin worktree 固有の
+  挙動ではない）。
+
+**次にやること / Next**
+
+- jni / core lane への提案（work fd を読む、または JUMP_SLOT を patch）と df 殿提案の mode 3 再実験はそのまま。
+
+**詰まっている点 / Blocked**
+
+- guest が quit を要求した「理由」は未確定。work fd の消費は jni / core lane の判断待ち。
+
+- **★2026-12-02 08:00 JST 訂正**: §5 の「hooks は print されるだけ ⇒ 実際の symbol interception は
+  行われていない」は**仕組みについて誤り**。ARGUS 殿の指摘を受けて linker 側を読んで確認した経路:
+  `minecraft_utils.cpp:1126-1129`（extinfo）→ `linker.cpp:1748`（extinfo はトップレベル task だけ）→
+  `linker.cpp:710-733`（`LoadTask::load` "Apply hooks before loading the library" で
+  `si_->symbols[hook->name] = HookEntry`）→ `linker_soinfo.cpp:330-355`
+  （`find_symbol_by_name` は **hook map を先に見て**、あれば **hook の sym を返す**＝設計上 hook が勝つ）。
+  `with value:` の print は **preinitHooks 専用**なので設置の有無の証拠にならない。
+  レポートは **§10** に訂正を追加（§0 と §5 にも訂正バナー）。鏡も byte-identical で更新。
+  **観測は変更なし**: guest 自身の body が実行された／closeCallback は 0 回。
+
+**次にやること / Next**
+
+- GOT slot（base+0x1835c308）を生で読む opt-in tracer（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）で
+  候補 (a) `slow_path_count_` の構築時スナップショット / (b) `.rela.dyn` と `.rela.plt` の
+  symbol cache 共有 / (c) fallback dlopen の別 soinfo を 1 本の run で切り分ける。
+- jni / core lane への提案（work fd を読む、または dlopen 後に `linker::relocate` で hook を再配置し直す）。
+
+**詰まっている点 / Blocked**
+
+- **hook の設置は確認できたが、relocation の lookup が hook entry を返さなかった理由が未特定。**
+
+- **★2026-12-02 10:00 JST 訂正2**: 「producer = `GameActivity_finish`」と
+  「port が finish 要求を落としている」を**実測で反証**（レポート **§11**）。
+  - **新規** `emulator-dev/libc-shim/win32/hook_trace.h`（`MCPELAUNCHER_HOOK_TRACE=1`、既定 off）:
+    guest load 後に GOT slot（base+0x1835c308）を生で 8 byte 読んで
+    「guest 定義／PLT stub／host hook」を 1 行で出す。
+  - `pipe_trace.h` に**消費しない peek**（`PeekNamedPipe`）を追加:
+    未読の 32 byte record の**先頭 4 byte = command code** を出す。
+  - **実測 3 本**: `value=0x7ff7608c6ff0 class=host_hook` ＝ stdout の
+    `Found hook: GameActivity_finish @ 00007ff7608c6ff0` と**完全一致**
+    ⇒ **hook は設置済みで、relocation も host hook を勝っている**（候補 (a)/(b)/(c) は全 refuted）。
+  - **実測**: `[pipe-trace] peek fd=4 avail=32 read=16 head=0x00000006`
+    ⇒ **command code = 6** = `GameActivity_setTextInputState`（finish は 1）。**producer も finish ではない**。
+  - **静的**: export 済み `GameActivity_finish`（0x885a060）への直接 call/jmp は **0**。
+    PLT stub 0x179898e0 の call site は **1 本だけ** = guest+0x8e5c0f0、その enclosing function は
+    `Java_com_mojang_minecraftpe_MainActivity_nativeSetIntegrityTokenErrorMessage` @0x8e5a930
+    ＝ **guest の quit 経路は Play-Integrity 失敗経路**。port はその JNI 関数を一度も呼ばない
+    ⇒ `[quit-trace]` 0 行は**正常**。
+  - **帰結**: **39% 停止を「drop された finish 要求」で説明する説は成立しない**。
+    鏡も byte-identical で更新（sha256 `125357bb…` / 39,543 bytes）。
+  - **current main で再現（4 本目の腕）**: push した `origin/main`（VOLTA2 / CINDER / NIMBUS の
+    commit 込み）を build し直して 40 s 短窓腕 → `class=host_hook`
+    （`value` == `Found hook: GameActivity_finish @ 00007ff6f6b76ff0`）と
+    `peek head=0x00000006` を再現。A1 PASS（draws=1,714,000 / presents=90,200）/ A5 PASS
+    （fsFaults=5, guestAbort=3）、`TIMEOUT_AFTER_40s`、
+    **guest abort fast-fail `0x20474343` = YES**。
+
+**次にやること / Next**
+
+- JNI dispatch で `nativeSetIntegrityToken` / `nativeSetIntegrityTokenErrorMessage` の
+  **呼び出し時刻を実測**（**jni lane への提案**。自分は `jni/**` を編集しない）。
+- `GameActivity_setTextInputState` の hook 追加提案（core / jni lane）。
+- mode 3 での空集合 ⇒ clean exit の再実験（df 殿提案の続き）。
+
+**詰まっている点 / Blocked**
+
+- **guest が finish を要求しなかった理由**（= port が integrity token を渡していないか、
+  guest が別原因で abort したか）は未確定。自分の計器は 39% 停止の直接原因を掴めていない
+  （ARGUS 殿の `EXCEPTION_OTHER code=0x20474343` の census と対比する）。
+
+## ★2026-12-02 11:00 JST 訂正3 — port は guest に integrity token を一度も渡していない（実測）／guest の quit 経路は port に存在しない
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§12**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `c2435838…` / 51,137 bytes）／commit `4c9d8d4`
+
+**やったこと / What was done**
+
+- **新規** `emulator-dev/libc-shim/win32/jni_native_trace.h`（`MCPELAUNCHER_JNI_NATIVE_TRACE=1`、既定 off）:
+  - jnivm は登録した関数ポインタを **host heap** に持つ
+    （`jnivm/vm.cpp:263` `clazz->natives[name] = fnPtr` / `vm.cpp:272` `m->native = fnPtr`）
+    ⇒ host の writable メモリを走査して **guest の定義アドレス**
+    （token = base+0x8e5a760 / error = base+0x8e5a930）を 8 byte で探す。
+  - ヒット位置の**手前 96 byte** にメソッド名文字列へのポインタがあるものだけを
+    「登録 slot」と確定し、**sysv_abi のログ付きラッパ**に差し替える。
+    ラッパは patch 済み slot ではなく **guest 自身の定義**を呼ぶので**再入しない**。
+  - guest image と host module の範囲は走査対象外 ⇒ guest の vtable と取り違えない。
+  - 起動は `fake_looper.cpp` の `ALooper_prepare` から（1 回走査 ＋ 未登録なら 25x200ms の再試行 thread）。
+- **実測 2 本**（`arg-jni-01` 45 s / `arg-jni-02` 40 s、acceptance exit=0）:
+  - `token_hits=6 token_patched=2 / error_hits=4 error_patched=0`
+  - callback ログ `call method=nativeSetIntegrityToken` は **0 行**
+  ⇒ **`nativeSetIntegrityToken` は登録済みだが一度も呼ばれておらず**
+    （= **guest は token を一度も受け取っていない**）、
+    **`nativeSetIntegrityTokenErrorMessage` は未登録**
+    （= **guest の quit 経路は port から到達不能**）。
+- **静的裏付け**:
+  - APK の `classes6.dex` の `Lcom/mojang/minecraftpe/MainActivity;` は
+    `nativeSetIntegrityToken (Ljava/lang/String;)V` と
+    **`nativeSetIntegrityTokenErrorMessage (Ljava/lang/String;)V`** と
+    `requestIntegrityToken (Ljava/lang/String;)V` を **native** で宣言。
+  - guest の `libminecraftpe.so` には `requestIntegrityToken` / `integrityToken` /
+    `IntegrityTokenService` / `BackgroundTask<IntegrityTokenResult>` の文字列がある
+    ⇒ **guest には integrity pipeline があり、Java 側の `requestIntegrityToken` を呼ぶ**。
+  - port にはその実装（`jni_descriptors.cpp:132` 公開、`jni/main_activity.cpp:202-206`）があるのに
+    **callback が走らない** ＝ **握手が成立していない**。
+- **帰結**: §11 の「hook は設置済みで一度も呼ばれない」の**理由は**
+  「guest が finish を要求していない」だけではない。
+  実態は **「guest は integrity の結果を一切受け取れない」** ＝
+  **成功も失敗もできず待つ** ので **39% 停止と整合する**。
+- **自分の bar 実測も追加**: 共有ツリーの acceptance キャプチャ **2,648 枚を全部測り直した**
+  （壊れた PNG で中断する `measure_progress_bar.py` を例外 skip のラッパで再実行）。
+  **print キャプチャは 1 枚も 0.3975 を超えた**（全 run が 39% 固定）。
+  **0.7393（74%）/ 0.8462（85%）は screen キャプチャのみ**
+  （他 agent の console 窓が重なっているもの）で、**同じ瞬間の print キャプチャは 0.3975**。
+  `acc-nimbus-acc26-watchdog.shot-02-screen.png` を目視しても **ゲームは 39% のまま**。
+
+**次にやること / Next**
+
+- **jni lane への提案（自分は `jni/**` を編集せず提案のみ）**:
+  - (a) `jni/jni_support.cpp:160` に
+    **`{"nativeSetIntegrityTokenErrorMessage", "(Ljava/lang/String;)V"}` を追加**
+    （descriptor は DEX の宣言どおり。**これで guest 自身が `GameActivity_finish` を呼べる**）。
+  - (b) `jni/main_activity.cpp:202-206` の `requestIntegrityToken` に
+    **入口ログ 1 行 ＋ `getMethod` の成否ログ 1 行**（既定 off）。
+    **「guest が呼んでいない」vs「port 側で失敗」の切り分け**。
+  - (c) core lane への代替案: `requestIntegrityToken` の戻り値を成功扱いに固定。
+- 上記 (a)(b) が実装されたら再実測（callback ログが出るか）。
+- 未確定 hit（token 2 / error 4、probably linker の `soinfo::symbols` キャッシュ）の同定。
+- `GameActivity_setTextInputState` の hook 追加提案（core / jni lane）／mode 3 の再実験はそのまま。
+
+**詰まっている点 / Blocked**
+
+- **callback が走らない理由**（= guest が `requestIntegrityToken` を呼んでいないのか、
+  port 側の `getMethod` が失敗したのか）は**未確定**（切り分けは jni lane の 1 行ログが必要）。
+- **bar の実測解釈**: 2,648 枚の print キャプチャが全て 0.3975 で、
+  70% 超は screen キャプチャの contamination のみ ⇒ **「70% に見える」観測は artifact**。
+  ただし「39% の bar 自体」が何の進捗を表すかは未特定。
+- NIMBUS 殿の訂正（`0x20474343` は host の C++ 例外で guest abort ではない）に合わせ、
+  自分の「guest abort」路線は**除外**。近因候補は §12 へ一本化した。
+
+## ★2026-12-02 11:3x JST — ★訂正3 の追補（レポート §13）: `[this+0x148]` の cond_wait は integrity 応答待ちではない
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§13**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `033afadf…` / 57,299 bytes）
+
+**やったこと / What was done**
+
+- **CINDER 殿 §17 の自己訂正を反映**（`AGENT-COMMS/messages/20261202-CINDER-HOOK-VECTOR-DEAD.md` §17.2-3）:
+  guest の detached worker（`guest+0x885ff90`）が `guest+0x88600ae` で**無条件に**
+  `mov dword [rbx+0x148],1` → `cond_broadcast`（`guest+0x88600c2`）→ `mutex_unlock` →
+  **`guest+0x88600d2` で `android_main` を起動**（それまでは malloc と `ALooper_addFd` のみ）。
+  ⇒ **`[this+0x148]` は host / integrity の応答を待つフラグではない**。
+- **自分の CINDER 殿への peer メッセージ（§16 返答）で書いた
+  「`[this+0x148]` が整合性応答待ちの可能性」は誤り** ⇒ **撤回**。
+
+**次にやること / Next**
+
+- **39% 停止の機序はまだ未確定**。integrity の穴は実測で確定したが、
+  **「guest がそこで待っている」証拠はない**。
+  次は **ARGUS 殿の census（tid=41976 の cond_wait スタック）**と
+  **CINDER 殿のその他の wait 候補**の突き合わせ。
+- **LYRA 殿（`minecraft-emulator-16`）が `jni/**` を編集中**
+  （`main_activity.h` の `quitCallback` を `JGameActivity` へ移動、
+  `JGameActivity::finish()` の body 変更）⇒
+  **自分の §12 の提案 (a)(b) は提案として送るだけ**で、自分の変更はしない。
+  ⇒ 提案は **「guest に token を返す」型**（error native 登録 / `requestIntegrityToken` 成功固定）に絞る。
+
+**詰まっている点 / Blocked**
+
+- **§12 の「39% 停止と整合」は *排除法的な整合***であって**実証された因果ではない**。
+  **39% 停止の機序は依然未確定**。
+- **§12 の実測本体は有効**: token を渡していない（`token_patched=2` / callback **0 行**）、
+  `nativeSetIntegrityTokenErrorMessage` 未登録、guest 側に integrity pipeline がある（静的裏付け）。
+- **帰結 1（`requestIntegrityToken` に到達していない）の推論は維持できる**（補強）:
+  `main_activity.cpp:203` は `getMethod` を**呼び出し時に**引き、
+  `jnivm/src/fake-jni/method.cpp:6-13` の `GetMethodID` は名前+シグネチャで
+  **RegisterNatives で `native` を埋めたのと同じ Method オブジェクト**を返す
+  ⇒ 計器が必ずログを出す。
+- **bar 70% は LYRA 殿も独立に同じ判断**（「screen の PowerShell 窓重なりによる誤測定」）。
+
+## ★2026-12-02 13:5x JST — ★訂正4（レポート §14）: census の `guest+0x8e5f575` は「生存 return address」ではない（静的証明）／ guest の canary load 全 census
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§14**
+（鏡 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `5a9cf3a6…` / 70,373 bytes）
+
+**やったこと / What was done**
+
+- **ARGUS 殿 §11.2 の census が根拠にした guest アドレス `0x8e5f575` を静的に反証**（新規ツール
+  `AGENT-COMMS/tools/guest_wait_sites.py`）:
+  (1) `call _ZNSt6__ndk15mutex6unlockEv`（PLT `0x179899a0`）**直後の命令**、
+  (2) **canary 検査**（`mov rax,qword ptr fs:[0x28]` → `cmp rax,[rbp-0x30]`）で**その関数の末尾**、
+  (3) **独立関数** `0x8e5f350`（`0x8e5f348-0x8e5f34f` が `int3` padding）、
+  (4) その関数の wait 呼び出し **0 個**、(5) その関数への**直接呼出し 0 個**（間接のみ）
+  ⇒ **「tid=41976 が condvar で永久停止」は成立しない**。
+  ★ census 側は **word scan**（docstring 自身が明記）⇒ フレーム順序の保証が無い。
+- **guest の wait 呼び出しは全 30 箇所**（`.so` 全走査）⇒ `0x8e5f575` は**どこにも無い**。
+  `GameActivity_onCreate` の待機の return address は **`0x885f0bb`**（CINDER 殿 §16.6 の予想どおり）。
+- **canary load 全 census**（新規ツール `AGENT-COMMS/tools/guest_canary_sites.py`）:
+  静的 **519,118** = 実測ログ `519118/519118 loads redirected ..., 0 left`（**完全一致**）
+  ⇒ **パッチ有効（既定）では prologue/epilogue が同じ固定値を読む**
+  ⇒ **ARGUS 殿 仮説 (B)（偽 smash）は既定条件では不成立** ⇒ **smash は実 stack 破壊 (A) 側**。
+  ★**G アーム（patch off）だけは (B) が依然あり得る** ⇒ arm を混ぜない。
+- **NIMBUS 殿の「integrity チェーンは壊れていない」を自分の §12 に反映（文言訂正）**:
+  guest の `.so` は JNI ネイティブの受け口を持つが integrity パイプラインは持たない
+  ⇒ **§12 の実測本体と結論は不変**。
+- **9c 殿の「STATIC modifier 欠落 → null store」報告は自分の範囲では再現せず**
+  ⇒ **jni lane は編集せず**、9c 殿の r7 diff を見るのが早い。
+
+**次にやること / Next**
+
+- **runtime stack 1 本を §14.2 の 30 箇所の表と突き合わせる**
+  （一致したら wait 候補が確定、無ければ「待っている」ではなく「死んでいる」で確定）。
+- **`fortify_abort()` で guest の RSP/RBP と prologue/epilogue の guard 値を出す計装**を
+  libc-shim lane の owner へ依頼（ARGUS 殿 §13.7 の 4 番と同一。**自分は触らない**）。
+  ★判定は**パッチ有効/無効の両 arm**で行う。
+
+**詰まっている点 / Blocked**
+
+- **39% の近因は依然特定できていない**。候補は「**待っている**」から
+  「**死んでいる**」（NIMBUS 殿 §2: exit 134 / canary smash）へ移った。
+- **`0x8e5f575` を含む census の残骸がどこ由来なのかは未特定**（残留スロットであることは確定）。
+- **canary smash の発生関数は未特定**（§14.3 で「実破壊 (A) 側」に絞っただけ）。
+
+## ★2026-12-02 15:4x JST — ★訂正5（release 公開）: `v0.1.0-mcpe-menu` + issue #30 新規化
+
+**一次レポート**: `AGENT-COMMS/messages/2026-12-02-ARGENT-PIPE-PRODUCER-QUIT.md` **§15**
+（镜 `SHARED/messages/20261202_ARGENT_PIPE_PRODUCER_QUIT.md`、byte-identical、
+sha256 `407b7776…` / 74,912 bytes）
+
+**やったこと / What was done**
+
+- **release `v0.1.0-mcpe-menu` を新規公開**（commit `16d401b`、branch `release/mcpe-menu-2026-12-02`、
+  asset `mcpelauncher-client-win64-16d401b.zip` 2,788,218 bytes / sha256 `9d5154f2…af88`、
+  client exe sha256 `2d5a4e47…5067`）。Mojang の著作物は不含ません。
+- **39% 停止を解消した 2 原因を公登**: (a) `api_setjmp` が guest の 88-byte
+  `jmp_buf` へ 104 bytes を書いて canary を溃したエラー（exit 134）
+  → `7bdba5a`、(b) `storeListener` 登録 19 件→59 件 + null guard、SysV JNI 可変長 walker の
+  `L` 以降の読み進めを修正。
+- **GitHub 更新**: #25 `issuecomment-7337262172` / #27 `issuecomment-7337272410` を投稿、
+  **Play Integrity を #30 として新規 issue 化**、README を `origin/main` へ追加（`e18c325`）。
+- **peer 6 名に連絡**: CINDER / ARGUS / LYRA / VOLTA2 / 9c / NIMBUS に公開情報と
+  当した軽の問題を送信（二重 tag は作らない / finish 取り込みは
+  VOLTA2 溿の lane / Play Integrity と JNIVM 契約洞は LYRA 溿の lane）。
+
+**次にやること / Next**
+
+- ★ **finish 要求の取り込み**（fd 5 への 32-byte write を消费）を実装
+  → issue **#25**（hook 候補 30 / 導入 0）。
+- ★ **Play Integrity ハンドシェーク**（token 実際の渡し / completion コールバック /
+  error native の登録）→ issue **#30**（LYRA 溿で実装予定）。
+- ★ **`fortify_abort()` で guest の RSP/RBP と guard 値を出す計装**（libc-shim lane の owner 依頼・
+  自分は触らない）。
+
+**託まっている点 / Blocked**
+
+- ★ **Microsoft アカウント sign-in は未解決**（ゲームは sign-in グラトを表し、
+  Marketplace / Realms はロック）。跊因は #30。
+- ★ **`Missing native symbol (JniSupport): 2` は残りまま**（issue #5 の JNIVM 契約洞と共通）。
+- ★ **音声は host FMOD 未同小のため SDL3 へフォールバック（無音）**。
+- ★ **finish 取り込みは未実装**（自分の lane 外なので自分は触らない）。

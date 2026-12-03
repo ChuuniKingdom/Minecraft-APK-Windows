@@ -21,6 +21,7 @@ TMP = os.path.join(DEV, "_delta_fetch_tmp")      # scratch, outside external/
 # T81bd 2026-11-29: corrected 4 upstream names (arg-parser / simple-ipc /
 # daemon-utils / file-picker - verified via GitHub API org listing; the old
 # guesses 404 on every branch).
+# ARGENT 2026-12-02: added MSA stack dependencies for sign-in support
 REPOS = [
     ("android-support-headers", "https://github.com/minecraft-linux/android-support-headers/archive/refs/heads/master.tar.gz", "android-support-headers-"),
     ("argparser",               "https://github.com/minecraft-linux/arg-parser/archive/refs/heads/master.tar.gz",             "arg-parser-"),
@@ -35,6 +36,15 @@ REPOS = [
     ("imgui",                   "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.8.tar.gz",                           "imgui-"),
     ("glfw",                    "https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz",                                   "glfw-"),
     ("sdl3",                    "https://github.com/libsdl-org/SDL/archive/refs/tags/release-3.2.16.tar.gz",                  "SDL-"),
+    # MSA stack dependencies for Xbox Live sign-in
+    ("logger",                  "https://github.com/minecraft-linux/logger/archive/refs/heads/master.tar.gz",                  "logger-"),
+    ("base64",                  "https://github.com/minecraft-linux/base64/archive/refs/heads/master.tar.gz",                  "base64-"),
+    ("rapidxml",                "https://github.com/minecraft-linux/rapidxml/archive/refs/heads/master.tar.gz",                "rapidxml-"),
+    ("file-util",               "https://github.com/minecraft-linux/file-util/archive/refs/heads/master.tar.gz",               "file-util-"),
+    ("msa",                     "https://github.com/minecraft-linux/msa/archive/refs/heads/master.tar.gz",                     "msa-"),
+    ("msa-daemon",              "https://github.com/minecraft-linux/msa-daemon/archive/refs/heads/master.tar.gz",              "msa-daemon-"),
+    # nlohmann/json for simpleipc
+    ("nlohmann-json",           "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.tar.gz",                           "json-"),
 ]
 
 UA = {"User-Agent": "mce-fetch/1.0 (python-stdlib)"}

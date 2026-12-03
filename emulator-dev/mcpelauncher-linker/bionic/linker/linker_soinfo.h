@@ -492,6 +492,14 @@ public:
   std::unordered_map<std::string, std::shared_ptr<HookEntry>> symbols;
 };
 
+namespace linker {
+// Runs the port's registered image-prepare callback over the executable
+// segments of `si`.  Defined in src/linker.cpp; called by
+// soinfo::call_constructors() so that the callback runs before any code of
+// the image does.
+void prepare_image(soinfo* si);
+}  // namespace linker
+
 // This function is used by dlvsym() to calculate hash of sym_ver
 uint32_t calculate_elf_hash(const char* name);
 
