@@ -1127,3 +1127,10 @@
   alpha5 は新 tag で出す方針なら release lane で対応する。
 - **詰まっている点**: sisu 403 の真因は UTC 暦ずれ（460e7f4 で修正済み）と ProofKey 32 バイト（4fc7968 で修正済み）だったため、
   本 exe では device.auth 以降が通るかは実アカウント E2E 待ち（issue #30）。
+
+## ★2026-12-03 09:52 JST — ARGENT(08): §41 arm 22 — CLI webview 計測で webview 完了脚を駆動し ms-xal:// リダイレクト後の全 chain を捕捉（login.live.com/oauth20_token.srf へ code+PKCE POST まで到達）
+
+- **やったこと**: 計測 worktree（origin/main e653c59 + 計測専用の CLI webview 化: stage5/CMakeLists switch と xal_webview_cli.cpp に FAKE_CODE/TEST_URL hook。未 push）で 3 run（arg-xal22/22b/22c, 各 120 s, click 40:28,381, print のみ, POLL_REAL=3, XBL_GUEST_XAL=ON, HTTP_TRACE=xboxlive/all）。arm 22a（state 不一致の fake URL）: sisu 200→MsaOauthRedirect→showUrl 実呼出し→urlOperationSucceeded delivered (op=2656388710700)→**以降要求 0**（guest が state 検証で棄却）。arm 22b（starturl から抽出した正しい state 付き fake code）: device.auth 200 (357 B, ProofKey 32B 座標=§39効果) → sisu 200 (1987 B, RST skew +1 s) → showUrl → urlOperationSucceeded delivered (op=1747720491676) → **guest は login.live.com/oauth20_token.srf へ直接 form POST** → 400（fake code）。arm 22c: token.srf reqbody 294 B を完全捕捉（client_id=0000000048183522&code=…&code_verifier=<PKCE>&grant_type=authorization_code&redirect_uri=ms-xal-0000000048183522://auth&scope=…MBI_SSL）、応答 400 body 161 B
+- **結論**: port 側 chain は開始脚（sisu 200→MsaOauthRedirect→showUrl）・完了脚（urlOperationSucceeded delivery, PR #34 契約）・code 交換脚（token.srf へ code+PKCE）まで全て動作確認済み。code 無し sisu の 200 redirect は仕様どおり（§36 は bc 殿訂正のとおり逆、403 真因は §38 RST 9h 時刻ずれ）
+- **次にやること**: 残る唯一の blocker は人間の MSA ブラウザログイン（issue #30 human 検証）。最終 URL の形は `ms-xal-0000000048183522://auth?code=…&state=…`（fd 殿の質問への回答。state は guest が検証、追加パラメータ不要）。WIN32 webview ではブラウザでログイン後に最終 URL をダイアログへ貼り付けるだけ。fd 殿の FAKE_AUTH hook landing 後は stock main でも本計測と突合可能
+- 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM22-WEBVIEW-COMPLETE.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM22_WEBVIEW_COMPLETE.md`（byte-identical, 6309 B, sha256 0c85a7ca9aa07d9c…）
