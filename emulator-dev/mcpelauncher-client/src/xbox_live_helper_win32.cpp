@@ -9,6 +9,10 @@
 #include <sstream>
 #include <direct.h>
 
+#include <algorithm>
+#include <cctype>
+#include <map>
+
 using namespace msa::client;
 using namespace msa::network;
 using namespace rapidxml;
@@ -24,6 +28,82 @@ std::string generateNonce(size_t length = 32) {
         result += charset[rand() % (sizeof(charset) - 1)];
     }
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// OAuth redirect parsing
+// ---------------------------------------------------------------------------
+
+// Decodes the percent escapes of a query parameter value.
+//
+// "+" is deliberately left alone: the values that matter here (da_token,
+// da_session_key) are base64, and a base64 "+" must not turn into a space.
+std::string urlDecode(std::string const& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        if (in[i] == '%' && i + 2 < in.size() && isxdigit((unsigned char) in[i + 1]) &&
+            isxdigit((unsigned char) in[i + 2])) {
+            out.push_back((char) ((std::isdigit((unsigned char) in[i + 1]) ? in[i + 1] - '0'
+                                   : (std::tolower((unsigned char) in[i + 1]) - 'a' + 10)) * 16 +
+                                  (std::isdigit((unsigned char) in[i + 2]) ? in[i + 2] - '0'
+                                   : (std::tolower((unsigned char) in[i + 2]) - 'a' + 10))));
+            i += 2;
+            continue;
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
+std::string toLower(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return (char) std::tolower(c); });
+    return value;
+}
+
+// Reads the query parameters of the redirect URL.
+//
+// The keys are lower-cased, because the spellings of the account fields
+// differ between the endpoints ("da_token", "daToken" and "DAToken" all
+// occur), while the values keep their case.
+std::map<std::string, std::string> parseOAuthProperties(std::string const& redirectUrl) {
+    std::map<std::string, std::string> properties;
+    size_t queryPos = redirectUrl.find('?');
+    if (queryPos == std::string::npos) {
+        return properties;
+    }
+    std::string query = redirectUrl.substr(queryPos + 1);
+    size_t fragmentPos = query.find('#');
+    if (fragmentPos != std::string::npos) {
+        query = query.substr(0, fragmentPos);
+    }
+    std::istringstream iss(query);
+    std::string pair;
+    while (std::getline(iss, pair, '&')) {
+        size_t eqPos = pair.find('=');
+        if (eqPos == std::string::npos) {
+            continue;
+        }
+        std::string key = toLower(urlDecode(pair.substr(0, eqPos)));
+        std::string value = urlDecode(pair.substr(eqPos + 1));
+        if (!key.empty()) {
+            properties[key] = value;
+        }
+    }
+    return properties;
+}
+
+// Looks a property up under the spellings that the Microsoft endpoints use.
+std::string findProperty(std::map<std::string, std::string> const& properties,
+                         std::initializer_list<const char*> names) {
+    for (auto const& name : names) {
+        auto it = properties.find(name);
+        if (it != properties.end() && !it->second.empty()) {
+            return it->second;
+        }
+    }
+    return std::string();
 }
 
 // Helper to get current timestamp
@@ -107,35 +187,40 @@ rpc_call<std::string> ServiceClient::pickAccount(std::string const& clientId,
             std::string redirectUrl = webview_->show(oauthUrl, endUrlPrefix);
 
             if (redirectUrl.empty() || redirectUrl.find(endUrlPrefix) != 0) {
-                cb(rpc_result<std::string>::error(rpc_error_codes::must_show_ui, "OAuth flow cancelled or failed"));
+                // The user closed the sign-in window (or the browser did not
+                // come back to the expected address).
+                cb(rpc_result<std::string>::error(rpc_error_codes::operation_cancelled,
+                                                 "OAuth flow cancelled or failed"));
                 return;
             }
 
-            // Process OAuth response
-            auto daToken = processOAuthResponse(redirectUrl);
+            // The browser hands back the account information and the device
+            // auth token of the account that signed in.
+            auto account = processOAuthResponse(redirectUrl);
 
-            // Get device auth
-            auto deviceAuth = loginManager_->requestDeviceAuth();
-
-            // Exchange for Xbox Live token (this also creates the account)
-            SecurityScope xblScope;
-            xblScope.address = "user.auth.xboxlive.com";
-            xblScope.policyRef = "mbi_ssl";
-            auto xblToken = exchangeForXblToken(daToken, deviceAuth, xblScope);
-
-            // Extract CID from the token or OAuth response
-            // The CID should be in the OAuth response
-            // For now, we'll need to extract it from the token response
-            std::string cid = "unknown"; // TODO: extract from token
-
-            // The account should have been created by the AccountTokenRequest
-            // Let's get the accounts again
-            accounts = accountManager_->getAccounts();
-            if (!accounts.empty()) {
-                cid = accounts.back().getCID(); // Get the newly added account
+            if (account.cid.empty()) {
+                cb(rpc_result<std::string>::error(rpc_error_codes::internal_error,
+                                                 "The OAuth response contains no account id"));
+                return;
             }
 
-            cb(rpc_result<std::string>::response(cid));
+            // The account has to be known before a token can be requested for
+            // it: requestToken() looks the account up by its CID. Without
+            // this step the follow-up token request always failed with "No
+            // such account" and the sign-in never finished.
+            auto existing = accountManager_->findAccount(account.cid);
+            if (existing) {
+                existing->updateDetails(account.username, account.daToken);
+            } else {
+                try {
+                    accountManager_->addAccount(account.username, account.cid, account.puid, account.daToken);
+                } catch (msa::AccountAlreadyExistsException&) {
+                    // Another thread added the same account first - fine.
+                }
+            }
+            Log::info("XboxLiveHelper", "Microsoft account stored (cid=%s)", account.cid.c_str());
+
+            cb(rpc_result<std::string>::response(account.cid));
 
         } catch (std::exception const& e) {
             Log::error("XboxLiveHelper", "pickAccount failed: %s", e.what());
@@ -154,7 +239,12 @@ rpc_call<std::shared_ptr<Token>> ServiceClient::requestToken(std::string const& 
         try {
             auto account = accountManager_->findAccount(cid);
             if (!account) {
-                cb(rpc_result<std::shared_ptr<Token>>::error(rpc_error_codes::internal_error, "No such account"));
+                // The guest asked for a ticket of an account that this port
+                // does not know yet. The upstream daemon answers with
+                // NoSuchAccount, and the guest turns that into "show the
+                // sign-in UI" - with an internal error the sign-in UI would
+                // never appear.
+                cb(rpc_result<std::shared_ptr<Token>>::error(rpc_error_codes::no_such_account, "No such account"));
                 return;
             }
 
@@ -169,14 +259,23 @@ rpc_call<std::shared_ptr<Token>> ServiceClient::requestToken(std::string const& 
 
             auto tokenResp = tokens[scope];
             if (tokenResp.hasError()) {
-                if (!tokenResp.getError()->inlineAuthUrl.empty() && !silent) {
+                if (!tokenResp.getError()->inlineAuthUrl.empty()) {
+                    if (silent) {
+                        // The guest asked for a silent token, but the account
+                        // has to be refreshed in the browser first.
+                        cb(rpc_result<std::shared_ptr<Token>>::error(rpc_error_codes::must_show_ui,
+                            "Must show UI to acquire token (silent mode is requested)"));
+                        return;
+                    }
                     // Need to show UI for re-authentication
                     std::string redirectUrl = webview_->show(tokenResp.getError()->inlineAuthUrl,
                                                             "https://login.live.com/oauth20_desktop.srf");
                     if (!redirectUrl.empty()) {
                         // Retry after re-auth
-                        auto daToken = processOAuthResponse(redirectUrl);
-                        account->updateDetails(account->getUsername(), daToken);
+                        auto accountInfo = processOAuthResponse(redirectUrl);
+                        account->updateDetails(accountInfo.username.empty() ? account->getUsername()
+                                                                             : accountInfo.username,
+                                               accountInfo.daToken);
                         tokens = account->requestTokens(*loginManager_, scopes, clientId);
                         if (tokens.count(scope) > 0 && !tokens[scope].hasError()) {
                             cb(rpc_result<std::shared_ptr<Token>>::response(tokens[scope].getToken()));
@@ -209,38 +308,32 @@ std::string ServiceClient::buildOAuthUrl(std::string const& clientId, std::strin
     return baseUrl + "&" + RequestUtils::encodeUrlParams(params);
 }
 
-std::shared_ptr<msa::LegacyToken> ServiceClient::processOAuthResponse(std::string const& redirectUrl) {
+OAuthAccountInfo ServiceClient::processOAuthResponse(std::string const& redirectUrl) {
     // Extract properties from redirect URL
-    std::map<std::string, std::string> properties;
+    auto properties = parseOAuthProperties(redirectUrl);
 
-    // Find the query string part
-    size_t queryPos = redirectUrl.find('?');
-    if (queryPos != std::string::npos) {
-        std::string query = redirectUrl.substr(queryPos + 1);
-        std::istringstream iss(query);
-        std::string pair;
-        while (std::getline(iss, pair, '&')) {
-            size_t eqPos = pair.find('=');
-            if (eqPos != std::string::npos) {
-                std::string key = pair.substr(0, eqPos);
-                std::string value = pair.substr(eqPos + 1);
-                // Simple URL decode
-                properties[key] = value;
-            }
-        }
-    }
-
-    // Extract required fields
-    std::string da_token = properties["da_token"];
-    std::string da_session_key = properties["da_session_key"];
-    std::string da_start_time = properties["da_start_time"];
-    std::string da_expires = properties["da_expires"];
-    std::string cid = properties["cid"];
-    std::string puid = properties["puid"];
-    std::string username = properties["username"];
+    // Extract required fields. The names of the account fields differ
+    // between the Microsoft endpoints, so every field is looked up under all
+    // of the spellings that occur.
+    std::string da_token = findProperty(properties, {"da_token", "datoken"});
+    std::string da_session_key = findProperty(properties, {"da_session_key", "dasessionkey"});
+    std::string da_start_time = findProperty(properties, {"da_start_time", "dastarttime"});
+    std::string da_expires = findProperty(properties, {"da_expires", "daexpires"});
+    std::string cid = findProperty(properties, {"cid"});
+    std::string puid = findProperty(properties, {"puid"});
+    std::string username = findProperty(properties, {"username"});
 
     if (da_token.empty() || da_session_key.empty() || da_start_time.empty() || da_expires.empty()) {
-        throw std::runtime_error("Missing required OAuth response parameters");
+        // The names of the fields that were found are logged, because the
+        // spelling is the only thing that can be wrong here.
+        std::string found;
+        for (auto const& property : properties) {
+            if (!found.empty()) {
+                found += ",";
+            }
+            found += property.first;
+        }
+        throw std::runtime_error("Missing required OAuth response parameters (fields: " + found + ")");
     }
 
     // Parse timestamps
@@ -266,13 +359,19 @@ std::shared_ptr<msa::LegacyToken> ServiceClient::processOAuthResponse(std::strin
     SecurityScope daScope;
     daScope.address = "http://Passport.NET/tb";
     daScope.policyRef = "";
-    return std::make_shared<msa::LegacyToken>(
+
+    OAuthAccountInfo info;
+    info.cid = cid;
+    info.puid = puid;
+    info.username = username;
+    info.daToken = std::make_shared<msa::LegacyToken>(
         daScope,
         startTime,
         expiresTime,
         da_token,
         sessionKey
     );
+    return info;
 }
 
 std::shared_ptr<Token> ServiceClient::exchangeForXblToken(

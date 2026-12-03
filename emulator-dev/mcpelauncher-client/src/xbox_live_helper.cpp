@@ -100,7 +100,11 @@ void XboxLiveHelper::invokeMsaAuthFlow(
     std::function<void(int, std::string const&)> error_cb) {
     auto client = getMsaClientOrNull();
     if(!client) {
-        error_cb(1, "Could not create MSA client");
+#ifdef MCPELAUNCHER_NO_DAEMON
+        error_cb(msa::client::rpc_error_codes::internal_error, "Could not create MSA client");
+#else
+        error_cb(simpleipc::rpc_error_codes::internal_error, "Could not create MSA client");
+#endif
         return;
     }
 
@@ -151,7 +155,7 @@ void XboxLiveHelper::requestXblToken(std::string const& cid, bool silent,
             success_cb(cid, token->getBinaryToken());
         } else {
             if(res.success())
-                error_cb(2, "Invalid token received from MSA service");
+                error_cb(msa::client::rpc_error_codes::internal_error, "Invalid token received from MSA service");
             else
                 error_cb(res.error_code(), res.error_text());
         }

@@ -32,6 +32,7 @@
 #include <msa/win32_compat.h>
 #include <cll/event_manager.h>
 #include "xal_webview.h"
+#include "msa_error_codes.h"
 #include "EnvPathUtil.h"
 
 namespace msa {
@@ -129,12 +130,17 @@ private:
 };
 
 // Error codes
-namespace rpc_error_codes {
-    constexpr int connection_closed = 1;
-    constexpr int internal_error = 2;
-    constexpr int must_show_ui = 3;
-    constexpr int token_acquisition_server_error = 4;
-}
+// The namespace rpc_error_codes lives in msa_error_codes.h: the values have
+// to match the ones of the upstream daemon, because jni/xbox_live.cpp maps
+// them onto the codes the guest expects.
+
+// The account information the browser hands back after the OAuth round trip.
+struct OAuthAccountInfo {
+    std::string cid;
+    std::string puid;
+    std::string username;
+    std::shared_ptr<msa::LegacyToken> daToken;
+};
 
 // ServiceClient implementation for Windows (no daemon)
 class ServiceClient {
@@ -163,7 +169,7 @@ private:
 
     // Helper methods
     std::string buildOAuthUrl(std::string const& clientId, std::string const& cobrandId);
-    std::shared_ptr<msa::LegacyToken> processOAuthResponse(std::string const& redirectUrl);
+    OAuthAccountInfo processOAuthResponse(std::string const& redirectUrl);
     std::shared_ptr<Token> exchangeForXblToken(std::shared_ptr<msa::LegacyToken> daToken,
                                                 msa::DeviceAuth const& deviceAuth,
                                                 SecurityScope const& scope);

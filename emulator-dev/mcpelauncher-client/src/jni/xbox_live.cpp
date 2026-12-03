@@ -3,6 +3,7 @@
 #include <log.h>
 #include "xbox_live.h"
 #include "../xbox_live_helper.h"
+#include "../msa_error_codes.h"
 #include <fstream>
 #include <sstream>
 
@@ -47,7 +48,11 @@ void XboxInterop::invokeMSA(std::shared_ptr<Context> context, FakeJni::JInt requ
                 ticketCallback(*vm, binaryToken, requestCode, TICKET_OK, "");
             },
             [vm, requestCode](int code, std::string const &err) {
-                if(code == msa::client::rpc_error_codes::connection_closed)
+                // The codes are the ones of the upstream daemon
+                // (msa::client::ErrorCodes): "no account yet" and "the token
+                // has to be refreshed in the browser" both mean that the
+                // guest has to show its sign-in UI.
+                if(code == msa::client::rpc_error_codes::no_such_account)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to acquire an account.");
                 else if(code == msa::client::rpc_error_codes::must_show_ui)
                     ticketCallback(*vm, "", requestCode, TICKET_UI_INTERACTION_REQUIRED, "Must show UI to update account information.");
@@ -69,7 +74,8 @@ void XboxInterop::invokeAuthFlow(FakeJni::JLong userPtr, std::shared_ptr<Activit
     XboxLiveHelper::getInstance().invokeMsaAuthFlow([vm, userPtr](std::string const &cid, std::string const &binaryToken) {
         auto cb = std::make_shared<XboxLoginCallback>(*vm, userPtr, cid, binaryToken);
         invokeXBLogin(*vm, userPtr, binaryToken, cb); }, [vm, userPtr](int c, std::string const &) {
-        if (c == msa::client::rpc_error_codes::connection_closed)
+        // The user closing the sign-in window is a cancellation, not an error.
+        if (c == msa::client::rpc_error_codes::operation_cancelled)
             authFlowCallback(*vm, userPtr, AUTH_FLOW_CANCEL, "");
         else
             authFlowCallback(*vm, userPtr, AUTH_FLOW_ERROR, ""); });

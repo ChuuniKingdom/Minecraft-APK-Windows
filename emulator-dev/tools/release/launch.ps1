@@ -154,6 +154,12 @@ if ($NoLaunch) {
 # 実測済みの省 CPU 設定（guest の select spin を抑える。無くても動作する）。
 $env:MCPELAUNCHER_POLL_REAL = '3'
 
+# Xbox Live のサインインを有効にする（guest の XAL スタック = sisu -> ブラウザ ->
+# OAuth code -> token の経路）。
+# ビルドの既定でも有効（MCPELAUNCHER_XBL_STUB_XAL=1 で無効化できる）だが、
+# release ビルドの挙動を明示的に固定しておく。
+$env:MCPELAUNCHER_XBL_GUEST_XAL = '1'
+
 Write-Host ''
 Write-Host 'Minecraft を起動します。この黒い画面は起動中は閉じないでください。'
 Write-Host ''

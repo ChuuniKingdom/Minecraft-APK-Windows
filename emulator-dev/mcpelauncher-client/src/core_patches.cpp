@@ -6,28 +6,59 @@
 #include <log.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <cctype>
+#include <string>
 
 CorePatches::GameWindowHandle CorePatches::currentGameWindowHandle;
 std::vector<std::function<void()>> CorePatches::onWindowCreatedCallbacks;
+
+namespace {
+
+// Reads a boolean-ish environment variable:
+// -1 when it is not set, 0 when it is set to a "false" value, 1 otherwise.
+int envFlag(const char* name) {
+    const char* value = getenv(name);
+    if (!value || !*value) {
+        return -1;
+    }
+    std::string text(value);
+    for (auto& c : text) {
+        c = (char) std::tolower((unsigned char) c);
+    }
+    if (text == "0" || text == "off" || text == "false") {
+        return 0;
+    }
+    return 1;
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Xbox Live (XAL) initialisation.
 //
 // The guest is the Android build of Minecraft PE and it starts the Microsoft
 // Xbox Live SDK before it renders its first frame. XalInitialize() creates
-// the XAL global state, which initialises the OneDS/EventsSDK stack. That
-// stack needs the Java side of the Microsoft events SDK and a signed-in
-// Microsoft account; this port has neither, because the Java layer is a
-// stub. Xal::State::CreateGlobalState() therefore throws Xal::Exception,
-// nobody catches it, and the guest terminates (exit 134) before the first
-// draw call.
+// the XAL global state, which initialises the OneDS/EventsSDK stack.
 //
-// Reporting success gives the guest exactly the state it expects when no
-// user is signed in: the XAL stack is up but has no users. The other Xal
-// entry points cope with a missing global state on their own - for example
-// XalGetDeviceUserIsPresent() logs and answers "no user" when
-// Xal::State::TryGetGlobalState() returns null.
+// This port used to stub that call, because the guest had no Java side for
+// the XAL SDK: Xal::State::CreateGlobalState() threw Xal::Exception, nobody
+// caught it and the guest terminated (exit 134) before the first draw call.
+// The Java surface that it needs is now part of the build (jni/xal_stubs.h:
+// com/microsoft/xal/androidjava/XalInitTelemetry.initOneDS and
+// com/microsoft/xal/androidjava/DeviceInfo.GetOsVersion), and the crypto
+// registration it needs comes with NO_OPENSSL=OFF.
+//
+// The stub therefore made the port report "success" without ever creating
+// the state, and the guest ended up with no XAL stack at all: the Microsoft
+// sign-in flow (sisu -> browser -> OAuth code -> token) was never started
+// and "Sign in" did nothing.
+//
+// XalInitialize is NOT stubbed any more - like upstream mcpelauncher, which
+// does not touch the symbol either. MCPELAUNCHER_XBL_STUB_XAL=1 brings the
+// old behaviour back for runs that must not reach the network (to compare
+// the two arms).
 //
 // The return value is an HRESULT-like code: the real implementation returns
 // E_INVALIDARG (0x80070057) when it is called without arguments, so 0 means
@@ -57,14 +88,17 @@ void CorePatches::install(void* handle) {
     // See the comment above.
     void* xalInitialize = linker::dlsym(handle, "XalInitialize");
     if(xalInitialize != nullptr) {
-        // Opt-in measurement arm (ARGENT, 2026-12-02): let the guest initialise
-        // its own XAL stack. Requires the XAL Java surface (xal_stubs.h) and
-        // NO_OPENSSL=OFF (com/microsoft/xal/crypto/* registration).
-        if(getenv("MCPELAUNCHER_XBL_GUEST_XAL") != nullptr) {
-            Log::info("CorePatches", "Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack");
-        } else {
+        // The guest's own XAL stack is the default: it is what drives the
+        // Microsoft sign-in flow. MCPELAUNCHER_XBL_STUB_XAL=1 turns it off
+        // (the old behaviour); MCPELAUNCHER_XBL_GUEST_XAL=0 does the same, so
+        // that the measurement arms of the team keep working.
+        int stub = envFlag("MCPELAUNCHER_XBL_STUB_XAL");
+        int guest = envFlag("MCPELAUNCHER_XBL_GUEST_XAL");
+        if(stub == 1 || guest == 0) {
             PatchUtils::patchReturnZero(xalInitialize);
             Log::info("CorePatches", "Stubbed guest XalInitialize - Xbox Live is unavailable on this port");
+        } else {
+            Log::info("CorePatches", "Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack");
         }
     } else {
         Log::warn("CorePatches", "XalInitialize not found - the guest will abort during Xbox Live init");
