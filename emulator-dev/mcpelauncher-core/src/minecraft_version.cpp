@@ -13,10 +13,24 @@ void MinecraftVersion::init(std::string package, int versionCode) {
     code = versionCode;
     MinecraftVersion::package = package;
 
-    // 962112004 = 1.21.120.4
-    bool isandroid = versionCode >= 950000000 && versionCode < 990000000;
-    bool ischromeos = versionCode >= 1950000000 && versionCode < 1990000000;
-    if(isandroid || ischromeos) { // most modern version schema
+    // Modern version schema (used since the 1.21 line):
+    //   versionCode = train * 10000000 + minor * 100000 + patch * 100 + revision
+    // e.g. 962112004 -> train 96 -> 1.21.120.4
+    //
+    // The train number is not needed to build the version string: minor,
+    // patch and revision live in the low 7 digits, so
+    //   versionCode % 10000000 == minor * 100000 + patch * 100 + revision
+    // and that holds for every train, today and in the future.  The ChromeOS
+    // builds use the same layout with a train number that is 100 higher
+    // (train 95 -> 1950000000), so they decode the same way.
+    //
+    // Only the question "is this the modern schema at all" needs an answer,
+    // and every code from 950000000 upwards is.  The old upper bound
+    // (990000000) meant that the first train 99 APK decoded as 0.0.0.0:
+    // every version gated workaround (the NVIDIA volumetric fog fix, the
+    // macOS ANGLE fix) was skipped and the version reported to Xbox Live
+    // was bogus, which breaks the sign-in.
+    if (versionCode >= 950000000) {
         int parts = versionCode % 10000000;
         major = 1;
         minor = parts / 100000;

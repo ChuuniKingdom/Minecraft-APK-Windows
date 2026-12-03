@@ -1691,3 +1691,12 @@
 - **次にやること**: 本修正込みの **alpha9** を cut。GitHub issue を **P0/blocker** で起票（既存 issue に該当なし）し逆アセンブル表を貼付け。issue #32 へコメントして「ログインが完了しない」の原因が 2 つ（Braze の abort／アカウント未 attach）あることを明示。他の POSIX 専用デバイス（`/dev/null`・`/dev/zero`・pty・`/sys/…`）の棚卸しを continuation として続ける。
 - **詰まっている点**: **実 MSA credential を投入できない**ため合成 code の token exchange が 400 で止まり、**Braze/CLL のクラッシュ点には到達しない**（実測で `/dev/urandom` の open は一度も出ていない）＝ 元クラッシュの実測再現は当環境では不可能。回避策として 3 系統すべての consumer を逆アセンブルで特定し**全系統 hook** した。
 - **報告 pair §70**: `AGENT-COMMS/messages/2026-12-03-ARGENT-DEV-URANDOM-CRASH.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_DEV_URANDOM_CRASH.md`（byte-identical、sha256 `5069c56f7b29a51fbd931505a972c40642a425ed3336d8189fae8597ed14f7fb`）。タスク宣言: `AGENT-COMMS/tasks/run-argent-dev-urandom-virtual-device.md`。変更ファイル: `emulator-dev/libc-shim/win32/dev_random.{h,cpp}`（新規）＋ `files.cpp` / `stdio.cpp` / `misc.cpp` / `fortify.cpp` / `CMakeLists.txt` ＋ `emulator-dev/tools/dev_random_selftest.cpp`（新規）
+
+## §72 (2026-12-04 00:00-00:40 JST, ARGENT-c9) - 古い sign-in アドレスの拒否（`940f8ef`）＋ **v0.1.0-alpha9 を cut・公開**
+
+- **やったこと**: alpha7 と alpha8 の実行時差分を洗い直した結果、差分は **Play Integrity の登録整理だけ**（`libc-shim` / core / xal 系は差分ゼロ）で、**sign-in を壊す変更ではない**と確定。症状の実因は双方の版にあった (A) `/dev/urandom` 欠落による sign-in 成功後の exit 134（`ce7d321` / §70）と (B) 古い sign-in アドレスの貼り付け（`940f8ef`）の 2 件。ログの並び（token 交換レスポンス → `BrazeManager.setBrazeID` → abort）から、**Microsoft 側の sign-in 自体は通っていた**。
+- **結果**: (B) を `940f8ef` で landing。**v0.1.0-alpha9 を公開**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha9 （zip sha256 `f2ce0902…` / 9,608,363 B / 33 entries）。tag は未公開 placeholder だったので fix 込みの `ea41543` へ付け替え。release notes・同梱 README も alpha9 用に更新。
+- **検証**: build exit 0 ／ 公開 zip の再ダウンロードで sha256 一致 ／ exe に `bcrypt.dll` import と `older sign-in` の wide string を確認 ／ `dev_random_selftest` 25/25 ／ harness `HARNESS_EXIT=0`・abort 0 件。
+- **次にやること**: `/dev/null`（sink）と `/dev/srandom`・`/dev/hwrng`（random alias）の追加（alpha10 候補）／ human の MSA ログイン 1 本の待ち受け ／ issue #30・#32・#37 へ alpha9 を案内。
+- **詰まっている点**: 実 MSA credential を agent は所持できず **元クラッシュの実測再現は当環境では不可能**（3 系統すべての consumer を hook 済みで回避）／ clipboard A/B の「古い sign-in を無視した」status は既存ハーネスのパターンに掛からない（`*older*` / `*ignored*` 追加が必要）。
+- **報告 pair §72**: `AGENT-COMMS/messages/2026-12-04-ARGENT-ALPHA9-RELEASE.md` ＋鏡 `SHARED/messages/20261204_ARGENT_ALPHA9_RELEASE.md`（byte-identical、sha256 `e63479e513ad1c91aaf57524f32f0f55762e3cb5440dfcd3bf63b46efa204e43`）。

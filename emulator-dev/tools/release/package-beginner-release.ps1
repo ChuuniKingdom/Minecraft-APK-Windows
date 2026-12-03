@@ -127,7 +127,18 @@ try {
 
     # ---- 3. launcher files + apk/ ----------------------------------------
     Copy-Item (Join-Path $here 'Minecraft-Windows.bat') $stage
+    # the second entry point always asks which APK (which Minecraft version)
+    # to run; the first one reuses the last pick
+    if (Test-Path (Join-Path $here 'Minecraft-Windows-choose.bat')) {
+        Copy-Item (Join-Path $here 'Minecraft-Windows-choose.bat') $stage
+    }
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
+    # apk-manager.ps1 carries the APK version manager: the manifest reader,
+    # the version table and the upgrade/downgrade installer that launch.ps1
+    # uses.  It has to travel with the launcher.
+    $apkManager = Join-Path $here 'apk-manager.ps1'
+    if (-not (Test-Path $apkManager)) { throw "apk-manager.ps1 missing: $apkManager" }
+    Copy-Item $apkManager $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
 
     # The release notes travel with the zip as well, so a beginner who only

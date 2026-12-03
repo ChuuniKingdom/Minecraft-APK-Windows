@@ -121,15 +121,43 @@ void set_fs_base(void* address);
 // exit 139.
 //
 // SetThreadStackGuarantee commits an extra region below the stack so that the
-// overflow area is usable and the fault becomes deliverable. Windows accepts
-// at most half of the thread's reserved stack size, so the request is scaled
-// down until one is accepted.
+// overflow area is usable and the fault becomes deliverable.
 //
 // The guarantee is only ever grown, never shrunk: the size that was granted is
 // remembered per thread and a request that is not larger than the current
 // guarantee does not reach the operating system at all. Returns the size that
 // is in effect afterwards, in bytes (0 when no guarantee could be obtained).
 uint32_t ensure_stack_guarantee(uint32_t desired_bytes);
+
+// The reserved size of the calling thread's stack, in bytes.
+//
+// A thread's stack is one virtual-memory reservation: the loader (or
+// CreateThread) reserves SizeOfStackReserve bytes and commits only a part of
+// them up front. The reserve is what bounds the descent into the stack, so it
+// is what the stack guarantee has to be derived from.
+//
+// The value the shim recorded for the thread wins when it is known (the shim
+// creates the guest threads itself and knows exactly how large it made their
+// stacks); otherwise the running thread's own reservation is measured.
+// Returns 0 when the size cannot be determined.
+uint32_t current_stack_reserve();
+
+// Records the reserved size of the calling thread's stack.
+//
+// The shim creates the guest threads with a stack of its own choosing, so it
+// knows the reserve exactly. Recording it keeps the guarantee derivation
+// independent of what the thread's own runtime query can see.
+void set_stack_reserve(uint32_t reserve_bytes);
+
+// The stack guarantee to request for the calling thread, derived from the
+// thread's reserved stack size.
+//
+// The landing zone has to fit below the committed stack and the overflow area
+// has to fit below the landing zone, so the usable descent is
+// min(guarantee, reserve - guarantee), which is maximised at
+// guarantee = reserve / 2. The API's ceiling is the whole reserve rather than
+// half of it, so the request is scaled down until one is accepted.
+uint32_t target_stack_guarantee();
 
 // Rewrites the guest's stack-canary loads so they no longer touch %fs.
 //
