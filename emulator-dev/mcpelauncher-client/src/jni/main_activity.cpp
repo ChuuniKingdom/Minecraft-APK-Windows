@@ -201,6 +201,13 @@ void MainActivity::initializeXboxLive(FakeJni::JLong xalinit, FakeJni::JLong xbl
 }
 
 void MainActivity::requestIntegrityToken(std::shared_ptr<FakeJni::JString> str) {
+    // Windows port: there is no Google Play Integrity backend here, so no real
+    // integrity token can be produced. The guest still expects a token string
+    // (it is forwarded as `integrityToken` in the device.auth request, which
+    // Microsoft answers with HTTP 200), so hand it a placeholder instead of
+    // failing silently. This log line is the observable Play Integrity callback
+    // line for acceptance runs on this port (issue #30).
+    Log::warn("MainActivity", "requestIntegrityToken: Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token (not a real integrity token)");
     auto method = getClass().getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityToken");
     FakeJni::LocalFrame frame;
     method->invoke(frame.getJniEnv(), this, createUUID());
@@ -349,18 +356,31 @@ FakeJni::JLong MainActivity::getAllocatableBytes(std::shared_ptr<FakeJni::JStrin
 
 void MainActivity::startPlayIntegrityCheck() {
     // Windows port: Google Play Services is not available, so we cannot perform
-    // a real Play Integrity check. Instead, we call the error native to inform
-    // the guest that the check is unavailable, allowing the sign-in flow to
-    // proceed without blocking on a token that will never arrive.
-    auto method = getClass().getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityTokenErrorMessage");
-    if(!method) {
-        Log::warn("MainActivity", "nativeSetIntegrityTokenErrorMessage not available in this guest");
-        return;
-    }
+    // a real Play Integrity check. We take the documented "check unavailable"
+    // path (issue #30): the guest is told the concrete reason through
+    // nativeSetIntegrityTokenErrorMessage, and the completion callback
+    // nativePlayIntegrityComplete is fired when the guest exports it, so the
+    // guest's "check is done" path is taken instead of blocking indefinitely on
+    // a token that will never arrive.
     FakeJni::LocalFrame frame;
-    method->invoke(frame.getJniEnv(), this,
-                   frame.getJniEnv().createLocalReference(
-                       std::make_shared<FakeJni::JString>("Play Integrity API is not available on this platform")));
+    auto method = getClass().getMethod("(Ljava/lang/String;)V", "nativeSetIntegrityTokenErrorMessage");
+    if(method) {
+        method->invoke(frame.getJniEnv(), this,
+                       frame.getJniEnv().createLocalReference(
+                           std::make_shared<FakeJni::JString>("Play Integrity API is not available on this platform")));
+        Log::info("MainActivity", "Play Integrity check: failure reason delivered to the guest via nativeSetIntegrityTokenErrorMessage");
+    } else {
+        Log::warn("MainActivity", "nativeSetIntegrityTokenErrorMessage not available in this guest");
+    }
+    // Completion callback. Some guest builds do not export it (it then shows up
+    // as a pre-existing "Missing native symbol" entry), so this is guarded.
+    auto completeMethod = PlayIntegrity::getDescriptor()->getMethod("()V", "nativePlayIntegrityComplete");
+    if(completeMethod) {
+        completeMethod->invoke(frame.getJniEnv(), PlayIntegrity::getDescriptor().get());
+        Log::info("MainActivity", "Play Integrity check: completion callback nativePlayIntegrityComplete invoked");
+    } else {
+        Log::warn("MainActivity", "nativePlayIntegrityComplete not available in this guest");
+    }
 }
 
 void MainActivity::openFile() {
