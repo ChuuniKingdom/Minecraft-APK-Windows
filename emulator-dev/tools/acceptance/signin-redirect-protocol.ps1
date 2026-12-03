@@ -241,7 +241,8 @@ if (Test-Path $worldsDir) {
 }
 if ($worldCount -eq 0) {
     Say "WARNING the data directory has no world ($worldsDir is empty)."
-    Say "  the guest will show the new player menu ('Get started') and there is no 'Sign In' button to click;"
+    Say "  the guest shows the new player menu ('Get started') and there is no 'Sign In' button to click"
+    Say "  unless the new player flow was already dismissed (has_dismissed_new_player_flow:1);"
     Say "  create one world in the guest first, or copy a world folder into that directory."
 }
 

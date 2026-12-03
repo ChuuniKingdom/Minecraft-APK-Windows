@@ -873,9 +873,11 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
 手順（`Minecraft-Windows.bat` から起動した画面）:
 
 1. 起動画面の **Sign in** を選ぶ
-   （**Sign in ボタンが描画されるのは、データディレクトリに world が 1 個以上あるときだけ**です。
-   条件は `games/com.mojang/minecraftWorlds/<world>/level.dat` を持つ world フォルダが
-   1 つ以上存在すること。详见下の「起動画面が 2 系統あります」の項）
+   （**Sign in ボタンが描画される条件は、次のいずれか 1 つが成り立つとき**です:
+   ① データディレクトリに world が 1 個以上ある（`games/com.mojang/minecraftWorlds/<world>/level.dat`）、
+   ② `options.txt` の `has_dismissed_new_player_flow:1`（新規プレイヤー flow を消化済み）。
+   特に **world があるだけで十分**です——guest は起動時にこのフラグを 1 に書き戻します。
+   详见下の「起動画面が 2 系統あります」の項）
 2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
    （同意画面が出たら「続行」）
 3. ブラウザが `ms-xal-0000000048183522://auth?code=...&state=...` に戻そうとしたら、
@@ -895,11 +897,14 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
 - 起動画面が 2 系統あります。**(A)**「Play / Settings / Marketplace / Sign in」が出る
   main menu から sign-in へ入れます。**(B)**「Get started / Open main menu」が出る画面は
   sign-in なしでそのままプレイできます。
-  **この 2 系統の違いは、データディレクトリに world が 1 個以上あるかどうかで決まります**
-  （実測: §60 / `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-WORLD-GATE.md`）。
-  guest は `games/com.mojang/minecraftWorlds/<world>/level.dat` を持つ world が 1 個も
-  無いときだけ新プレイヤーメニュー（B）を出し、その画面には **Sign in ボタン自体がありません**
-  （その位置にクリックしても何も起きません）。したがって
+  **この 2 系統の違いは、次の 2 つの条件のどちらかが成り立つかで決まります**
+  （実測: §60 / §62 / `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-WORLD-GATE.md`）:
+  ① データディレクトリに world が 1 個以上ある
+  ② `options.txt` の `has_dismissed_new_player_flow:1`（新規プレイヤー flow を消化済み）
+  両方が無いときだけ guest は新プレイヤーメニュー（B）を出し、その画面には
+  **Sign in ボタン自体がありません**（その位置にクリックしても何も起きません）。
+  **world が 1 個でもあれば（①だけで）Sign in ボタンが出ます**——guest は起動時に
+  `has_dismissed_new_player_flow` を 1 に書き戻すためです。したがって
   **新規インストールで sign-in へ進みたい場合は、まず（B）で world を 1 個作ってください**。
   作れば以後そのデータディレクトリでは（A）が出て Sign in ボタンが現れます。
 - 環境変数で旧挙動（`XalInitialize` の stub）へ戻す必要时は
