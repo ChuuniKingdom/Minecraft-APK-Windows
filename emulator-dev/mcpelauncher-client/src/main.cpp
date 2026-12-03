@@ -1,5 +1,7 @@
 #include <log.h>
 #include <dlfcn.h>
+#include <cstdlib>
+#include <string>
 #include <game_window_manager.h>
 #include <argparser.h>
 #include <mcpelauncher/minecraft_utils.h>
@@ -516,9 +518,40 @@ Hardware	: Qualcomm Technologies, Inc MSM8998
 #endif
         MinecraftUtils::setupGLES2Symbols(fake_egl::eglGetProcAddressForGuest);
     } else {
-        // The glcore patch requires an empty library
-        // Otherwise linker has to hide the symbols from dlsym in libminecraftpe.so
-        linker::load_library("libGLESv2.so", {});
+        // The glcore patch requires a library with GLES2 symbols
+        // Otherwise linker cannot resolve symbols from libminecraftpe.so
+        // GLFW needs a window to let wglGetProcAddress return symbols
+        FakeLooper::initWindow();
+        //
+        // Which resolver fills the virtual libGLESv2.so symbol table decides
+        // the calling convention the guest gets:
+        //
+        //  * the raw host resolver hands the guest the driver's own entry
+        //    points. Those are Win64 functions, but the guest is Android
+        //    x86_64, which uses the SysV ABI (rdi/rsi/rdx/rcx instead of
+        //    rcx/rdx/r8/r9). Every argument lands in the wrong register.
+        //  * eglGetProcAddressForGuest hands the guest a typed forwarder whose
+        //    invoke() carries the guest ABI, so the compiler performs the
+        //    register shuffle.
+        //
+        // The FBO entry points RenderDragon imports (glBindRenderbuffer,
+        // glRenderbufferStorage, glFramebufferRenderbuffer, ...) are the
+        // first ones the guest calls with arguments that matter, and they
+        // faulted inside nvoglv64.dll with them shifted by one register.
+        //
+        // MCPELAUNCHER_GL_IMPORT_GUEST_ABI=0 keeps the old raw resolver so
+        // the A/B runs on a single binary.
+        const char *guestAbiImports = std::getenv("MCPELAUNCHER_GL_IMPORT_GUEST_ABI");
+        const bool useGuestAbi = guestAbiImports == nullptr ||
+                                 !(std::string(guestAbiImports) == "0" ||
+                                   std::string(guestAbiImports) == "off" ||
+                                   std::string(guestAbiImports) == "false" ||
+                                   std::string(guestAbiImports) == "no");
+        if(useGuestAbi) {
+            MinecraftUtils::setupGLES2Symbols(fake_egl::eglGetProcAddressForGuest);
+        } else {
+            MinecraftUtils::setupGLES2Symbols((void* (*)(const char*))windowManager->getProcAddrFunc());
+        }
     }
 
     std::unordered_map<std::string, void*> android_syms;
