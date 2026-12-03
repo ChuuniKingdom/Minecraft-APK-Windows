@@ -1101,7 +1101,7 @@
     コンパイル確認（実ビルド同一 flags で `-fsyntax-only`）exit=0。
   - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
     鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
-- **次にやること**: padded 座標で device.auth 200 を確認する arm。永続鍵 `xal-device-key.bin` の
-  migration 必要性判断。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
-- **詰まっている点**: 既存の永続鍵は座標長だけ短い可能性があり、修正後も 403 が続くなら鍵の再生成が要る。
-  x-err 2148916277 (0x8015DC35) の意味は未特定。
+- **次にやること**: padded 座標で device.auth 200 を確認する arm（今回は peer の arm 走査中につき
+  CPU 負荷回避で build/arm 未実施）。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
+- **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
+  残る顾虑は Id→公開鍵のサーバ側バインド残留のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。

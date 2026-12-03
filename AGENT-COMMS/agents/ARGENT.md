@@ -1033,8 +1033,9 @@
     鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
     task: `run-argent-ecdsa-coordinate-padding.md`。
 - **次にやること**: padded 座標で device.auth 200 を確認する arm を走らせる
-  （ログに `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認）。
-  永続鍵 `xal-device-key.bin` の migration が必要かを実測で判断。
+  （ログに `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認。
+  本セッションは peer が arm 走査中だったため CPU 負荷回避で build/arm は未実施）。
   WIN32 webview 込みの release zip を作り issue #30 の human E2E（peer fd 殿 §38 の次の作業と共有）。
-- **詰まっている点**: 既存の永続鍵は公開鍵が同じで座標長だけ短い可能性があり、修正後も 403 が続くなら
-  鍵の再生成（migration）が必要。x-err 2148916277 (0x8015DC35) の意味は未特定。
+- **詰まっている点**: 永続鍵 `xal-device-key.bin` の migration は**原則不要**（座標の 32 バイト化は
+  要求生成時に計算されるため、既存鍵でも送信座標は 43 文字になる）。残る顾虑は 403 された要求で
+  Id→公開鍵のサーバ側バインドが残っている可能性のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。

@@ -77,13 +77,24 @@
    - DEX 契約と実測（31B→403 / 32B→200）をコメントに明記。
    - **コンパイル確認**: 既存 build の ninja compile command（実ビルドと同一の include/defines）を
      使い、worktree のファイルを `-fsyntax-only` で検査 → **exit 0**（既存の OpenSSL 3 deprecation warning のみ）。
+9. **ブラウザ段の OAuth redirect 形状（peer fd 殿の fake-auth hook 用の実測）**
+   - sisu 200 応答の `MsaOauthRedirect`（arm 19）を URL 展開すると、中の MSA URL は
+     `https://login.live.com/oauth20_authorize.srf?lw=1&fl=dob,easi2&xsup=1&client_id=0000000048183522&response_type=code&scope=service::user.auth.xboxlive.com::MBI_SSL&redirect_uri=ms-xal-0000000048183522://auth&nopa=2&display=android_phone&code_challenge=<43>&code_challenge_method=S256&state=<86>&prompt=select_account&uaid=<...>`
+   - この MSA URL の `state` と `code_challenge` は **sisu 请求本文の Query と同一値**（実測一致）。
+   - ⇒ 最終 URL は `ms-xal-0000000048183522://auth?code=<code>&state=<state>` の形。
+     `session_state` 等の OIDC パラメータは不要（`response_type=code` の plain OAuth で、XAL は
+     OIDC を使っていない）。`state` は start URL（MSA URL）の `state=` をそのまま echo するのが安全
+     （XAL 側が照合する可能性があるため）。fake hook は start URL から `state=` を取り出せば自前で
+     組み立てられる。
 
 ## 次にやること
 
 1. **追加 arm で device.auth 200 を確認**: padded 座標で
    `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認し、
    永続鍵の x 上位バイトが 0x80 未満のケース（= fresh 鍵の約 1/2）で 403 が消えたことを
-   確認する（契約からの予測であり、まだ実測していない）。
+   確認する（契約からの予測であり、まだ実測していない。本次セッションは peer が arm を
+   走査中だったため CPU 負荷回避で未実行。build も未実施で、コンパイル確認は
+   実ビルドと同一 flags の `-fsyntax-only` まで）。
 2. 本 product diff（`jni/ecdsa.cpp`）を `origin/main` へ landing（§39 レポート pair と同一 push）。
 3. sisu 200 後の下流（`user.auth` / `xsts` / ブラウザ段の完了コールバック）を arm で観測する。
 4. issue #30 側（人間の実アカウントでの E2E）へ、この 2 つの修正（暦の UTC 化・座標の 32 バイト固定）
@@ -93,11 +104,10 @@
 
 - x-err **2148916277 (0x8015DC35)** の正確な意味は未特定。旧暦で 9 時間ずれた RST と 403 の相関は
   確定（peer A/B と自分の FILETIME デコードで二重確認）だが、コード値は未解読。
-- 永続鍵が 31 バイト座標のまま既に保存されている環境では、修正後も既存 `xal-device-key.bin` が
-  使い回される。座標長が変わらない鍵なので 403 はそのまま続く可能性が高く、
-  **鍵の migration（既存永続鍵の破棄/再生成）が必要か否か**は未検証。
-  （修正後の `loadPersistedKey()` で読み込んだ鍵は正しく 32 バイト化されるが、既存ファイルは
-  同じ public key を短い座標長で表現したままである。→ 実測で判断する。）
+- 永続鍵の migration は**原則不要**と判定: 座標の 32 バイト化は要求生成時（`EcdsaPublicKey` 構築時）
+  に計算されるので、既存の `xal-device-key.bin`（同じ公開鍵）でも送信座標は 43 文字になる。
+  残る顾虑は、403 された要求で Id→公開鍵のサーバ側バインドが残っている可能性のみで、
+  残っていれば鍵ファイルを一度削除して再生成すればよい（未検証）。
 - sisu 200 まで進んでも、`user.auth` / `xsts` の段（user 側 token）は未観測。実アカウントの検証が必要。
 
 共有パス: 本ファイル + `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）
