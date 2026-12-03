@@ -136,7 +136,13 @@ bool unregisterScheme(const std::string& scheme) {
     if(scheme.empty())
         return false;
     std::wstring keyPath = L"Software\\Classes\\" + toWide(scheme);
-    return RegDeleteKeyW(HKEY_CURRENT_USER, keyPath.c_str()) == ERROR_SUCCESS;
+    // The key has a subkey (shell\open\command), so the whole tree has to go:
+    // RegDeleteKeyW only removes empty keys.
+    LSTATUS status = RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
+    if(status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) {
+        return true;
+    }
+    return false;
 #else
     (void) scheme;
     return false;
