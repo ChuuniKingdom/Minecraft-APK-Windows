@@ -457,56 +457,79 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
         }
 
         if ($prefix -ne "" -and -not $filled) {
+            # The guest validates the state of the redirect against the state it
+            # sent to the authorize endpoint, so the state has to come from the
+            # sisu response (percent encoded inside the MsaOauthRedirect URL of
+            # the HttpTrace body).  A mismatched state makes the guest skip the
+            # token exchange entirely (2026-12-03 section 51 finding).
+            $state = "ARGENTTESTSTATE"
+            if (Test-Path $outFile) {
+                $stateHit = Select-String -Path $outFile -Pattern "state%3D([A-Za-z0-9_\-]+)" | Select-Object -Last 1
+                if ($stateHit) { $state = $stateHit.Matches[0].Groups[1].Value }
+            }
+            Say "using the state from the sisu response ($($state.Length) chars)"
             # The dialog polls the clipboard, so putting the URL there is
             # exactly what a Ctrl+C in the browser would do.
             $url = $prefix
             if ($prefix.Contains("?")) { $url += "&" } else { $url += "?" }
-            $url += "code=$FakeCode&state=ARGENTTESTSTATE"
+            $url += "code=$FakeCode&state=$state"
             $r = [SignInInput]::SetClipboardUnicodeText($url)
             Say "clipboard now holds a synthetic redirect URL ($($url.Length) chars, set=$r)"
             $filled = $true
         }
 
         if ($filled -and -not $okClicked) {
-            $edit = [SignInInput]::FindChild($dialog, "Edit", "")
-            $editText = if ($edit -ne [IntPtr]::Zero) { [SignInInput]::Text($edit) } else { "" }
-            if ($editText.Length -gt 0) {
-                Say "the dialog filled the URL field ($($editText.Length) chars)"
-                $ok = [SignInInput]::FindChild($dialog, "Button", "OK")
-                if ($ok -ne [IntPtr]::Zero) {
-                    $r = [SignInInput]::ClickButton($ok)
-                    Say "pressed OK -> $r"
-                } else {
-                    Say "the OK button was not found"
-                }
-                $okClicked = $true
-            } elseif (-not $pasteClicked) {
-                # The clipboard timer of the dialog is a convenience; a human
-                # clicks "Paste from clipboard" instead.
-                $paste = [SignInInput]::FindChild($dialog, "Button", "Paste")
-                if ($paste -ne [IntPtr]::Zero) {
-                    $r = [SignInInput]::ClickButton($paste)
-                    $pasteClicked = $true
-                    Say "pressed 'Paste from clipboard' -> $r"
-                }
+            # GetWindowTextW does not work across processes for EDIT controls,
+            # so the URL field cannot be read back from here; the dialog's own
+            # status label is the evidence that the paste landed (2026-12-03
+            # section 51 finding).  The buttons are driven by posting WM_COMMAND
+            # with their ids to the dialog itself, because a BM_CLICK on the
+            # child button is not picked up by the dialog's own message loop.
+            if (-not $pasteClicked) {
+                [void][SignInInput]::PostMessage($dialog, 0x0111, [IntPtr]1001, [IntPtr]::Zero)
+                $pasteClicked = $true
+                Say "posted WM_COMMAND kIdPaste(1001) to the dialog"
+                Start-Sleep -Milliseconds 800
             }
-            if (-not $okClicked) {
-                $status = [SignInInput]::FirstChildText($dialog, "Static")
-                if ($status -and $status -ne $lastStatus) {
-                    $lastStatus = $status
-                    Say "dialog status: $status"
-                }
+            $status = [SignInInput]::FirstChildText($dialog, "Static")
+            if ($status -and $status -ne $lastStatus) {
+                $lastStatus = $status
+                Say "dialog status: $status"
+            }
+            if ($status -like "*URL pasted from the clipboard*") {
+                Say "the dialog accepted the clipboard URL"
+                [void][SignInInput]::PostMessage($dialog, 0x0111, [IntPtr]1002, [IntPtr]::Zero)
+                Say "posted WM_COMMAND kIdOk(1002) to the dialog"
+                $okClicked = $true
+            } elseif ($status -like "*does not contain any text*" -or
+                      $status -like "*does not look like the expected URL*") {
+                Say "the dialog rejected the clipboard content: $status"
             }
         }
     }
 }
 
+# Give the guest time to consume the redirect and run its token exchange
+# before the client is stopped.
+if ($okClicked) { Start-Sleep -Seconds 12 }
+
+# Close the client window instead of killing it: stdout is block buffered, so
+# a killed process loses the last log lines (the redirect handover and the
+# token exchange are exactly those lines).
+$game = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
+if ($game -ne [IntPtr]::Zero) {
+    [void][SignInInput]::PostMessage($game, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Say "sent WM_CLOSE to the client window"
+}
+$closeWait = (Get-Date).AddSeconds(15)
+while (-not $p.HasExited -and (Get-Date) -lt $closeWait) { Start-Sleep -Milliseconds 500 }
+if ($p.HasExited) { $exitCode = $p.ExitCode; Say "the client exited on its own (code=$exitCode)" }
 if (-not $p.HasExited) { try { $p.Kill() } catch {} ; $p.WaitForExit() }
 Say "done (timeout ${TimeoutSec}s, exit=$exitCode)"
 
 if (Test-Path $outFile) {
     Say "--- XAL / web view lines of the client log ---"
-    Select-String -Path $outFile -Pattern "XalWebView|Xboxtcui|showUrl|urlOperation" |
+    Select-String -Path $outFile -Pattern "XalWebView|Xboxtcui|showUrl|urlOperation|oauth20_token" |
         ForEach-Object { Say ("  " + $_.Line) }
 }
 Say "log: $logFile"
