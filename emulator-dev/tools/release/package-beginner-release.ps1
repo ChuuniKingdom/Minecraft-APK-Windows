@@ -130,6 +130,19 @@ try {
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
 
+    # The release notes travel with the zip as well, so a beginner who only
+    # has the extracted folder can still read what changed and what to do
+    # when a button is missing.  UTF-8 with BOM so that the Windows notepad
+    # shows the Japanese text correctly.
+    $notes = Join-Path $here 'RELEASE-NOTES-beginner-draft.md'
+    if (Test-Path $notes) {
+        $notesText = Get-Content -Path $notes -Raw -Encoding utf8
+        Set-Content -Path (Join-Path $stage 'リリースノート.txt') -Encoding utf8 -Value $notesText
+        Write-Host 'release notes: リリースノート.txt'
+    } else {
+        Write-Warning ('release notes draft missing: ' + $notes)
+    }
+
     # TLS trust.  The shipped libcurl is the MSYS2 OpenSSL build: it cannot
     # use the Windows certificate store and its compiled-in CA path does not
     # exist on a normal machine, so without this file every https:// request

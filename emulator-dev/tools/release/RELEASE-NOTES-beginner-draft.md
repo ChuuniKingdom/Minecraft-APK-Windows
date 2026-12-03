@@ -1,17 +1,20 @@
 <!--
-  ARGENT (fd) 2026-12-03: v0.1.0-alpha7 の release notes（**公開済み**）。
-  alpha6 からの差分 = **ブラウザ → ゲームへの自動 hand-over**
-  （`ms-xal-…://` の protocol handler: 9d8857d / 69fcc98 / 2012942）。
-  alpha6 の内容（XalInitialize の既定反転 / guest GL import table の guest ABI forwarder /
-  CA バンドル同梱）はすべて含む。
+  ARGENT (fd) 2026-12-03: v0.1.0-alpha8 の release notes。
+  alpha7 からの差分:
+    - Play Integrity の hand-off を可視化＋完了経路を整備 (ddb9a65 / §66)
+    - 起動時の `Missing native symbol: ...PlayIntegrity_nativePlayIntegrityComplete`
+      行の削除 (2afdf24 / §67)
+    - 同梱ガイドを実測に即して訂正（初回起動の緑「Sign in now」ボタンからサインインできる）(a72fca9 / §65)
+    - このリリースノートも zip に同梱
   根拠:
-    AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-REDIRECT-E2E.md（§54）
-    AGENT-COMMS/messages/2026-12-03-ARGENT-PROTOCOL-REDIRECT-CONFIRMATION.md（§56）
-    AGENT-COMMS/messages/2026-12-03-ARGENT-RELEASE-LAYOUT-SIGNIN-E2E.md（§57）
-    AGENT-COMMS/messages/2026-12-03-ARGENT-RELEASE-ALPHA7-ASSET-AUDIT.md（§59）
+    AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-FIX-E2E.md（§66）
+    AGENT-COMMS/messages/2026-12-03-ARGENT-PLAY-INTEGRITY-EVIDENCE-9A.md（§67）
+    AGENT-COMMS/messages/2026-12-03-ARGENT-FRESH-INSTALL-SIGNIN-NOW.md（§65）
 -->
 
-## v0.1.0-alpha7 — Microsoft サインインが「自動で」ゲームに戻ります（3 ステップで起動）
+## v0.1.0-alpha8 — サインインは初回起動の緑のボタンから／Play Integrity の経路を整備
+
+（使い方は alpha7 と同じ 3 ステップです。**alpha7 の zip を使っていれば特に対応は不要**です）
 
 ### 使い方（3 ステップ）
 
@@ -26,33 +29,61 @@
 - **コマンドプロンプト／ターミナル操作は一切不要**です。
 - APK のファイル名は自由です（`apk/` にある `.apk` を新しい順に 1 つ使います）。
 
-### 🎉 alpha6 からの主な変更: ブラウザ → ゲームへの自動復帰（URL のコピペが不要に）
+### 🎉 alpha7 からの主な変更
 
-alpha6 では、ブラウザの同意画面で「続行」を押すと `ms-xal-…://auth?code=…&state=…` に
-戻ろうとします。alpha6 の exe にはその scheme の受け手が無いため、**URL を手でコピーして
-ダイアログへ貼り付ける**必要がありました。
+**1. Play Integrity の hand-off が「見える」ようになりました（仕様に沿った経路）**
 
-alpha7 では **クライアント自身がその URL の受け手として Windows に登録されます**
-（`HKCU\Software\Classes\ms-xal-<scid>` に protocol handler を登録）。そのため:
+Windows には Google Play Services が無いので、**本物の Play Integrity トークンは
+作れません**。alpha8 では port が
 
-1. 起動画面の **Sign in** を選ぶ
-2. **自動でブラウザが開く**ので、そこで Microsoft アカウントにログインする
-   （同意画面が出たら「続行」を押す）
-3. ブラウザが `ms-xal-…://auth?code=…&state=…` に戻そうとすると、
-   **そのまますでに起動しているゲームへ自動で渡されます**（アプリ選択ダイアログは出ません）
-4. 「Microsoft sign-in」ダイアログが自動で URL を取り込み、**自分で閉じます**
-   （OK を押す必要もありません）
-5. XSTS トークンを取得し、Xbox Live サービスへ接続されます
+- guest に「本物のトークンは無い」と**明示する警告行**をログに出し
+- guest 側の失敗通知（`nativeSetIntegrityTokenErrorMessage`）と完了通知
+  （`nativePlayIntegrityComplete`。**guest が export しているときだけ**発火）を
+  **正しく呼び出せる経路**に整えました
 
-- 自動で取り込まれなかったときだけ、ブラウザのアドレス欄の URL を全文コピーして
-  ダイアログへ貼り付けてください（ダイアログはクリップボードを監視しています）。
-- 登録は **サインイン中だけ** 有効で、終了時に `HKCU\Software\Classes\ms-xal-<scid>`
-  の key 全体が削除されます。
-- サインイン中は **クリップボードがリダイレクト URL で上書き**されます
-  （手動貼り付け用の予備動作のため。控えておく必要はありません）。
-- 合成 code（実 MSA ログインを使わない自動テスト）で測れる範囲は
-  `oauth20_token.srf` までです。400 `invalid_grant` は Microsoft による
-  合成 code の正しい拒否で、実 code ならここで XSTS 取得へ進みます。
+ログに出る行は次の 1 行です:
+
+```
+Warn  [MainActivity] requestIntegrityToken: Play Integrity backend unavailable on this Windows port; handing the guest a placeholder token (not a real integrity token)
+```
+
+**これは「サインインが止まる」エラーではありません。** そのまま続き、
+`device.auth.xboxlive.com/device/authenticate` は **HTTP 200** で通ります（実測）。
+
+**2. 起動時に出ていたエラー行が消えました**
+
+この guest（1.26.62.1）は `nativePlayIntegrityComplete` を export していないため、
+登録しても毎回
+
+```
+Error [JniSupport] Missing native symbol: Java_com_mojang_minecraftpe_PlayIntegrity_nativePlayIntegrityComplete
+```
+
+が出るだけでした（alpha7 まで毎回出ていました）。alpha8 ではその登録を削除したので、
+**この行は 0 件**です（実測）。**elog に無い = 問題が無い**、という状態です。
+
+**3. 同梱ガイド（`README-はじめにお読みください.txt`）を実測に即して訂正しました**
+
+alpha7 の zip に入っていたガイドは「初回起動の画面には Sign in ボタンが無い」と
+書いていましたが、**新規インストール直後の画面には緑の「Sign in now」ボタンがあり**、
+そこから**そのまま**サインインできます（**ワールドを作る必要はありません**）。
+実測に基づく訂正です。2 回目以降（welcome 画面を閉じて起動し直した後）に
+ボタンが出ない場合の対処（Get started → ワールドを 1 つ作成 → 再起動 →
+メニュー「Sign in」）も残しています。
+
+**4. このリリースノートも zip に入れています**（`リリースノート.txt`）
+
+### alpha7 までの主な変更（この zip にも入っています）
+
+- **ブラウザ → ゲームへの自動 hand-over**（`ms-xal-…://` の protocol handler を
+  クライアント自身が Windows に登録。**URL のコピペは不要**）
+- **Microsoft サインインが既定で有効**
+- **guest GL import table を guest ABI（SysV）型付き forwarder へ修正**
+  （access violation の真因だった引数 1 レジスタずれの修正）
+- **CA バンドル `cacert.pem`（192,334 B）を exe の隣に同梱**し、client と MSA
+  （Microsoft アカウント）ライブラリの双方の接続で `CURLOPT_CAINFO` でこのファイルを
+  指すように修正。alpha5 までは release の配置で https リクエストが 1 件も成立しません
+  でした（`ret=77 / Problem with the SSL CA cert`）。
 
 ### ✅ サインインは「初回起動」の画面からそのまま始められます
 
@@ -92,26 +123,16 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - 「このリンクを開くアプリがありません」
 - Microsoft Store の「このアプリをインストールしますか？」
 
-を表示します。**これは alpha6 の zip を使っているときの症状です。alpha7 に更新してください**
-（下の「成果物」の zip は alpha7 です）。
-
-### alpha6 で入っていた主な変更（この zip にも入っています）
-
-- **Microsoft サインインが既定で有効**（`MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` で
-  guest 自身の XAL スタックを初期化。MSA エラーコードを upstream 値に統一）。
-- **guest GL import table を guest ABI（SysV）型付き forwarder へ修正**
-  （`8508e19`。access violation の真因だった引数 1 レジスタずれの修正）。
-- **CA バンドル `cacert.pem`（189,475 B）を exe の隣に同梱**し、client と MSA（Microsoft
-  アカウント）ライブラリの双方の接続で `CURLOPT_CAINFO` でこのファイルを指すように修正
-  （`0e7b40e`）。alpha5 までは release の配置で https リクエストが 1 件も成立しません
-  でした（`ret=77 / Problem with the SSL CA cert`）。
+を表示します。**これは alpha6 の zip を使っているときの症状です。alpha8 に更新してください**
+（下の「成果物」の zip は alpha8 です）。
 
 ### 同梱物
 
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
-- **TLS 用の `cacert.pem`**（189,475 B / 113 root CAs / curl.se-Mozilla）
+- **TLS 用の `cacert.pem`**（192,334 B / 113 root CAs / curl.se-Mozilla）
 - MSYS2 runtime DLL 一式（依存閉包 19 個・`dllclosure.py` で検証済み）
 - `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`
+- **`リリースノート.txt`**（本ファイル）
 - `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt`
 - `apk/README-ここにAPKを入れてください.txt`
 
@@ -128,13 +149,13 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - **Windows には Google Play Services が無いため、実物の Play Integrity トークンは
   取得できません**。port 側は `nativeSetIntegrityToken` へ **ランダム UUID**
   （= 本物の Play Integrity トークンではない）を渡す方式で、**サインインは止めずに
-  進みます**。実測（出荷 zip の exe + `MCPELAUNCHER_JNI_NATIVE_TRACE=1`）:
-  `nativeSetIntegrityToken` は **起動時にちょうど 1 回**呼ばれ、
-  `nativeSetIntegrityTokenErrorMessage` は **未発火**、偽トークンを載せた
-  `device.auth` は **HTTP 200** で通ります（§59 / §61）。
+  進みます**。実測（alpha8 の exe）: `requestIntegrityToken` は起動時に呼ばれ、
+  `nativeSetIntegrityToken` は **ちょうど 1 回**呼ばれ、
+  偽トークンを載せた `device.auth` は **HTTP 200** で通ります。
   したがって **Play Integrity は現状のサインインの blocker ではありません**。
-  ただし Windows 側では本物の Play Integrity トークンを生成できないため、
-  Microsoft 側が受理するかの最終確認は issue #30 の実 MSA ログイン 1 本に依存します。
+  なお完了通知 `nativePlayIntegrityComplete` は、**この guest が export していない
+  ため原理的に発火しません**（port 側は export されている場合に備えて発火する実装に
+  してあります）。
 - **サインイン時に「Drowned」「Error Code」が出る場合、PC の時計がずれている可能性**があります。
   Windows の時刻同期（設定 → 時刻と日付 → 時刻を同期）を確認してください。
   内部の署名時刻チェックは ±300 秒を超えると警告を出します。
@@ -144,14 +165,16 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 
 ### 検証
 
-- **新規インストール直後（データディレクトリが空）からの sign-in チェーンを実測**（§65）:
+- **alpha8 の exe**（新規インストール直後＝データディレクトリが空）で sign-in チェーンを実測:
   - 初回起動の **「WELCOME TO MINECRAFT!」** 画面で緑の **「Sign in now」** を検出・クリック
   - → sisu **200** → 既定ブラウザ起動 → 「Microsoft sign-in」ダイアログ →
     protocol handler 経由で redirect 受理（141 chars）→ `urlOperationSucceeded delivered` →
     `login.live.com/oauth20_token.srf`（400 invalid_grant = 合成 code の正しい拒否）
-  -  guest の telemetry も `triggerSource: "FirstTimeSignInScreen_OreUI"` を示す
-  - client exit code **0**（access violation 0 件）
-  - 受入ハーネス: `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（run label `welcome`）
+  - guest の telemetry も `triggerSource: "FirstTimeSignInScreen_OreUI"` を示す
+  - client exit code **0**
+  - **`Missing native symbol` 0 件** / **`device.auth` HTTP 200**（36 桁の
+    `integrityToken` を載せた状態）/ Play Integrity の警告行 1 件
+  - 受入ハーネス: `emulator-dev/tools/acceptance/signin-welcome-flow.ps1`（run label `alpha8`）
 - **出荷 zip を展開した exe**（release 配置）で sign-in チェーンを実測（`arg-proto-rel7` / §57）:
   - `Sign in`（client 座標 27,375）→ sisu **200** → システムブラウザ起動 →
     「Microsoft sign-in」ダイアログ → **protocol handler 登録**
@@ -171,22 +194,23 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
   扱われ、ページ内 navigation は ERR_ABORTED（＝外部アプリへ渡る挙動）
 - **公開 asset の監査**（§59）: GitHub API で zip を再ダウンロードし sha256 一致を確認、
   展開して exe の sha256 一致・`--xal-redirect` / `--xal-inbox` / `URL Protocol` /
-  `Software\Classes` / `shell\open\command` / `cacert.pem` / `nativePlayIntegrityComplete` /
+  `Software\Classes` / `shell\open\command` / `cacert.pem` /
   `nativeSetIntegrityTokenErrorMessage` の各文字列が exe 内に存在することを確認
 - 出荷 zip そのものを展開 → 実 APK を `apk/` へ投入 → `.bat` を実行
   - 入力（ターミナル操作）は **ゼロ**
 - 残るのは **本物の Microsoft アカウントでの人間ログインだけ**（issue #30）。
-- 成果物の sha256（**公開済み asset**）:
-  - zip `minecraft-apk-windows-v0.1.0-alpha7.zip`: `a8b3cf0da359e71f8cf828fef65c19e8e7d5bb971dbe544097554088cd6fca1e`（9,597,931 B / 32 entries）
-  - `mcpelauncher-client.exe`: `b0f7117ebbc0139257cbf85eb116dfa5d9c6fc207f3f5e6ff8a81f1f27de45be`（stripped, 7,899,136 B）
-  - `cacert.pem`: 189,475 B
+- 成果物の sha256:
+  - `mcpelauncher-client.exe`: `15cf86a533e404f7add8dbe51f5a8676073eab6ce5fc36aa15c2440b9fdfddae`（stripped）
+  - `cacert.pem`: 192,334 B
+  - zip 全体の sha256 は **このリリースのページ**に載せます（zip は自分自身の
+    sha256 を含められないため）
 
 ### うまく動かないとき
 
 - Windows が「Windows によって保護されています」「発行元の不明の表示名」と表示する
   → 「詳細情報」→「実行する」を押してください（公式ではないファンプロジェクトのため未署名です）
 - **ブラウザが `ms-xal-…` を開こうとして「このリンクを開くアプリがありません」/
-  Microsoft Store の案内になる** → alpha6 以前を使っています。**alpha7 に更新**してください。
+  Microsoft Store の案内になる** → alpha6 以前を使っています。**alpha8 に更新**してください。
 - 「実行に必要なファイルが N 個見つかりません」と出る → zip がすべて解凍されていません。「すべて展開」し直してから起動してください
 - 「DLL が見つかりません」と出る → zip をすべて解凍してから起動してください
 - `mcpelauncher-client.exe` を直接起動した → 必ず `Minecraft-Windows.bat` から起動してください
