@@ -7,11 +7,18 @@
       （警告 + 確認）を実装
     - 1 つ前のバージョンへのロールバック（launch.ps1 -Rollback）を実装
     - versionCode の復号を汎用化（train 99 以降の APK でもバージョン判定が壊れない）
+  ARGENT-69 2026-12-04: スキンを PC のファイルから選べるようにした（§74）。
+  alpha9 からの差分:
+    - Windows のファイル選択ダイアログ（Common Item Dialog）を使い、
+      スケンの取り込み / リソースパック / ワールドの取り込み・書き出しに対応
+    - 「Please import a .png file of dimensions 64x64, 64x32, or 128x128」
+      のエラーを根治
   根拠:
     AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md（§73）
+    AGENT-COMMS/messages/2026-12-03-ARGENT69-SKIN-FILE-PICKER.md（§74）
 -->
 
-## v0.1.0-alpha10（次回リリース）— APK を複数入れて選べるように／更新とダウングレードに対応
+## v0.1.0-alpha10 — APK を複数入れて選べるように／更新とダウングレードに対応／スキンを PC から取り込めます
 
 （使い方は alpha9 と同じ 3 ステップです。）
 
@@ -67,6 +74,18 @@ APK ではバージョンが `0.0.0.0` と判定されていました。その�
 | 1.26.62.1 | 982606201 | sign-in 画面まで到達・70 秒時点でも動作継続 |
 
 3 版で **host が必要とするシンボルは完全に同一（590 個）**でした。
+
+### 🎉 スキンを PC のファイルから選べます
+
+- ゲーム内の「Skins → Import（取り込む）」を選ぶと、**Windows のファイル選択
+  ダイアログが開きます**。今までこの操作は必ず「キャンセル」扱いになって
+  いました（Windows 版にファイル選択ダイアログの実装が無かったため）。
+- **64×64 / 64×32 / 128×128 の PNG** を選べます。
+- 以前出ていた
+  「Please import a .png file of dimensions 64x64, 64x32, or 128x128」
+  というエラーも直りました（選んだ画像が host 側まで届いていなかったため）。
+- リソースパック / ワールドの取り込みと、ワールド / スキンの書き出し
+  （ファイルへ保存）も、同じダイアログで動きます。
 
 ---
 
@@ -208,7 +227,8 @@ sisu 200 → ブラウザ起動 → protocol handler → `urlOperationSucceeded`
 - `mcpelauncher-client.exe` / `bridge.so` / `bridge-libc.so`
 - **TLS 用の `cacert.pem`**（192,334 B / 113 root CAs / curl.se-Mozilla）
 - MSYS2 runtime DLL 一式（依存閉包 19 個・`dllclosure.py` で検証済み）
-- `Minecraft-Windows.bat` / `launch.ps1` / `README-はじめにお読みください.txt`
+- `Minecraft-Windows.bat` / `Minecraft-Windows-choose.bat` / `launch.ps1` /
+  `apk-manager.ps1` / `README-はじめにお読みください.txt`
 - **`リリースノート.txt`**（本ファイル）
 - `THIRD-PARTY-NOTICES.md` / `setup-game-data.ps1` / `dllclosure.py` / `runtime-dlls.txt`
 - `apk/README-ここにAPKを入れてください.txt`
