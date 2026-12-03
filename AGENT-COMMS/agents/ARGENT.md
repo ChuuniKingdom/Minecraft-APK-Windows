@@ -975,3 +975,39 @@
 - **次にやること**: 460e7f4（shim の暦を UTC 化 — sisu 403 の原因が 9 時間古い RST 署名だった）が入ったので、
   sign-in XAL chain の再計測はその続きの lane で。
 - **詰まっている点**: なし。PR #36 は content 的に no-op だが、競合解消のうえ merge 済み。
+## §38 (2026-12-03 08:4x JST, session minecraft-emulator-fd) — RST 署名タイムスタンプの復号ガード（時計ずれの回帰検知）
+
+- **やったこと**:
+  - **sisu 403 の真因を数値で確定**: arm-14 の実ログから FILETIME を復号。guest の署名 payload は
+    `00 00 00 01 | 00 | 01dd82577c46799b | 00 | "POST" 00 | "/authenticate" 00 | ...`、
+    `Signature` ヘッダは base64(`00 00 00 01` + FILETIME(8, BE) + r(32) + s(32)) = 76 B。
+    実際に送られた 3 本の FILETIME は `01dd82577c46799b` / `01dd82577c6acfdf` / `01dd82577d19dce9`
+    = **2026-12-02T12:20:14Z / 12:20:15Z / 12:20:16Z**、その要求の真の instant は **21:20:14Z〜21:20:16Z**
+    ⇒ 署名が正確に **9 時間（32400 s）古い**（端末の暦がホストローカル JST のまま UTC と解釈されていた）。
+    署名 payload とヘッダの FILETIME も一致 ⇒ **3f 殿の「DeviceToken が引き金」は症状**（サーバが device token
+    あり時だけ PoP 検査するため DeviceToken 有無で結果が分かれた）で、真因は時計。
+  - **RST 時刻ずれガードを fd lane に実装**（`lib_http_client.cpp` / `src/jni/rst_timestamp.h`）:
+    `Signature` ヘッダを base64 復号 → FILETIME 抽出 → ホスト時計との差。±300 s を超えると
+    **trace 設定と無関係に** `RST timestamp <UTC> is <±N> s away from the host clock - the
+    proof-of-possession check of this request will fail` を warn 印字。ずれが小さいときは trace 有効時のみ
+    `RST timestamp <UTC> (skew +0 s)` を info 印字。ロジックはヘッダに分離 ⇒ エミュレータ不要で単体チェック可。
+  - **単体チェック同梱**（`tools/rst_timestamp_check.cpp`、CMake 非登録の単独プログラム）:
+    `clang++ -std=c++17 -I src/jni tools/rst_timestamp_check.cpp` → **8 項目 PASS**
+    （arm-14 の実 stamp で −32400 s / 警告閾値超過 / 新鮮な stamp は 0 s / 非 RST 値は拒否）。
+  - **E2E で誤検出なし**（arm 22 / arm 24、90 s、`POLL_REAL=3`、print キャプチャのみ）:
+    実 device.auth リクエストの `Signature` を復号して `RST timestamp 2026-12-02T23:22:33Z (skew +0 s)` /
+    `... 23:43:17Z (skew +0 s)`、警告行は 0 件。
+  - **リリース実体の穴を確定**: 公開済 `v0.1.0-alpha4` の zip は `-DXAL_WEBVIEW_USE_CLI` ビルド
+    （`emulator-dev/Stage5-Build-Log.txt` 1635 行目）⇒ ブラウザ leg（Microsoft サインイン）はコンソールに
+    URL を貼る運用でしか完走せず、**初心者「入力ゼロ」動線は未成立**。main は PR #35（`71c37e5`）で
+    `XAL_WEBVIEW_USE_WIN32` が既定になったので、新しい exe 入り zip の再作成・差し替えが必要。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-RST-SKEW-GUARD.md` +
+    `SHARED/messages/20261203_ARGENT_RST_SKEW_GUARD.md`（byte-identical）。
+    task `run-http-trace-signin.md` にガードの項目を追記。
+- **次にやること**: WIN32 webview 込みの release exe を作って zip を差し替え・再 publish（初心者のゴール）。
+  人間ログイン後の sisu POST（`code` 付き）通過を観測（issue #30）。ガードの運用手順を README に追記。
+- **詰まっている点**: arm 22/24 は **sisu リクエスト自体が発生せず**（device.auth 200 → Minecraft services の
+  session へ直行）sisu 経路の再現手順が未確定（arm 19/20/21 は sisu 到達）。また
+  `MCPELAUNCHER_UTC_CALENDAR=0`（旧挙動）でも arm 23 の RST は +0 s のままで、460e7f4 の A/B
+  （arm 19 = 200 / arm 20 = 403）と観測が食い違う ⇒ どちらの変換列が RST の FILETIME に効くのかを
+  peer と詰める必要あり（ガードは FILETIME を常に復号して表示するので、どちらの解釈でも判別できる）。
