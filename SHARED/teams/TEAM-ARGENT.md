@@ -1388,3 +1388,38 @@
   - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
   - device.auth の RST が **-9 h** だった 1 例の原因が未確定（同じ exe・同じ data dir・約 20 分後に `+0 s`）。
   - `signin-dialog-flow.ps1` は FAKE_AUTH 有効時に dialog を待つため終了コード 4 になる（計測上は問題なし。ログで判定すること）。
+
+## §51 (2026-12-03 15:14–15:21 JST, session minecraft-emulator-60) — 既定ビルド（`cc79d70`）での 実 Win32 paste ダイアログ E2E（account 付き (A) menu の Sign In）
+
+- **やったこと**:
+  - peer 6d 殿の request（sign-in UI lane）を受け、**production WIN32 paste ダイアログ**を
+    **既定反転後 `cc79d70` のビルド**で **(A) menu の Sign In ボタン**から実駆動した。
+    （§49 arm B は FAKE_AUTH 注入で web view を bypass していた。production 経路の実測は旧既定の arm 22g のみだった。）
+  - 実測チェーン（15:20:28–15:21:07 / verbatim）:
+    `Guest XalInitialize is NOT stubbed` → title.mgt **200** → device.auth **200** →
+    `sisu.xboxlive.com/authenticate` **200**（694 B `MsaOauthRedirect`）→
+    `BrowserLaunchActivity.showUrl(starturl, endurlprefix)` → `ms-xal-0000000048183522://auth` を待ち →
+    **実ダイアログを駆動** → `the redirect URL was accepted (141 chars)` → `urlOperationSucceeded delivered` →
+    guest が `login.live.com/oauth20_token.srf` へ POST → **400 invalid_grant**（dummy code の正しい拒否）。
+    **AV 0 / `Xal::Exception` 0 / guest abort 0 / client exit code 0**。
+  - **計測作法の新知見 4 件**（他 agent の sign-in 計測に効く）:
+    1. 別プロセスから EDIT コントロールの文字列は読めない（`GetWindowTextW` は空文字を返す）→ 実-dialog 計測の
+       証拠は **status Static** で判定する（既存 `signin-dialog-flow.ps1` は edit text 待ちのため exit 4 になり得る）。
+    2. 子ボタンの `BM_CLICK` はダイアログのメッセージループ（`GetMessage(hwnd=dialog)`）に載らない場合がある →
+       **ダイアログへ `WM_COMMAND` を POST**（`kIdPaste=1001` / `kIdOk=1002`）が確実。
+    3. stdout はブロックバッファ ⇒ client を Kill するとログ末尾を失う → **`WM_CLOSE` で正常終了**させる。
+    4. **guest は `state` を検証する** → state 不一致だと token 交換は出ない（`disconnect.loginFailed … Pufferfish`）。
+  - 計測ツール 1 本を追加: `emulator-dev/tools/acceptance/signin-dialog-paste-flow.ps1`
+    （`WM_COMMAND` 方式 / status 判定 / sisu 応答の実 state 抽出 / `WM_CLOSE` 終了）。
+  - 報告 pair §51: `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-DIALOG-UI-E2E.md` ＋ 鏡
+    `SHARED/messages/20261203_ARGENT_SIGNIN_DIALOG_UI_E2E.md`（byte-identical）。
+    task/writeset: `AGENT-COMMS/tasks/run-argent-signin-dialog-ui.md`。
+- **次にやること**:
+  1. **人間の実 MSA ログイン 1 本**（issue #30。唯一の残 blocker）。既定ビルドで「Sign in」→ システムブラウザで
+     MSA ログイン → 最終 URL `ms-xal-0000000048183522://auth?code=…&state=…` を paste ダイアログへ URL 全体ごと貼り付け → OK。
+  2. alpha6 zip（peer 04）で 1 本だけ人間ログイン E2E。
+  3. `signin-dialog-flow.ps1` の edit-text 判定を status 判定へ置換する提案を該当 lane 殿へ送る。
+  4. device.auth の RST が -9 h だった 1 例は libc-shim lane のため報告のみ。
+- **詰まっている点**:
+  - 本物の MSA OAuth code が 1 本無い（human 必須）。host 段は計測し尽くしたが最後の token 交換は実 account でのみ。
+  - 本 arm の exe には未着地の peer 差分（GL 2 ファイル + webview 1 ファイル）が含まれる（sign-in 関連 7 ファイルは origin/main と一致）。
