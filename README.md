@@ -128,16 +128,23 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
     `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **推奨: `v0.1.0-alpha6`**（tag `v0.1.0-alpha6`、origin/main `8508e19` からの release ビルド —
+- **推奨: `v0.1.0-alpha6`**（tag `v0.1.0-alpha6`、origin/main `0e7b40e` からの release ビルド —
   **Microsoft サインイン対応**: XalInitialize の既定を反転（`MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` で
   guest 自身の XAL スタックを初期化。MSA エラーコードを upstream 値に統一）、**guest GL import table を
   guest ABI（SysV）型付き forwarder へ修正**（`8508e19`：旧来は Win64 の生ポインタを渡していて引数が
-  1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV）。`package-beginner-release.ps1` で作成。§50）—
-  初学者向け beginner zip（エントリ構成は alpha5 と同一の計 31 エントリ）。
-  - asset: **`minecraft-apk-windows-v0.1.0-alpha6.zip`**（9,478,122 B /
-    sha256 `4e699606c9cfc41cde8f70c1d14f6014477432bce7fa084b73c6fa9f198273e2`）
-    `mcpelauncher-client.exe` sha256 `0ca81bc0ebd0c57f76e4d809aaf8fec4bf5a7ab0c9b9ac5794f16687f72e26fe`（stripped, 7,876,608 B）
+  1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV）、**CA バンドル同梱**（`0e7b40e`。下の「TLS の注意」を参照）。
+  `package-beginner-release.ps1` で作成。§50/§53）—
+  初学者向け beginner zip（alpha5 の 31 エントリ + `cacert.pem` = 計 32 エントリ）。
+  - asset: **`minecraft-apk-windows-v0.1.0-alpha6.zip`**（9,589,022 B /
+    sha256 `59459b276273197d3871d0b14ad659bd655b91d93daa21bbb6e3ef4bdf00041d`、asset id 826008126 /
+    release id 467372326。API ダウンロードで sha256 一致を確認済み）
+    `mcpelauncher-client.exe` sha256 `a88b38e22eabcd34c3bdd8dbbc477aa6183b78d746b8d51328ed932dcd0ec5a7`（stripped, 7,882,752 B）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha6
+  - **TLS の注意（重要）**: 同梱 libcurl は Windows の証明書ストアを使えず CA バンドルの既定パスが
+    作業ディレクトリ相対でした。CA バンドルを同梱していない **alpha5 以前では https リクエストが 1 件も
+    成立しません**（`ret=77 / Problem with the SSL CA cert`）。alpha6 は `cacert.pem`（189,475 B）を exe の
+    隣に同梱し、client / MSA 双方の easy handle を `CURLOPT_CAINFO` でこのファイルを指すように修正済みです。
+    別の CA ファイルを使う場合は `MCPELAUNCHER_CA_BUNDLE` 環境変数で指定できます。
   - 実測（**出荷 zip を展開した exe** を acceptance harness `-Method print` で実行、`acc-arg-alpha6-asset2`）:
     A1-A6 **全て PASS**（A4 post-input diff=89.3%）、100 秒生存 / **AV 0 件** /
     draw 88,000 / present 5,800 / **GL error 0 件** / TLS fs base storm 0 件
@@ -157,6 +164,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     release id 467222582。API ダウンロードで sha256 一致を確認済み）
     `mcpelauncher-client.exe` sha256 `97a2e7a266a48cb11a08d51b22603fbd3f11d01878368545a7ff644b204d2c8e`（stripped, 7,652,864 B）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha5
+  - ⚠ **TLS の注意**: この版は CA バンドルを同梱していないため **https リクエストが 1 件も成立しません**
+    （`ret=77 / Problem with the SSL CA cert`）。Microsoft サインインは使えません。
+    サインインを使うなら CA バンドル入りの `v0.1.0-alpha6` 以降を選んでください。
   - E2E 実測（出荷 zip そのもの + 実 APK 1.09 GB を `apk/` へ投入し `.bat` を入力ゼロで実行、
     `MCPELAUNCHER_NOGAME=1` で起動前検証まで。§48）: cold **EXIT=0 / 16.6 s**、warm **EXIT=0 / 0.34 s**。
     空白・日本語を含むパス（`テスト 初学者 v5`）でも cold **EXIT=0 / 15.2 s**、「検証 OK」
