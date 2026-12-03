@@ -30,6 +30,9 @@ param(
     [string]$DataDir = "",
     [int]$TimeoutSec = 90,
     [int]$ClickAtSec = 28,
+    # The title screen takes a long time to appear when the machine is busy,
+    # so the button is clicked again and again until the dialog shows up.
+    [int]$ClickRetrySec = 4,
     [int]$ClickX = 27,
     [int]$ClickY = 375,
     [string]$FakeCode = "ARGTESTCODE",
@@ -60,8 +63,9 @@ try {
 }
 
 if (-not ("SignInInput" -as [type])) {
-Add-Type @'
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -154,6 +158,48 @@ public static class SignInInput {
         SetCursorPos(saved.X, saved.Y);
         return "screen(" + sx + "," + sy + ") client(" + cx + "," + cy + ")";
     }
+
+    // Locates the white "Sign In" button of the main menu.  The guest only
+    // draws that button when a profile exists, so a missing button means that
+    // the data directory holds no profile (the menu shows "Get started"
+    // instead) and that clicking the hard coded coordinates would do nothing.
+    // The button is the topmost white block in the lower left corner; the
+    // profile row below it is white as well and must not be picked.
+    public static string FindSignInButton(string path) {
+        Bitmap bmp = new Bitmap(path);
+        int xEnd = Math.Min(120, bmp.Width);
+        int top = -1, bottom = -1, left = -1, right = -1;
+        for (int y = Math.Max(0, bmp.Height - 130); y < bmp.Height - 60; y++) {
+            int run = 0, runStart = 0, rowBest = 0, rowBestStart = 0, rowBestEnd = 0;
+            for (int x = 0; x < xEnd; x++) {
+                Color c = bmp.GetPixel(x, y);
+                bool white = c.R > 185 && c.G > 185 && c.B > 185;
+                if (white) {
+                    if (run == 0) { runStart = x; }
+                    run++;
+                    if (run > rowBest) { rowBest = run; rowBestStart = runStart; rowBestEnd = x; }
+                } else {
+                    run = 0;
+                }
+            }
+            if (rowBest >= 20) {
+                if (top < 0) {
+                    top = y;
+                    left = rowBestStart;
+                    right = rowBestEnd;
+                }
+                bottom = y;
+            }
+        }
+        bmp.Dispose();
+        if (top < 0) { return null; }
+        // A button is about 20 px high; the profile row below it is white as
+        // well, so the block is cut to the height of a button.
+        if (bottom - top > 27) { bottom = top + 27; }
+        int cx = (left + right) / 2;
+        int cy = (top + bottom) / 2;
+        return cx + "," + cy;
+    }
 }
 '@
 }
@@ -183,6 +229,22 @@ function Read-RegistryValue([string]$keyPath, [string]$valueName) {
 
 if (-not (Test-Path $Exe)) { Say "SIGNIN_FAILED client executable not found: $Exe"; exit 3 }
 
+# The guest draws the "Sign In" button of the main menu only when the data
+# directory holds at least one world.  Without a world the guest shows the new
+# player menu ("Get started" / "More options"), and every click on the Sign In
+# coordinates is a silent no-op.  The check is a warning only: the run still
+# proves the menu state from the capture that is taken later.
+$worldsDir = Join-Path $DataDir "games\com.mojang\minecraftWorlds"
+$worldCount = 0
+if (Test-Path $worldsDir) {
+    $worldCount = @(Get-ChildItem -Path $worldsDir -Directory -ErrorAction SilentlyContinue).Count
+}
+if ($worldCount -eq 0) {
+    Say "WARNING the data directory has no world ($worldsDir is empty)."
+    Say "  the guest will show the new player menu ('Get started') and there is no 'Sign In' button to click;"
+    Say "  create one world in the guest first, or copy a world folder into that directory."
+}
+
 # The guest only opens the web view when its own XAL stack is alive, and the
 # guest select spin burns several cores unless POLL_REAL is set.
 $env:MCPELAUNCHER_XBL_GUEST_XAL = "1"
@@ -201,6 +263,10 @@ Say "client started pid=$pid0 exe=$Exe"
 
 $start = Get-Date
 $clicked = $false
+$clickCount = 0
+$detectTries = 0
+$failed = $false
+$lastClick = Get-Date
 $dialog = [IntPtr]::Zero
 $prefix = ""
 $triggered = $false
@@ -213,12 +279,41 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
     if ($p.HasExited) { $exitCode = $p.ExitCode; Say "client exited code=$exitCode"; break }
     $elapsed = ((Get-Date) - $start).TotalSeconds
 
-    if (-not $clicked -and $elapsed -ge $ClickAtSec) {
+    if ($dialog -eq [IntPtr]::Zero -and $elapsed -ge $ClickAtSec -and
+        ((Get-Date) - $lastClick).TotalSeconds -ge $ClickRetrySec) {
         $game = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
         if ($game -ne [IntPtr]::Zero) {
-            $sent = [SignInInput]::Click($game, $ClickX, $ClickY)
-            Say "t=$([math]::Round($elapsed,1)) clicked Sign In -> $sent"
-            $clicked = $true
+            # The button is located in a capture of the game window, because
+            # its position follows the window size and the guest only draws it
+            # when the data directory holds a profile.
+            $shotErr = ""
+            $shotPath = Join-Path $here "acc-proto-$Label.before.png"
+            $shot = [NimbusCapture]::Shot($game, $shotPath, "print", [ref]$shotErr)
+            $found = [SignInInput]::FindSignInButton($shotPath)
+            $detectTries++
+            if ($found) {
+                $parts = $found.Split(",")
+                $ClickX = [int]$parts[0]
+                $ClickY = [int]$parts[1]
+                Say "t=$([math]::Round($elapsed,1)) the 'Sign In' button is at client($ClickX,$ClickY) (capture: $shot)"
+                $sent = [SignInInput]::Click($game, $ClickX, $ClickY)
+                $clickCount++
+                $lastClick = Get-Date
+                Say "t=$([math]::Round($elapsed,1)) clicked Sign In (#$clickCount) -> $sent"
+                $clicked = $true
+            } else {
+                Say "t=$([math]::Round($elapsed,1)) the 'Sign In' button is not on screen yet (capture: $shot)"
+                $lastClick = Get-Date
+                if ($detectTries -ge 5) {
+                    Say "SIGNIN_FAILED the 'Sign In' button never appeared - the guest shows the new player menu"
+                    Say "  ('Get started' / 'More options') instead of the main menu with the Sign In button."
+                    Say "  The guest only draws that button when the data directory holds at least one"
+                    Say "  world (games/com.mojang/minecraftWorlds/<world>/level.dat).  Create one world in the"
+                    Say "  guest first, or copy a world folder into that directory, and run again."
+                    $failed = $true
+                    break
+                }
+            }
         }
     }
 
@@ -352,5 +447,6 @@ if (Test-Path $outFile) {
     }
 }
 Say "log: $logFile"
+if ($failed) { exit 5 }
 if (-not $succeeded) { exit 4 }
 exit 0
