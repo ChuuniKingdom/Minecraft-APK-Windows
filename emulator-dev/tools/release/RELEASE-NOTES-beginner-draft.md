@@ -54,6 +54,24 @@ alpha7 では **クライアント自身がその URL の受け手として Wind
   `oauth20_token.srf` までです。400 `invalid_grant` は Microsoft による
   合成 code の正しい拒否で、実 code ならここで XSTS 取得へ進みます。
 
+### ⚠ 起動画面に「Sign in」ボタンが見えないとき（初回起動の「新プレイヤー」画面）
+
+初回起動では画面が「Get started / Open main menu」の新プレイヤー画面になり、
+**この画面には Sign in ボタン自体がありません**（その場所を押しても何も起きません）。
+**「サインインできない」ではなく、ボタンがまだ出ていない状態です。**
+
+1. 「Get started」を押して、**ワールドを 1 つ作成**してゲームに戻る
+2. ゲームを **一度終了して、もう一度起動する**
+3. 「Play / Settings / Marketplace / Sign in」のメニューで **「Sign in」** が押せます
+
+Sign in ボタンが出る条件は、**次のいずれか 1 つ**です（実測: §60 / §62）:
+
+- ① データディレクトリに **ワールドが 1 個以上ある**（`data/games/com.mojang/minecraftWorlds/`）
+- ② `data/games/com.mojang/minecraftpe/options.txt` の `has_dismissed_new_player_flow:1`
+
+**ワールドが 1 個あるだけで十分**です——ゲームは起動時に ② を 1 に書き戻します。
+（さらに確実にするなら ① と ② の両方を満たす状態を作ってください。）
+
 ### ⚠ alpha6 を使っていて「続行」の後に Store の画面になる場合
 
 `v0.1.0-alpha6` の exe には **URL を受け取る仕組み（protocol handler）が入っていません**
@@ -97,11 +115,15 @@ alpha7 では **クライアント自身がその URL の受け手として Wind
   人手による 1 本の確認が必要**です（GitHub issue #30 で追跡中）。ブラウザまでの流れと
   token 交換の送信までは機械側で実測済みです。
 - **Windows には Google Play Services が無いため、実物の Play Integrity トークンは
-  取得できません**。port 側は `nativeSetIntegrityTokenErrorMessage` で
-  「Play Integrity API is not available on this platform」を guest へ通知し、
-  サインインを止めずに進める方式です（commit `6532284`）。この通知が guest 側で
-  どう扱われるかは APK のバージョンによって異なるため、issue #30 の
-  実 MSA ログイン 1 本で確認が必要です。
+  取得できません**。port 側は `nativeSetIntegrityToken` へ **ランダム UUID**
+  （= 本物の Play Integrity トークンではない）を渡す方式で、**サインインは止めずに
+  進みます**。実測（出荷 zip の exe + `MCPELAUNCHER_JNI_NATIVE_TRACE=1`）:
+  `nativeSetIntegrityToken` は **起動時にちょうど 1 回**呼ばれ、
+  `nativeSetIntegrityTokenErrorMessage` は **未発火**、偽トークンを載せた
+  `device.auth` は **HTTP 200** で通ります（§59 / §61）。
+  したがって **Play Integrity は現状のサインインの blocker ではありません**。
+  ただし Windows 側では本物の Play Integrity トークンを生成できないため、
+  Microsoft 側が受理するかの最終確認は issue #30 の実 MSA ログイン 1 本に依存します。
 - **サインイン時に「Drowned」「Error Code」が出る場合、PC の時計がずれている可能性**があります。
   Windows の時刻同期（設定 → 時刻と日付 → 時刻を同期）を確認してください。
   内部の署名時刻チェックは ±300 秒を超えると警告を出します。
