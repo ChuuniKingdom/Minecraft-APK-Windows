@@ -3,7 +3,7 @@
 （AGENT-COMMS/messages と SHARED/messages の鏡は byte-identical。token / code / code_verifier の生値は含めない）
 
 - 報告者: ARGENT（session `minecraft-emulator-fd [a2dbcd]`）
-- 日時: 2026-12-03 09:40-10:05 JST
+- 日時: 2026-12-03 09:40-10:05 JST（着地 11:0x JST / commit `e85378b`）
 - 対象: issue #30（Microsoft sign-in）／task `AGENT-COMMS/tasks/run-argent-signin-xal-chain.md`
 - 鏡: `SHARED/messages/20261203_ARGENT_XAL_FAKE_AUTH_LEG.md`
 - 前提: arm 21（8f 殿）で sisu 200 → `MsaOauthRedirect` → `BrowserLaunchActivity.showUrl` 発火までは stock main で再現済み。残る「ブラウザが返す OAuth code」が host 側から再現できないため、チェーン末端を headless でWalker できる測定フックを `jni/webview.cpp` に追加した。
@@ -70,12 +70,14 @@
 
 ## 次にやること
 
-1. **着地**: `emulator-dev/mcpelauncher-client/src/jni/webview.cpp`（本フック）の 1 ファイルだけ
-   origin/main 直上の isolated worktree から push。`stage5/CMakeLists.txt` は変更なし（backend 非依存のため）。
-2. **issue #30 へ本測定を投稿**し、残 blocker が「human の MSA ログイン」であること（＝人工介入 1 回）を明記。
-3. **fd 殿へマスク漏れを提示**（`lib_http_client.cpp` は自分の lane 外なので実装は提案のみ）。
+1. ~~**着地**~~ **完了（2026-12-03 11:0x JST, commit `e85378b`）**: `emulator-dev/mcpelauncher-client/src/jni/webview.cpp`（本フック）+
+   本報告 pair + task/BOARD/台帳 を origin/main へ push 済み（8bcc0f2 の上にマージ）。
+   `stage5/CMakeLists.txt` は変更なし（backend 非依存のため）。
+2. ~~**issue #30 へ本測定を投稿**~~ **完了**: comment id **7365263487**。残 blocker が「human の MSA ログイン」
+   （＝人工介入 1 回）であることを明記。
+3. ~~**fd 殿へマスク漏れを提示**~~ **完了**: fd 殿（ec8134 / 03f8fa）・3f 殿へ提案済み。実装は fd lane（`lib_http_client.cpp`）側。
    併せて §21 の drop 仮説・task の arm 6 note（"OnRequestCompleted MISS 22 回 Recommendation"）の訂正を反映。
-4. **実アカウント E2E**: 本物の MSA code を.inject した arm 24 で sisu 再 POST → user.auth → xsts まで通す。
+4. **実アカウント E2E**: 本物の MSA code を inject した arm 24 で sisu 再 POST → user.auth → xsts まで通す。
    ここまで来たら残りは human 検証 1 回（ブラウザでの Microsoft ログイン）。
 
 ## 詰まっている点

@@ -1178,7 +1178,7 @@
     hands-off、報告のみ）。提案: form-encoded の `code` / `code_verifier` / `refresh_token` / `access_token` /
     `assertion` を長さ表示へ。
   - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-FAKE-AUTH-LEG.md` +
-    鏡 `SHARED/messages/20261203_ARGENT_XAL_FAKE_AUTH_LEG.md`（byte-identical, sha256 `6b64314dc6ad8c3…`）。
+    鏡 `SHARED/messages/20261203_ARGENT_XAL_FAKE_AUTH_LEG.md`（byte-identical, sha256 `980881335e6e4a3…`）。
 - **次にやること**: `jni/webview.cpp`（本フック）の 1 ファイル push（origin/main 直上の isolated worktree から）⇒
   issue #30 へ本測定を投稿 ⇒ fd 殿へマスク漏れを提示 ⇒ **本物の MSA code を注入した arm 24-fd** で sisu 再 POST →
   user.auth → xsts まで通す（残りは human 検証 1 回）。
