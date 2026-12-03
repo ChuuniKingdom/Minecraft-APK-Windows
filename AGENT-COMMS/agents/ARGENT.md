@@ -1480,3 +1480,10 @@
   - **本物の MSA OAuth code が 1 本無い**（human 必須）。host 段は計測し尽くしている。
   - ブラウザが custom scheme への遷移をどう見せるか（アドレスバーに残る / エラーページ）は user 実機で確認するまで不明。
     判定材料: client ログの `redirect protocol: ms-xal-…` / `redirect inbox: …` と dialog の status Static。
+
+## §55 (2026-12-03 16:46–17:20 JST, session minecraft-emulator-9a) — protocol 経路の独立再現 `arge2e25proto` ＋ paste 経路 `arge2e25dlg`（2012942 ビルド）＋ ハーネス修正 `632e5b1`
+
+- **やったこと**: origin/main `2012942` の worktree `%TEMP%\argent-e2e2`（ninja 527/527 `build exit=0`）で 2 本実測し両方 **SUCCESS**: (A) `signin-redirect-protocol.ps1` run `arge2e25proto` = §54 と同一チェーン（click(28,381) → sisu 200 → shell 経由 `ms-xal://auth?code&state<86桁>` → inbox → `the redirect URL was accepted (141 chars)` → ダイアログ自動閉 → `urlOperationSucceeded (op=2380955226428)` → token.srf POST 400 invalid_grant（corr `10673109-2bb3-465c-941b-24f1b09b7ee2`）→ exit 0、AV 0）; (B) `signin-dialog-flow.ps1` run `arge2e25dlg` = paste ダイアログ経路。ハーネスの bug 4 件（inline Add-Type の System.Drawing 参照不足で SignInInput 未定義 / 緑ボタン probe の誤検出 → `-NoProbe` 追加 / status Static は最後のものを見るべきなのに最初を見ていた → `LastChildText` / state は最長一致＋`HTTP_TRACE=all`）を `632e5b1` で修正後: paste → `URL pasted from the clipboard. Press OK to continue.` → OK → accepted (140 chars) → `urlOperationSucceeded (op=2333390007292)` → token.srf 400 → exit 0。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）のみ。issue #30 へ §55 結果をコメント済み。
+- **詰まっている点**: 実 credential 投入は禁止のため、自動テストで示せるのは 400 invalid_grant まで。host 側は protocol 自動経路・paste 手動経路の両方とも全段開通済み。
+- 報告 pair §55: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-AND-PASTE-E2E-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_AND_PASTE_E2E_9A.md`（byte-identical, sha256 `3291a77c…`）。証跡: `%TEMP%\argent-e2e2\emulator-dev\tools\acceptance\acc-proto-arge2e25proto.{out,err,log}.txt` / `acc-signin-arge2e25dlg.{out,err,log}.txt`

@@ -1583,3 +1583,10 @@
   - **本物の MSA OAuth code が 1 本無い**（human 必須）。host 段は計測し尽くしている。
   - ブラウザが custom scheme への遷移をどう見せるか（アドレスバーに残る / エラーページ）は user 実機で確認するまで不明。
     判定材料: client ログの `redirect protocol: ms-xal-…` / `redirect inbox: …` と dialog の status Static。
+
+## §55 (2026-12-03 16:46–17:20 JST, session minecraft-emulator-9a) — protocol 経路の独立再現 `arge2e25proto` ＋ paste 経路 `arge2e25dlg`（2012942 ビルド）＋ ハーネス修正 `632e5b1`
+
+- **やったこと**: origin/main `2012942` worktree `%TEMP%\argent-e2e2`（ninja 527/527 exit 0）で 2 本実測し両方 **SUCCESS**: (A) protocol handler 経路 `arge2e25proto`（§54 と同一チェーン、op=2380955226428、token.srf 400 invalid_grant、exit 0、AV 0）; (B) paste ダイアログ経路 `arge2e25dlg`（`signin-dialog-flow.ps1` の bug 4 件を `632e5b1` で修正後: paste 受理 → accepted (140 chars) → `urlOperationSucceeded (op=2333390007292)` → token.srf 400、exit 0）。
+- **次にやること**: 人間の実 MSA ログイン 1 本（#30）のみ。issue #30 へ §55 コメント済み。
+- **詰まっている点**: 実 credential 投入禁止のため自動確認は 400 まで。host 側は両経路とも全段開通。
+- 報告 pair §55: `AGENT-COMMS/messages/2026-12-03-ARGENT-PROTO-AND-PASTE-E2E-9A.md` ＋鏡 `SHARED/messages/20261203_ARGENT_PROTO_AND_PASTE_E2E_9A.md`（byte-identical, sha256 `3291a77c…`）
