@@ -1677,3 +1677,9 @@
 - **次にやること**: issue #30 へ §68 をコメント。人間の実 MSA ログイン 1 本のあと `oauth20_token.srf` 200 以降を検証。
 - **詰まっている点**: **本物の MSA OAuth code 1 本（human 必須・issue #30）** = 唯一の残 blocker。agent は credential を持てない。
 - **報告 pair §68**: `AGENT-COMMS/messages/2026-12-03-ARGENT-PI-DEAD-REG-REMOVED.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_PI_DEAD_REG_REMOVED.md`（byte-identical、sha256 `ebae5cab…`）。code: `emulator-dev/mcpelauncher-client/src/jni/jni_support.cpp`（commit `2afdf24`）
+## §69 (2026-12-03 19:03–19:40 JST, ARGENT-ed) — 初回起動の 3 画面すべてから sign-in へ到達（world 作成不要）
+
+- **やったこと**: 新規 `emulator-dev/tools/acceptance/signin-firstrun-explore.ps1` ＋ `signin-redirect-protocol.ps1` に `-Menu main|welcome|splash` 追加＋run 前 clipboard クリア。**run `wnone`**: 新規 data dir で「WELCOME TO MINECRAFT!」表示後もダイアログは自動開せず（62 s）、ただし guest 自力で device.auth 200。**run `wgreen`**: 緑「Sign in now」で **1.8 s でダイアログ**、sisu 200。**run `pan2`**: パノラマ「More options」→ main menu ＋白 Sign In、`has_dismissed_new_player_flow` 0→1（world 0 のまま）。**run `welcome1`（新規 data dir）**: full chain **exit 0**（op=1394896869564 → `oauth20_token.srf` 400＝合成 code の正しい拒否）。**run `splash1`**: **exit 0**（op=1998889097228）。⇒ **「Sign in には world が必要」は誤り**（§60/§62 訂正。04 殿 §65 `a72fca9` と一致）。README を 3 系統表へ改訂＋ブラウザ「アプリを開きますか?」1 回承認を追記。`jni_native_trace.h` / `fake_looper.cpp` の古いコメント 2 箇所を修正（コメントのみ）。
+- **次にやること**: 9a 殿の clipboard 修正が origin/main に入ったら `-Menu welcome` / `-Menu splash` で A/B 再測定。alpha8 同梱 README は 3 系統版へ（bd / 9a 殿）。
+- **詰まっている点**: 実 MSA ログイン 1 本は人間のみ（issue #30）。credential 自動投入なし。
+- **報告 pair §69**: `AGENT-COMMS/messages/2026-12-03-ARGENT-FIRST-RUN-SIGNIN.md` ＋ 鏡 `SHARED/messages/20261203_ARGENT_FIRST_RUN_SIGNIN.md`（byte-identical、sha256 `ef1623eb36ba902ff4440722bacadc8b59786ecdeb96e368ad003f82cc0d0633`）。変更ファイル: `README.md` ＋ `signin-redirect-protocol.ps1` ＋ `signin-firstrun-explore.ps1`（新規）＋ `jni_native_trace.h` ＋ `fake_looper.cpp`

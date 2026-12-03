@@ -35,6 +35,15 @@ param(
     [int]$ClickRetrySec = 4,
     [int]$ClickX = 27,
     [int]$ClickY = 375,
+    # Which screen carries the sign in entry point:
+    #   main    - the main menu, the white "Sign In" button (default)
+    #   welcome - the first run screen "WELCOME TO MINECRAFT!" of a fresh
+    #             data directory, the green "Sign in now" button
+    #   splash  - the panorama screen of a used data directory, the white
+    #             "More options" label; that click opens the main menu,
+    #             where the white "Sign In" button is then found
+    [ValidateSet("main", "welcome", "splash")]
+    [string]$Menu = "main",
     [string]$FakeCode = "ARGTESTCODE",
     # The scheme handler is looked up in the registry before the redirect is
     # triggered: without a handler the shell shows an app picker, which would
@@ -200,6 +209,103 @@ public static class SignInInput {
         int cy = (top + bottom) / 2;
         return cx + "," + cy;
     }
+
+    // The green "Sign in now" button of the first run screen "WELCOME TO
+    // MINECRAFT!".  Its fill is a dark green (60,133,39); the panorama has
+    // green leaves as well, so the button is the row with many green pixels
+    // on the right half of the screen.  Returns "x0,y0,x1,y1".
+    public static string FindGreenButton(string path) {
+        Bitmap bmp = new Bitmap(path);
+        int xFrom = Math.Min(380, bmp.Width - 1);
+        int xTo = Math.Min(700, bmp.Width - 1);
+        int top = -1, bottom = -1, left = -1, right = -1;
+        for (int y = 0; y < bmp.Height; y++) {
+            int count = 0, first = -1, last = -1;
+            for (int x = xFrom; x <= xTo; x++) {
+                Color c = bmp.GetPixel(x, y);
+                if (c.G > 110 && c.G < 160 && c.R < 90 && c.B < 70) {
+                    count++;
+                    if (first < 0) { first = x; }
+                    last = x;
+                }
+            }
+            if (count >= 100) {
+                if (top < 0) { top = y; left = first; right = last; }
+                bottom = y;
+            }
+        }
+        bmp.Dispose();
+        if (top < 0) { return null; }
+        return left + "," + top + "," + right + "," + bottom;
+    }
+
+    // The white "More options" label of the panorama screen.  The light
+    // "Get started" button above it is found first, the label is the densest
+    // white band below that button.  Returns "cx,cy".
+    public static string FindSplashLabel(string path) {
+        Bitmap bmp = new Bitmap(path);
+        int xFrom = Math.Min(150, bmp.Width - 1);
+        int xTo = Math.Min(560, bmp.Width - 1);
+        int buttonTop = -1, buttonBottom = -1, buttonLeft = -1, buttonRight = -1;
+        for (int y = 200; y < Math.Min(360, bmp.Height); y++) {
+            int run = 0, runStart = 0, best = 0, bestStart = 0, bestEnd = 0;
+            for (int x = xFrom; x <= xTo; x++) {
+                Color c = bmp.GetPixel(x, y);
+                bool light = c.R > 185 && c.G > 185 && c.B > 185;
+                if (light) {
+                    if (run == 0) { runStart = x; }
+                    run++;
+                    if (run > best) { best = run; bestStart = runStart; bestEnd = x; }
+                } else {
+                    run = 0;
+                }
+            }
+            if (best >= 100) {
+                if (buttonTop < 0) { buttonTop = y; buttonLeft = bestStart; buttonRight = bestEnd; }
+                buttonBottom = y;
+            }
+        }
+        if (buttonTop < 0) { bmp.Dispose(); return null; }
+        int bandTop = -1, bandBottom = -1, bandCount = 0;
+        int bestCount = 0, bestTop = -1, bestBottom = -1;
+        for (int y = buttonBottom + 4; y < Math.Min(buttonBottom + 70, bmp.Height); y++) {
+            int count = 0, first = -1, last = -1;
+            for (int x = buttonLeft - 40; x <= buttonRight + 40 && x < bmp.Width; x++) {
+                if (x < 0) { continue; }
+                Color c = bmp.GetPixel(x, y);
+                if (c.R > 185 && c.G > 185 && c.B > 185) {
+                    count++;
+                    if (first < 0) { first = x; }
+                    last = x;
+                }
+            }
+            if (count >= 6 && count <= 120) {
+                if (bandTop < 0) { bandTop = y; bandCount = 0; }
+                bandBottom = y;
+                bandCount += count;
+                if (bandCount > bestCount) { bestCount = bandCount; bestTop = bandTop; bestBottom = bandBottom; }
+            } else {
+                bandTop = -1; bandBottom = -1; bandCount = 0;
+            }
+        }
+        if (bestTop < 0) { bmp.Dispose(); return null; }
+        int sumX = 0, n = 0;
+        for (int y = bestTop; y <= bestBottom; y++) {
+            int first = -1, last = -1;
+            for (int x = buttonLeft - 40; x <= buttonRight + 40 && x < bmp.Width; x++) {
+                if (x < 0) { continue; }
+                Color c = bmp.GetPixel(x, y);
+                if (c.R > 185 && c.G > 185 && c.B > 185) {
+                    if (first < 0) { first = x; }
+                    last = x;
+                }
+            }
+            if (first >= 0) { sumX += (first + last) / 2; n++; }
+        }
+        bmp.Dispose();
+        if (n == 0) { return null; }
+        return (sumX / n) + "," + ((bestTop + bestBottom) / 2);
+    }
 }
 '@
 }
@@ -240,10 +346,29 @@ if (Test-Path $worldsDir) {
     $worldCount = @(Get-ChildItem -Path $worldsDir -Directory -ErrorAction SilentlyContinue).Count
 }
 if ($worldCount -eq 0) {
-    Say "WARNING the data directory has no world ($worldsDir is empty)."
-    Say "  the guest shows the new player menu ('Get started') and there is no 'Sign In' button to click"
-    Say "  unless the new player flow was already dismissed (has_dismissed_new_player_flow:1);"
-    Say "  create one world in the guest first, or copy a world folder into that directory."
+    if ($Menu -eq "welcome") {
+        Say "NOTE the data directory has no world; the guest shows the first run screen"
+        Say "  'WELCOME TO MINECRAFT!' with the green 'Sign in now' button."
+    } elseif ($Menu -eq "splash") {
+        Say "NOTE the data directory has no world; the guest shows the panorama screen"
+        Say "  ('Get started' / 'More options').  'More options' opens the main menu."
+    } else {
+        Say "WARNING the data directory has no world ($worldsDir is empty)."
+        Say "  the guest shows the new player menu ('Get started') and there is no 'Sign In' button to click"
+        Say "  unless the new player flow was already dismissed (has_dismissed_new_player_flow:1);"
+        Say "  create one world in the guest first, or copy a world folder into that directory."
+    }
+}
+
+# The sign in dialog fills its edit box with any clipboard value that contains
+# the redirect prefix, so a URL of an earlier run would be picked up instead of
+# the URL of this run.  The clipboard is cleared before the client starts.
+try {
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+    [System.Windows.Forms.Clipboard]::Clear()
+    Say "clipboard cleared"
+} catch {
+    Say "WARNING the clipboard could not be cleared: $($_.Exception.Message)"
 }
 
 # The guest only opens the web view when its own XAL stack is alive, and the
@@ -264,6 +389,7 @@ Say "client started pid=$pid0 exe=$Exe"
 
 $start = Get-Date
 $clicked = $false
+$moreOptionsClicked = $false
 $clickCount = 0
 $detectTries = 0
 $failed = $false
@@ -290,27 +416,54 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
             $shotErr = ""
             $shotPath = Join-Path $here "acc-proto-$Label.before.png"
             $shot = [NimbusCapture]::Shot($game, $shotPath, "print", [ref]$shotErr)
-            $found = [SignInInput]::FindSignInButton($shotPath)
+            $found = ""
+            $what = "the 'Sign In' button"
+            if ($Menu -eq "splash" -and -not $moreOptionsClicked) {
+                # The panorama screen has no sign in button; "More options"
+                # opens the main menu, where the sign in button is.
+                $found = [SignInInput]::FindSplashLabel($shotPath)
+                $what = "the 'More options' label"
+            } elseif ($Menu -eq "welcome") {
+                $green = [SignInInput]::FindGreenButton($shotPath)
+                if ($green) {
+                    $g = $green.Split(",")
+                    $found = [string][int]((([int]$g[0] + [int]$g[2]) / 2)) + "," + [string][int]((([int]$g[1] + [int]$g[3]) / 2))
+                }
+                $what = "the green 'Sign in now' button"
+            } else {
+                $found = [SignInInput]::FindSignInButton($shotPath)
+            }
             $detectTries++
             if ($found) {
                 $parts = $found.Split(",")
                 $ClickX = [int]$parts[0]
                 $ClickY = [int]$parts[1]
-                Say "t=$([math]::Round($elapsed,1)) the 'Sign In' button is at client($ClickX,$ClickY) (capture: $shot)"
+                Say "t=$([math]::Round($elapsed,1)) $what is at client($ClickX,$ClickY) (capture: $shot)"
                 $sent = [SignInInput]::Click($game, $ClickX, $ClickY)
                 $clickCount++
                 $lastClick = Get-Date
-                Say "t=$([math]::Round($elapsed,1)) clicked Sign In (#$clickCount) -> $sent"
+                Say "t=$([math]::Round($elapsed,1)) clicked $what (#$clickCount) -> $sent"
                 $clicked = $true
+                if ($Menu -eq "splash" -and -not $moreOptionsClicked) {
+                    $moreOptionsClicked = $true
+                    # The main menu with the sign in button follows; look for
+                    # it in the next round.
+                    $detectTries = 0
+                    $lastClick = (Get-Date).AddSeconds(-$ClickRetrySec)
+                }
             } else {
-                Say "t=$([math]::Round($elapsed,1)) the 'Sign In' button is not on screen yet (capture: $shot)"
+                Say "t=$([math]::Round($elapsed,1)) $what is not on screen yet (capture: $shot)"
                 $lastClick = Get-Date
                 if ($detectTries -ge 5) {
-                    Say "SIGNIN_FAILED the 'Sign In' button never appeared - the guest shows the new player menu"
-                    Say "  ('Get started' / 'More options') instead of the main menu with the Sign In button."
-                    Say "  The guest only draws that button when the data directory holds at least one"
-                    Say "  world (games/com.mojang/minecraftWorlds/<world>/level.dat).  Create one world in the"
-                    Say "  guest first, or copy a world folder into that directory, and run again."
+                    Say "SIGNIN_FAILED $what never appeared (menu '$Menu')"
+                    if ($Menu -eq "main") {
+                        Say "  the guest shows the new player menu ('Get started' / 'More options') instead of"
+                        Say "  the main menu with the Sign In button.  Use -Menu welcome (fresh data directory,"
+                        Say "  the green 'Sign in now' button) or -Menu splash (the 'More options' label), or"
+                        Say "  create one world in the guest first."
+                    } else {
+                        Say "  the screen of the data directory does not match the menu '$Menu'."
+                    }
                     $failed = $true
                     break
                 }

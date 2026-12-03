@@ -872,19 +872,24 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
 
 手順（`Minecraft-Windows.bat` から起動した画面）:
 
-1. 起動画面の **Sign in** を選ぶ
-   （**Sign in ボタンが描画される条件は、次のいずれか 1 つが成り立つとき**です:
-   ① データディレクトリに world が 1 個以上ある（`games/com.mojang/minecraftWorlds/<world>/level.dat`）、
-   ② `options.txt` の `has_dismissed_new_player_flow:1`（新規プレイヤー flow を消化済み）。
-   特に **world があるだけで十分**です——guest は起動時にこのフラグを 1 に書き戻します。
-   详见下の「起動画面が 2 系統あります」の項）
+1. **起動画面は 3 種類あります。どれでも sign-in へ入れます（world を作る必要はありません）**
+   - **「WELCOME TO MINECRAFT!」（新規インストール直後の初回画面）**:
+     緑色の **「Sign in now」** を押す → そのまま sign-in ダイアログが開きます
+   - **「Get started / More options」（パノラマ画面）**:
+     **「More options」** を押す → main menu が出て、左下の白い **「Sign in」** を押す
+     （この操作で `options.txt` の `has_dismissed_new_player_flow` が 1 になります）
+   - **main menu「Play / Settings / Realms / Marketplace」（画面左下に白い Sign in）**:
+     左下の **「Sign in」** を押す
 2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
    （同意画面が出たら「続行」）
+   ※ Chromium などのブラウザは外部プロトコルの起動時に確認を出すので、
+   **「このアプリを開きますか?」の「はい」を 1 回押す**必要があります
+   （押さないとブラウザのアドレスバーに止まったままです）
 3. ブラウザが `ms-xal-0000000048183522://auth?code=...&state=...` に戻そうとしたら、
    **alpha7 以降はそのまま OK**（ダイアログが自動で受理して閉じます。コピペは不要）
 4. 自動で取り込まれなかった場合だけ、アドレス欄の **URL 全体**をコピーして、
    表示されるダイアログに貼り付け **OK** を押す
-   （クリップボードに URL があると自動で読み取って「Press OK to continue」と出ます）
+   （ダイアログがクリップボードから URL を自動で見つけることがあります）
 
 - `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却し、
   token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
@@ -894,19 +899,19 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
   `v0.1.0-alpha6` 以降の zip には同梱されていますが、`cacert.pem` がない配置では
   https リクエストがすべて `ret=77 / Problem with the SSL CA cert` で失敗し、
   サインインは原因不明のまま止まります（`MCPELAUNCHER_CA_BUNDLE` で別の CA ファイルを指定することもできます）。
-- 起動画面が 2 系統あります。**(A)**「Play / Settings / Marketplace / Sign in」が出る
-  main menu から sign-in へ入れます。**(B)**「Get started / Open main menu」が出る画面は
-  sign-in なしでそのままプレイできます。
-  **この 2 系統の違いは、次の 2 つの条件のどちらかが成り立つかで決まります**
-  （実測: §60 / §62 / `AGENT-COMMS/messages/2026-12-03-ARGENT-SIGNIN-WORLD-GATE.md`）:
-  ① データディレクトリに world が 1 個以上ある
-  ② `options.txt` の `has_dismissed_new_player_flow:1`（新規プレイヤー flow を消化済み）
-  両方が無いときだけ guest は新プレイヤーメニュー（B）を出し、その画面には
-  **Sign in ボタン自体がありません**（その位置にクリックしても何も起きません）。
-  **world が 1 個でもあれば（①だけで）Sign in ボタンが出ます**——guest は起動時に
-  `has_dismissed_new_player_flow` を 1 に書き戻すためです。したがって
-  **新規インストールで sign-in へ進みたい場合は、まず（B）で world を 1 個作ってください**。
-  作れば以後そのデータディレクトリでは（A）が出て Sign in ボタンが現れます。
+- **起動画面の 3 系統と sign-in への入口**（実測: §60 / §62 / §65（04 殿 `a72fca9`）/ §69、
+  `AGENT-COMMS/messages/2026-12-03-ARGENT-AB-GATE-MATRIX.md` /
+  `AGENT-COMMS/messages/2026-12-03-ARGENT-FIRST-RUN-SIGNIN.md`）:
+  | 画面 | 条件 | sign-in への入口 |
+  |---|---|---|
+  | **WELCOME TO MINECRAFT!** | 新規インストール直後（データディレクトリが空） | 緑色の **「Sign in now」** |
+  | **パノラマ（Get started / More options）** | 一度でも起動済み・world 0 個・flag 0 | **「More options」** → main menu → 白い **「Sign in」** |
+  | **main menu（Play / Settings / …）** | world が 1 個以上、または `has_dismissed_new_player_flow:1` | 左下の白い **「Sign in」** |
+  - つまり **「Sign in ボタンが出る条件」は world の有無ではありません**。
+    パノラマ画面でも **「More options」** を 1 回押すだけで sign-in へ入れます
+    （このとき `has_dismissed_new_player_flow` が 0 → 1 になります。実測: §69）。
+  - world が 1 個あると、起動時に guest が `has_dismissed_new_player_flow` を 1 に書き戻します
+    （これが §60 の「world があれば (A) が出る」の実体です）。
 - 環境変数で旧挙動（`XalInitialize` の stub）へ戻す必要时は
   `MCPELAUNCHER_XBL_STUB_XAL=1`（または `MCPELAUNCHER_XBL_GUEST_XAL=0`）です。
   未設定または `MCPELAUNCHER_XBL_GUEST_XAL=1` が既定（= guest 自身の XAL スタック）。
