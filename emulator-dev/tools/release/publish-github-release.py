@@ -182,6 +182,14 @@ def main():
         print("created release %d" % release["id"])
     else:
         print("reusing release %d" % release["id"])
+        # keep the published name and body in sync with the files we were given
+        patch = json.dumps({"name": args.name, "body": body}, ensure_ascii=False).encode("utf-8")
+        updated = json.loads(
+            gh.api("PATCH", "/releases/%d" % release["id"], data=patch,
+                   extra_headers={"Content-Type": "application/json"}).decode("utf-8")
+        )
+        release = updated
+        print("updated the release name and body")
 
     # drop a stale asset with the same name (GitHub refuses duplicates)
     for asset in release.get("assets", []):
