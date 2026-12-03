@@ -1,5 +1,7 @@
 #include "xal_webview_win32.h"
 
+#include "xal_redirect.h"
+
 #ifdef _WIN32
 
 #include <windows.h>
@@ -8,7 +10,9 @@
 #include <log.h>
 
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -71,11 +75,19 @@ constexpr int kIdPaste = 1001;
 constexpr int kIdOk = 1002;
 constexpr int kIdCancel = 1003;
 
-constexpr int kDialogWidth = 700;
-constexpr int kDialogHeight = 300;
+constexpr int kDialogWidth = 900;
+constexpr int kDialogHeight = 400;
+constexpr UINT kRedirectMessage = WM_APP + 0x4a;
+
+std::mutex g_dialogMutex;
+HWND g_activeDialog = nullptr;
+std::string g_activePrefix;
+std::string g_pendingRedirect;
 
 struct DialogState {
     std::wstring prefix;
+    std::string inbox;
+    std::string scheme;
     HWND edit = nullptr;
     HWND status = nullptr;
     bool accepted = false;
@@ -150,27 +162,28 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 
             const wchar_t* instructions =
                     L"A Microsoft sign-in page was opened in your default browser.\r\n"
-                    L"Finish the sign-in there. The browser will end up on a page whose address starts with:\r\n"
-                    L"%s\r\n"
-                    L"Copy that address (Ctrl+C in the browser) and paste it below (Ctrl+V).";
+                    L"Finish the sign-in there (sign in, then press Continue on the confirmation page).\r\n\r\n"
+                    L"The browser then goes to an address that starts with:\r\n"
+                    L"%s\r\n\r\n"
+                    L"Windows is set up to hand that address back to this program automatically. If the browser asks\r\n"
+                    L"whether it may open this program, allow it. If it does not return automatically, copy the full\r\n"
+                    L"address from the browser's address bar (an error page there is normal) and paste it below.";
             std::wstring instructionText = instructions;
             size_t prefixPos = instructionText.find(L"%s");
             if(prefixPos != std::wstring::npos) {
-                instructionText.replace(prefixPos, 2, state->prefix);
+                instructionText.replace(prefixPos, 2, toWide(state->scheme));
             }
-            // The instruction text needs four lines; the label is given enough
-            // room for them, otherwise the last line is clipped by the edit
-            // control below it.
-            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 16, 10, kDialogWidth - 32, 78, 0);
+            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 16, 10, kDialogWidth - 32, 240, 0);
             (void) label;
 
-            state->edit = makeControl(L"EDIT", L"", ES_AUTOHSCROLL, 16, 92, kDialogWidth - 32, 26, 0);
+            state->edit = makeControl(L"EDIT", L"", ES_AUTOHSCROLL, 16, 258, kDialogWidth - 32, 26, 0);
 
-            state->status = makeControl(L"STATIC", L"Waiting for the final URL...", 0, 16, 126, kDialogWidth - 32, 30, 0);
+            state->status = makeControl(L"STATIC", L"Waiting for the sign-in page to return...", 0, 16, 292,
+                                        kDialogWidth - 32, 30, 0);
 
-            makeControl(L"BUTTON", L"Paste from clipboard", BS_PUSHBUTTON, 16, 160, 180, 30, kIdPaste);
-            makeControl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON, kDialogWidth - 250, 160, 110, 30, kIdOk);
-            makeControl(L"BUTTON", L"Cancel", BS_PUSHBUTTON, kDialogWidth - 130, 160, 110, 30, kIdCancel);
+            makeControl(L"BUTTON", L"Paste from clipboard", BS_PUSHBUTTON, 16, 344, 180, 30, kIdPaste);
+            makeControl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON, kDialogWidth - 250, 344, 110, 30, kIdOk);
+            makeControl(L"BUTTON", L"Cancel", BS_PUSHBUTTON, kDialogWidth - 130, 344, 110, 30, kIdCancel);
 
             SetTimer(hwnd, kClipboardTimer, 500, nullptr);
             SetFocus(state->edit);
@@ -216,8 +229,38 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             }
             break;
         }
+        case kRedirectMessage: {
+            if(!state) {
+                return 0;
+            }
+            std::string redirect;
+            {
+                std::lock_guard<std::mutex> lock(g_dialogMutex);
+                if(g_activeDialog != hwnd) {
+                    return 0;
+                }
+                redirect.swap(g_pendingRedirect);
+            }
+            if(!redirect.empty() && XalWebViewWindows::isAcceptableUrl(redirect, fromWide(state->prefix))) {
+                state->result = std::move(redirect);
+                state->accepted = true;
+                XalRedirect::removeInbox(state->inbox);
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
         case WM_TIMER: {
             if(state && wparam == kClipboardTimer) {
+                std::string redirect = XalRedirect::readInbox(state->inbox);
+                if(!redirect.empty()) {
+                    if(XalWebViewWindows::isAcceptableUrl(redirect, fromWide(state->prefix))) {
+                        if(XalWebViewWindows::submitRedirectUrl(redirect)) {
+                            return 0;
+                        }
+                    } else {
+                        Log::warn("XalWebViewWin32", "ignored an inbox URL that did not match the active redirect prefix");
+                    }
+                }
                 std::string text = trimUrl(readClipboardText());
                 if(!text.empty() && XalWebViewWindows::isAcceptableUrl(text, fromWide(state->prefix))) {
                     std::wstring current = readEditText(state->edit);
@@ -237,6 +280,14 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             return 0;
         }
         case WM_DESTROY: {
+            {
+                std::lock_guard<std::mutex> lock(g_dialogMutex);
+                if(g_activeDialog == hwnd) {
+                    g_activeDialog = nullptr;
+                    g_activePrefix.clear();
+                    g_pendingRedirect.clear();
+                }
+            }
             KillTimer(hwnd, kClipboardTimer);
             // Do not call PostQuitMessage here: show() may run on the game's
             // main thread, and a thread-wide WM_QUIT would terminate the
@@ -280,6 +331,23 @@ bool XalWebViewWindows::openInDefaultBrowser(const std::string& url) {
     return (INT_PTR) result > 32;
 }
 
+bool XalWebViewWindows::submitRedirectUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(g_dialogMutex);
+    if(!g_activeDialog || !isAcceptableUrl(url, g_activePrefix) || !g_pendingRedirect.empty()) {
+        return false;
+    }
+    std::string normalized = normalizeUrl(url, g_activePrefix);
+    if(normalized.empty() || !isAcceptableUrl(normalized, g_activePrefix)) {
+        return false;
+    }
+    g_pendingRedirect = std::move(normalized);
+    if(!PostMessageW(g_activeDialog, kRedirectMessage, 0, 0)) {
+        g_pendingRedirect.clear();
+        return false;
+    }
+    return true;
+}
+
 std::string XalWebViewWindows::show(std::string starturl, std::string endurlprefix) {
     // The sign-in URL carries the OAuth parameters of the authorize request
     // (client id, code challenge, redirect uri).  They are not secrets, but
@@ -287,13 +355,6 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
     Log::info("XalWebViewWin32", "opening the sign-in page in the default browser: %s%s",
               starturl.substr(0, 120).c_str(), starturl.size() > 120 ? "..." : "");
     Log::info("XalWebViewWin32", "waiting for a redirect URL that starts with: %s", endurlprefix.c_str());
-
-    if(!openInDefaultBrowser(starturl)) {
-        MessageBoxW(nullptr, L"The sign-in page could not be opened in a browser.", L"Microsoft sign-in",
-                    MB_OK | MB_ICONERROR);
-        Log::error("XalWebViewWin32", "the default browser refused the sign-in URL");
-        return std::string();
-    }
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
 
@@ -311,6 +372,11 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
 
     DialogState state;
     state.prefix = toWide(endurlprefix);
+    state.scheme = XalRedirect::schemeOf(endurlprefix);
+    state.inbox = XalRedirect::createInboxPath();
+    bool schemeRegistered = false;
+    Log::info("XalWebViewWin32", "redirect protocol: %s", state.scheme.c_str());
+    Log::info("XalWebViewWin32", "redirect inbox: %s", state.inbox.c_str());
 
     RECT workArea = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
@@ -332,6 +398,45 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, x, y,
                                 rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, &state);
     if(!hwnd) {
+        XalRedirect::removeInbox(state.inbox);
+        if(schemeRegistered) XalRedirect::unregisterScheme(state.scheme);
+        return std::string();
+    }
+
+    bool anotherDialogActive = false;
+    {
+        std::lock_guard<std::mutex> lock(g_dialogMutex);
+        anotherDialogActive = g_activeDialog != nullptr;
+        if(!anotherDialogActive) {
+            g_activeDialog = hwnd;
+            g_activePrefix = endurlprefix;
+            g_pendingRedirect.clear();
+        }
+    }
+    if(anotherDialogActive) {
+        DestroyWindow(hwnd);
+        XalRedirect::removeInbox(state.inbox);
+        Log::warn("XalWebViewWin32", "another sign-in dialog is already active");
+        return std::string();
+    }
+
+    if(!state.scheme.empty() && !state.inbox.empty()) {
+        std::string command = XalRedirect::buildCommand(state.scheme, state.inbox);
+        schemeRegistered = XalRedirect::registerScheme(state.scheme, command);
+        if(!schemeRegistered) {
+            Log::warn("XalWebViewWin32", "could not register redirect protocol %s", state.scheme.c_str());
+        }
+    }
+
+    // Activate the receiver before launching the browser so an immediate
+    // custom-scheme callback cannot race ahead of the dialog registration.
+    if(!openInDefaultBrowser(starturl)) {
+        DestroyWindow(hwnd);
+        XalRedirect::removeInbox(state.inbox);
+        if(schemeRegistered) XalRedirect::unregisterScheme(state.scheme);
+        MessageBoxW(nullptr, L"The sign-in page could not be opened in a browser.", L"Microsoft sign-in",
+                    MB_OK | MB_ICONERROR);
+        Log::error("XalWebViewWin32", "the default browser refused the sign-in URL");
         return std::string();
     }
 
@@ -353,6 +458,8 @@ std::string XalWebViewWindows::show(std::string starturl, std::string endurlpref
         DispatchMessageW(&message);
     }
 
+    XalRedirect::removeInbox(state.inbox);
+    if(schemeRegistered) XalRedirect::unregisterScheme(state.scheme);
     if(!state.accepted) {
         Log::warn("XalWebViewWin32", "the sign-in dialog was closed without a redirect URL");
         return std::string();
@@ -395,6 +502,11 @@ std::string XalWebViewWindows::normalizeUrl(const std::string& url, const std::s
 }
 
 bool XalWebViewWindows::openInDefaultBrowser(const std::string& url) {
+    (void) url;
+    return false;
+}
+
+bool XalWebViewWindows::submitRedirectUrl(const std::string& url) {
     (void) url;
     return false;
 }
