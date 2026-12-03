@@ -1,5 +1,6 @@
 #include <libc_shim.h>
 #include "abi.h"
+#include "dev_random.h"
 #include "path_rewrite.h"
 #include "pipe_trace.h"
 
@@ -124,6 +125,27 @@ void copy_stat(const struct _stat64& source, bionic_stat* target) {
     target->st_ctim = {source.st_ctime, 0};
 }
 
+// ARGENT 2026-12-03: the stat of the guest's random device.
+//
+// The device is a character device without a size, exactly like
+// /dev/urandom on Linux.  The guest's libc++ checks the mode, so the mode
+// has to carry S_IFCHR (0020000) and the permissions of the device (0666).
+void copy_random_device_stat(bionic_stat* target) {
+    *target = {};
+    target->st_dev = 1;
+    target->st_ino = 1;
+    target->st_nlink = 1;
+    target->st_mode = 0020000 | 0666;
+    target->st_rdev = 0x0103;  // makedev(1, 3): the random device
+    target->st_blksize = 1024;
+    target->st_blocks = 0;
+    target->st_size = 0;
+    const int64_t now = static_cast<int64_t>(time(nullptr));
+    target->st_atim = {now, 0};
+    target->st_mtim = {now, 0};
+    target->st_ctim = {now, 0};
+}
+
 // A failing host call has to leave the guest's errno cell with the guest's
 // numbering.
 //
@@ -154,6 +176,21 @@ SHIM_SYSV int api_open(const char* path, int android_flags, int mode) {
                     (android_flags & 0x40) ? 1 : 0);
             fflush(stderr);
         }
+    }
+    // ARGENT 2026-12-03: the guest's random device.
+    //
+    // The guest's libc++ builds std::random_device from the device path as
+    // its token, and the constructor throws when the open fails.  An
+    // exception that nobody catches ends the guest with SIGABRT (exit code
+    // 134), which is how the Xbox Live sign-in died with "random_device
+    // failed to open /dev/urandom: No such file or directory".
+    //
+    // /dev/random is answered the same way: it is the blocking variant of
+    // the same device, and a guest that asks for it must not abort either.
+    if (dev_random::is_random_device_path(path)) {
+        int fd = dev_random::open_random_device();
+        trace_path("open", path, fd);
+        return fd;
     }
     int flags = _O_BINARY | _O_NOINHERIT;
     switch (android_flags & 3) {
@@ -189,6 +226,9 @@ SHIM_SYSV int api_close(int fd) {
     // ARGENT 2026-12-02: the opt-in pipe tracer forgets the descriptor too,
     // because the number can be reused for a different kind of handle.
     pipe_trace_close(fd);
+    // ARGENT 2026-12-03: the virtual random device is forgotten as well,
+    // because the descriptor number can be handed out again afterwards.
+    if (dev_random::is_random_device(fd)) dev_random::forget_random_device(fd);
     return _close(fd);
 }
 
@@ -197,7 +237,13 @@ SHIM_SYSV intptr_t api_read(int fd, void* data, size_t size) {
     // ARGENT 2026-12-02: the guest call site has to be captured here, inside
     // the shim function: a helper's return address would point into the shim.
     const void* caller = SHIM_CALLER_ADDRESS();
-    const intptr_t result = _read(fd, data, static_cast<unsigned>(size));
+    intptr_t result;
+    if (dev_random::is_random_device(fd)) {
+        // The device has no content: every read returns fresh entropy.
+        result = dev_random::fill_random(data, size);
+    } else {
+        result = _read(fd, data, static_cast<unsigned>(size));
+    }
     pipe_trace_io("read", fd, size, result, caller);
     return result;
 }
@@ -213,10 +259,20 @@ SHIM_SYSV intptr_t api_write(int fd, const void* data, size_t size) {
 }
 
 SHIM_SYSV int64_t api_lseek(int fd, int64_t offset, int whence) {
+    // ARGENT 2026-12-03: the random device has no position.  Linux accepts
+    // a seek on /dev/urandom and ignores it, and the guest's libc++ seeks
+    // to the start of the device before it reads.
+    if (dev_random::is_random_device(fd)) return 0;
     return _lseeki64(fd, offset, whence);
 }
 
 SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
+    // ARGENT 2026-12-03: the random device has no file behind it, but the
+    // guest is allowed to stat it.
+    if (dev_random::is_random_device_path(path)) {
+        copy_random_device_stat(output);
+        return 0;
+    }
     std::wstring wide = path_to_wide(path);
     if (wide.empty()) {
         errno = EINVAL;
@@ -231,6 +287,12 @@ SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
 }
 
 SHIM_SYSV int api_fstat(int fd, bionic_stat* output) {
+    // ARGENT 2026-12-03: the random device reports itself as a character
+    // device, exactly like the Linux one does.
+    if (dev_random::is_random_device(fd)) {
+        copy_random_device_stat(output);
+        return 0;
+    }
     struct _stat64 value {};
     int result = _fstat64(fd, &value);
     if (result != 0) errno_from_host();
