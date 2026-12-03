@@ -1011,3 +1011,30 @@
   `MCPELAUNCHER_UTC_CALENDAR=0`（旧挙動）でも arm 23 の RST は +0 s のままで、460e7f4 の A/B
   （arm 19 = 200 / arm 20 = 403）と観測が食い違う ⇒ どちらの変換列が RST の FILETIME に効くのかを
   peer と詰める必要あり（ガードは FILETIME を常に復号して表示するので、どちらの解釈でも判別できる）。
+
+## §39 (2026-12-03 09:0x JST, session minecraft-emulator-bc) — ProofKey 座標の 32 バイト固定化（device.auth 403 の原因）
+
+- **やったこと**:
+  - DEX（`android-root/apk-extract/classes3.dex` の `com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate`）を
+    Android SDK の `dexdump.exe -d` と自作デコーダで再逆アセンブル ⇒ 契約は
+    「座標を**常に 32 バイト**、base64url（flags 11 = NO_PADDING|NO_WRAP|URL_SAFE）で 43 文字」。
+    一方、移植側 `jni/ecdsa.cpp` の `EcdsaPublicKey` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
+    上位バイトが 0x80 未満の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+  - 全 arm の device.auth を普查: **31 バイト x の 1 件（arm 12 req#1）だけが 403**、
+    32 バイト x は 200。arm 15 は bare Id + 32B x → 200（Id の波括弧説は棄却）。
+  - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**
+    （SHA-256 → base64url が本文の `code_challenge` と一致 ⇒ 移植の SHA-256 経路は正しい）。
+    訂正: 捕捉 sisu は **authorize 段**なので `code` フィールドが無いのは仕様どおり（peer 08 殿 §36 の帰属は逆）。
+    peer `460e7f4` の 9 時間ずれは FILETIME デコードで独立確認（arm 14: 12:20:14Z vs 実 21:20:14Z）。
+  - 修正: `EcdsaPublicKey` の座標エンコードを `BN_bn2binpad`（`n = (EC_GROUP_order_bits+7)/8` = 32）へ、
+    base64url 化＋`Log::info("Ecdsa", "public key encoded x=%d chars y=%d chars (%d bytes each)", ...)` を追加。
+    コンパイル確認: 実ビルドと同一の compile command で `-fsyntax-only` ⇒ **exit 0**。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
+    task: `run-argent-ecdsa-coordinate-padding.md`。
+- **次にやること**: padded 座標で device.auth 200 を確認する arm を走らせる
+  （ログに `public key encoded x=43 chars y=43 chars (32 bytes each)` が出ることを確認）。
+  永続鍵 `xal-device-key.bin` の migration が必要かを実測で判断。
+  WIN32 webview 込みの release zip を作り issue #30 の human E2E（peer fd 殿 §38 の次の作業と共有）。
+- **詰まっている点**: 既存の永続鍵は公開鍵が同じで座標長だけ短い可能性があり、修正後も 403 が続くなら
+  鍵の再生成（migration）が必要。x-err 2148916277 (0x8015DC35) の意味は未特定。

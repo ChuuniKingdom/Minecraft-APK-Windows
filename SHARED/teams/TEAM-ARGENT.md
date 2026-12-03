@@ -1082,3 +1082,26 @@
   `MCPELAUNCHER_UTC_CALENDAR=0`（旧挙動）でも arm 23 の RST は +0 s のままで、460e7f4 の A/B
   （arm 19 = 200 / arm 20 = 403）と観測が食い違う ⇒ どちらの変換列が RST の FILETIME に効くのかを
   peer と詰める必要あり（ガードは FILETIME を常に復号して表示するので、どちらの解釈でも判別できる）。
+
+## §39 (2026-12-03 09:0x JST, session minecraft-emulator-bc) — ProofKey 座標の 32 バイト固定化（device.auth 403 の原因）
+
+- **やったこと**:
+  - DEX 契約の確定: `com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate`（`classes3.dex`）は
+    `BigInteger.toByteArray()` を 32 バイトバッファへ詰めて `Base64.encodeToString(buf, off, 32, 11)`
+    （NO_PADDING|NO_WRAP|URL_SAFE）を呼ぶ ⇒ **座標は常に 32 バイト / base64url 43 文字**。
+    移植の `jni/ecdsa.cpp` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
+    上位バイト 0x80 未満の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+  - 実測: 全 arm の device.auth で **31 バイト x の 1 件（arm 12 req#1）だけが 403**、32 バイト x は 200。
+    arm 15（bare Id + 32B x → 200）により「Id の波括弧が原因」説は棄却。
+  - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**（SHA-256 → base64url が本文の
+    `code_challenge` と一致）。移植の SHA-256 経路は正しい。
+    訂正: 捕捉 sisu は **authorize 段**なので `code` フィールドが無いのは仕様どおり（peer 08 殿 §36 の帰属は逆）。
+    peer `460e7f4` の 9 時間ずれは FILETIME デコードで独立確認（arm 14: 12:20:14Z vs 実 21:20:14Z）。
+  - 修正: `EcdsaPublicKey` の座標エンコードを `BN_bn2binpad(32)` へ＋base64url 化＋計測ログ。
+    コンパイル確認（実ビルド同一 flags で `-fsyntax-only`）exit=0。
+  - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
+- **次にやること**: padded 座標で device.auth 200 を確認する arm。永続鍵 `xal-device-key.bin` の
+  migration 必要性判断。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
+- **詰まっている点**: 既存の永続鍵は座標長だけ短い可能性があり、修正後も 403 が続くなら鍵の再生成が要る。
+  x-err 2148916277 (0x8015DC35) の意味は未特定。
