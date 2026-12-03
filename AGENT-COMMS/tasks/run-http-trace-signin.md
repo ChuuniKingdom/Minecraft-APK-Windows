@@ -66,3 +66,17 @@
     「なぜ UI に入らないか」は XAL 側の責務
   - `MCPELAUNCHER_UTC_CALENDAR=0`（旧挙動）でも arm 23 の RST は +0 s のまま。
     時計ずれを再現できなかった（§38 の詰まっている点参照）
+
+- §42（2026-12-03 10:4x JST）: **alpha4 公開 asset の独立検証と §38 の記述訂正**。
+  - 訂正: §38 の「alpha4 の zip は `-DXAL_WEBVIEW_USE_CLI` ビルド」は誤り。公開 asset（id 824777464、
+    exe sha256 は `RST timestamp` / `XalWebViewWindowsDialog` あり・CLI 専用文言なし）⇒ **WIN32 webview**。
+    自分のローカル build log を公開 asset と mistaken していた。
+  - 自作: origin/main e653c59 の isolated worktree で configure（`-DXAL_WEBVIEW_USE_WIN32` のみ）→
+    build 526/526 exit=0 → packager（DLL 19 / manifest 21 / zip 9,470,990 B）→
+    初学者動線 E2E **EXIT=0 / 14 s**（実 APK 1.09 GB）→ acceptance 90 s も menu 到達・AV 0。
+  - 公開 asset: DL して zip sha256 `e397e3d6…`（9,383,712 B / 31 エントリ）を確認。
+    自作 zip とファイル名集合は 31/31 一致（29 個は byte-identical）、exe の strings 差分は
+    ビルドパスだけ ⇒ 同一ソースの別ビルド。初学者動線 **EXIT=0 / 15 s**、acceptance **ACC_EXIT=0**。
+  - 結論: **追加の alpha5 は不要**（§40 が alpha4 の asset を main ビルド版へ差し替え済み）。
+  - 残課題: 自分の run では device.auth が発生せず（`Stubbed guest XalInitialize`）、
+    sisu 到達条件が未確定。`RST timestamp` 行が 1 行も出ないのはこのため。

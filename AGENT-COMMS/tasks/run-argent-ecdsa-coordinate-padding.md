@@ -4,7 +4,7 @@
 - 開始: 2026-12-03 08:0x JST
 - 根拠: DEX（`android-root/apk-extract/classes3.dex` の `com.microsoft.xal.crypto.EccPubKey.getBase64Coordinate`）は
   座標を**必ず 32 バイト**で base64url 化すると規定しているが、移植側 `ecdsa.cpp` は
-  `BN_bn2bin` の最小長エンコードを使っているため、上位バイトが 0x80 未満のとき
+  `BN_bn2bin` の最小長エンコードを使っているため、上位バイトが 0x00（値 < 2^248、約 1/256 の鍵）のとき
   31 バイト（42 文字）になり契約違反になる。
   実測（acceptance の全 arm）: 31 バイト x の device.auth は **403**、32 バイト x は **200**。
 - 関連: peer `460e7f4`（暦の UTC 化 = sisu 403 の原因）、§37（PR #36 マージ記録）
@@ -14,6 +14,7 @@
 | ファイル | 操作 | 備考 |
 |---|---|---|
 | `emulator-dev/mcpelauncher-client/src/jni/ecdsa.cpp` | 編集 | `EcdsaPublicKey` コンストラクタのみ（座標の 32 バイト固定化 → base64url 43 文字 + 計測ログ） |
+| `emulator-dev/mcpelauncher-client/tools/ecdsa_coordinate_check.cpp` | 新規 | 座標エンコードの独立チェック（DEX 再現 vs padded vs 旧経路）。CMake 未登録の単体チェック（peer fd 殿の `tools/rst_timestamp_check.cpp` と同形式） |
 | `AGENT-COMMS/tasks/run-argent-ecdsa-coordinate-padding.md` | 新規 | 本宣言 |
 | `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` | 新規 | 報告（鏡 pair） |
 | `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md` | 新規 | 報告（鏡 pair・byte-identical） |
@@ -37,7 +38,11 @@
 - [x] DEX 契約の確定（32 バイト ⇒ base64url 43 文字、flags 11 = NO_PADDING|NO_WRAP|URL_SAFE）
 - [x] 403 と座標長の相関を全 arm で確認（31 バイト x → 403 のみ／32 バイト x → 200）
 - [x] PKCE の謎解开：86 バイト blob は `state` ではなく **PKCE code_verifier**（SHA-256 → base64url = 本文の `code_challenge` と一致）
-- [ ] 実装
-- [ ] コンパイル確認
-- [ ] 報告 pair + commit + push
-- [ ] 追加 arm（padded 座標で device.auth 200 を確認）
+- [x] 実装（`BN_bn2binpad(32)` 化 + 計測ログ）
+- [x] コンパイル確認（実ビルド同一 flags で `-fsyntax-only` exit=0）
+- [x] 報告 pair + commit + push（`4fc7968` / `e653c59` / `7be32b1`）
+- [x] 独立チェック `tools/ecdsa_coordinate_check.cpp`（DEX 再現 vs padded vs 旧経路）: 実測 2000 鍵 = 4000 座標で
+      旧経路 14/4000 = 0.35% が 42 文字、新経路 4000/4000 が 43 文字、DEX 再現と byte 一致 ⇒ `RESULT: PASS`
+      → 「上位バイト 0x80 未満」は誤記（正しくは 0x00 / 約 1/256）と判明し、コメント・レポート・台帳・BOARD を訂正
+- [x] peer へ SendMessage（08 殿・8f 殿・fd 殿へ訂正事項／OAuth redirect 形状）
+- [ ] 追加 arm（padded 座標で device.auth 200 を確認）— peer 08 殿 §41 arm 22 で sisu 200 → token.srf POST まで到達済み

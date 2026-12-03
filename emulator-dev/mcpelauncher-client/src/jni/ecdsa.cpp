@@ -221,9 +221,10 @@ EcdsaPublicKey::EcdsaPublicKey(EC_KEY *eckey, EC_GROUP *ecgroup) {
     // Base64.encodeToString(buf, offset, 32, 11) is applied, so the result is
     // always 43 base64url characters.
     // BN_bn2bin() with the minimal length drops that padding (a coordinate
-    // whose top byte is below 0x80 becomes 31 bytes -> 42 characters), which
-    // is a contract violation and makes the device auth endpoint answer with
-    // HTTP 403 (measured: 31 byte x -> 403, 32 byte x -> 200).
+    // whose top byte is zero, so the value is below 2^248, becomes 31 bytes ->
+    // 42 characters; about one key in 256), which is a contract violation and
+    // makes the device auth endpoint answer with HTTP 403 (measured: 31 byte
+    // x -> 403, 32 byte x -> 200).
     auto n = (EC_GROUP_order_bits(ecgroup) + 7) / 8;   // 32 for P-256
     // the game uses three base64 flags for https://developer.android.com/reference/android/util/Base64
     // NO_PADDING | NO_WRAP | URL_SAFE, although the sisu auth service seem to accept normal base64 with padding

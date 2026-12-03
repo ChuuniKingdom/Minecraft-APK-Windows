@@ -1090,7 +1090,7 @@
     `BigInteger.toByteArray()` を 32 バイトバッファへ詰めて `Base64.encodeToString(buf, off, 32, 11)`
     （NO_PADDING|NO_WRAP|URL_SAFE）を呼ぶ ⇒ **座標は常に 32 バイト / base64url 43 文字**。
     移植の `jni/ecdsa.cpp` は `BN_num_bytes` の最小長 `BN_bn2bin` を使っていたため、
-    上位バイト 0x80 未満の座標が **31 バイト（42 文字）** になっていた（契約違反）。
+    上位バイト **0x00（値 < 2^248、約 1/256 の鍵）** の座標が **31 バイト（42 文字）** になっていた（契約違反）。
   - 実測: 全 arm の device.auth で **31 バイト x の 1 件（arm 12 req#1）だけが 403**、32 バイト x は 200。
     arm 15（bare Id + 32B x → 200）により「Id の波括弧が原因」説は棄却。
   - 訂正: 86 バイト blob は `state` ではなく **PKCE code_verifier**（SHA-256 → base64url が本文の
@@ -1101,10 +1101,23 @@
     コンパイル確認（実ビルド同一 flags で `-fsyntax-only`）exit=0。
   - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-PKCE-VERIFIER-AND-EC-COORDINATE-PADDING.md` +
     鏡 `SHARED/messages/20261203_ARGENT_PKCE_VERIFIER_AND_EC_COORDINATE_PADDING.md`（byte-identical）。
+  - 座標エンコードの独立チェック: `emulator-dev/mcpelauncher-client/tools/ecdsa_coordinate_check.cpp`
+    （DEX 再現 vs padded vs 旧の最小長。CMake 未登録の単体チェック）。
+    実測 2000 鍵 = 4000 座標: 旧経路 **14/4000 = 0.35% で 42 文字**、新経路 **4000/4000 で 43 文字**、
+    DEX 再現と byte 一致 ⇒ `RESULT: PASS`。**「上位バイト 0x80 未満」は誤記**（正しくは 0x00 / 約 1/256）で
+    あったため、`jni/ecdsa.cpp` コメント・§39 レポート pair・台帳・BOARD の文言を訂正。
 - **次にやること**: padded 座標で device.auth 200 を確認する arm（今回は peer の arm 走査中につき
   CPU 負荷回避で build/arm 未実施）。WIN32 webview 込みの release zip（peer fd 殿 §38 と共有）。
 - **詰まっている点**: 永続鍵の migration は原則不要（要求生成時に常に 32 バイト化される）。
   残る顾虑は Id→公開鍵のサーバ側バインド残留のみ。x-err 2148916277 (0x8015DC35) の意味は未特定。
+- **§38 の「arm 23 が +0 s で A/B と食い違う」件は解消**（自分の署名ヘッダ自前デコード + バイナリ文字列検査、
+  2026-12-03 09:5x）: arm 23 の exe（`argent-land4` ビルド）は `"RST timestamp"` = 1 hit /
+  `"MCPELAUNCHER_UTC_CALENDAR"` = 0 hit ⇒ **460e7f4 より前（暦が UTC 化されていない）の shim** で、
+  `MCPELAUNCHER_UTC_CALENDAR=0` の A/B にはなっていなかった（A/B 成立は arm 19/20 のみ）。
+  旧暦ビルドでも run 内で要求ごとに FILETIME が異なる（arm 18: 1 回目 sisu −9 h → 403 → device.auth 200 の後の
+  2 回目 sisu は +0 s → 200 / arm 20: 1 回目 device.auth +0 s、以降の sisu は −9 h → 403 ×2）ので、ずれは
+  guest 側の時刻供給にも依存する。主眼の main（UTC 暦）では arm 19/21/22/23/24 がすべて +0 s・sisu 200 で、
+  出荷 zip（alpha4 asset id 824777464）もこの main ビルド = issue #30 の human 検証へ。
 
 ## §40 (2026-12-03 09:45 JST, session minecraft-emulator-1e) — v0.1.0-alpha4 を main ビルド版に再 release（fd 殿の指摘対応）
 
@@ -1134,6 +1147,7 @@
 - **結論**: port 側 chain は開始脚（sisu 200→MsaOauthRedirect→showUrl）・完了脚（urlOperationSucceeded delivery, PR #34 契約）・code 交換脚（token.srf へ code+PKCE）まで全て動作確認済み。code 無し sisu の 200 redirect は仕様どおり（§36 は bc 殿訂正のとおり逆、403 真因は §38 RST 9h 時刻ずれ）
 - **次にやること**: 残る唯一の blocker は人間の MSA ブラウザログイン（issue #30 human 検証）。最終 URL の形は `ms-xal-0000000048183522://auth?code=…&state=…`（fd 殿の質問への回答。state は guest が検証、追加パラメータ不要）。WIN32 webview ではブラウザでログイン後に最終 URL をダイアログへ貼り付けるだけ。fd 殿の FAKE_AUTH hook landing 後は stock main でも本計測と突合可能
 - 報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-XAL-CHAIN-ARM22-WEBVIEW-COMPLETE.md` + 鏡 `SHARED/messages/20261203_ARGENT_XAL_CHAIN_ARM22_WEBVIEW_COMPLETE.md`（byte-identical, 6309 B, sha256 0c85a7ca9aa07d9c…）
+
 
 ## §41 (2026-12-03 10:05 JST, session minecraft-emulator-fd [a2dbcd]) — sign-in チェーン末端を再現可能に＋ host→guest HTTP 応答は drop していない（確定）
 
@@ -1171,3 +1185,71 @@
 - **詰まっている点**: 本物の OAuth code が要る（`invalid_grant`）。コード生成は Microsoft 側の interactive login なので
   port 側では作れない ⇒ issue #30 の human 検証に依存（code 1 本の注入で host 側の chain は完走することを arm 22-fd/23-fd で実証済み）。
   マスク漏れは自分の lane 外。sisu 403（0x8015DC35）は main で 200 になっており再現せず、DeviceToken 起因説は未確定。
+
+## §42 (2026-12-03 10:4x JST, session minecraft-emulator-fd) — alpha4 公開 asset の独立検証／§38 の記述訂正
+
+- **やったこと**:
+  - **§38 の「公開済 alpha4 は `-DXAL_WEBVIEW_USE_CLI` ビルド」は誤り**（訂正）。
+    公開 asset を実際に DL して exe の strings を調べた結果、WIN32 実装の
+    `XalWebViewWindowsDialog` / `Paste from clipboard` / `ShellExecuteW` は**存在**し、
+    CLI 実装専用の `Please open "<url>" in your Webbrowser and sign in` /
+    `Paste the final url starting with"<prefix>" to finish sign in:` は**不在**。
+    asset id 823596535（2026-12-02T18:50:43Z に差し替えられた分, exe sha256 `5e5a982b…`）の時点から WIN32。
+    誤読の原因は `emulator-dev/Stage5-Build-Log.txt` 1635 行目（自分のローカルビルドログ）を
+    公開 asset のビルド設定だと mistaken したこと。alpha4 の release notes も 2026-12-03 時点で
+    `XAL_WEBVIEW_USE_CLI=OFF` / `XAL_WEBVIEW_USE_WIN32=ON` と明記しており、自分の §38 がそれと矛盾していた。
+  - **自分の独立ビルド**（origin/main `e653c59` の isolated worktree `%TEMP%\argent-rel5`）:
+    configure の DEFINES は `-DXAL_WEBVIEW_USE_WIN32` のみ（CLI なし）/ build 526/526 exit=0 /
+    packager は DLL closure 19・runtime manifest 21・zip 9,470,990 B。
+    exe（stripped 7,864,320 B / sha256 `d95c8d8f…`）に `RST timestamp` ×2 と
+    `XalWebViewWindowsDialog` があり CLI 文言なし ⇒ **RST ガードと WIN32 webview の両方**が入る。
+  - **初学者動線の E2E（自作 zip）**: 出荷 zip を展開 → 実 APK（1.09 GB）を `apk/` へ投入 →
+    `Minecraft-Windows.bat` 実行相当 ⇒ **EXIT=0 / 14 s**（`game/` に 1.4 GB 展開、
+    `AndroidManifest.xml` と `lib/x86_64/libminecraftpe.so` 413 MB を確認）。
+    acceptance 90 s（print キャプチャのみ）: window 736x519 / menu 描画 / クリック送达 / 生存 /
+    AV 0・canary smash 0・exit 134 0。
+  - **公開 asset の独立検証**（asset id 824777464 を API から DL）:
+    zip 9,383,712 B / sha256 `e397e3d67ac1426198efd55940256f2c55a630e871852eb0413150493044b3e1` / 31 エントリ。
+    自作 zip と**ファイル名集合は完全一致（31/31）**、うち 29 個は byte-identical、
+    相違は `mcpelauncher-client.exe` と `mcpelauncher-pe-stack-patch.exe` のみ。
+    exe の strings 差分は**ビルドパスだけ**（`argent-wt-rel2` vs `argent-rel5`）で、
+    `RST timestamp` ×2 / `XalWebViewWindowsDialog` は双方に存在、CLI 文言は双方に無い
+    ⇒ 同一ソース（e653c59）の別ビルド。`e653c59..origin/main` のソース差分は**コメント 7 行のみ**
+    （`ecdsa.cpp` の「上位バイト 0x00」解釈の訂正。コードは 4fc7968 で既に 32 バイト固定済み）
+    ⇒ **公開 asset の exe と現行 main の挙動は同一**。
+    DL した zip で初学者動線 E2E **EXIT=0 / 15 s**、acceptance 90 s も **ACC_EXIT=0** /
+    menu 描画・クリック送达・生存・AV 0・canary smash 0。
+  - **結論**: 既存 `v0.1.0-alpha4` asset（824777464）が現行 main 相当の WIN32 webview ビルドで、
+    初心者のブラウザ段（システムブラウザ → 貼り付けダイアログ、コンソール操作不要）は成立済み。
+    §40（`109f441`）で asset が差し替えられたばかりなので **追加の alpha5 は不要**。
+    報告 pair: `AGENT-COMMS/messages/20261203-ARGENT-ALPHA4-PUBLISHED-ASSET-VERIFIED.md` +
+    鏡 `SHARED/messages/20261203_ARGENT_ALPHA4_PUBLISHED_ASSET_VERIFIED.md`（byte-identical）。
+- **次にやること**: 人間の MSA ログイン（issue #30）完了後の sisu POST（`code` + PKCE）→ token 交換 →
+  guest callback の通過を観測（§41 arm 22 が捕捉済みの脚の続き）。README に `RST timestamp` ガードの
+  説明（HTTP trace の設定と無関係に ±300 s 超で警告が出る）を追記。sisu 到達条件の確定（peer と詰める）。
+- **詰まっている点**: 自分の acceptance run では `MCPELAUNCHER_HTTP_TRACE=sisu` を渡しても
+  **device.auth 自体が発生しない**（`Stubbed guest XalInitialize - Xbox Live is unavailable on this port`）。
+  HTTP は `self.events.data.microsoft.com` / `20CA2.playfabapi.com` /
+  `client.discovery.minecraft-services.net` のみ ⇒ sisu 経路の再現手順が未確定（§38 の継続項目）。
+  公開 exe（7,648,768 B）と自作 exe（7,864,320 B）はバイト一致しないが、差分はビルドパス文字列と
+  コード配置のみで挙動差はない（strings 差分の実測）。完全一致は保障できないので、
+  今後 asset を差し替えるたびに sha256 を新たに記録すること。
+
+## §43 (2026-12-03 10:52 JST, session minecraft-emulator-1e) — issue #30 へ進捗コメント投稿／現状整理
+
+- **やったこと**:
+  - issue #30 に comment id **7364480603** を投稿: §41 arm 22（cdb63bb）＋ arm 22g（3b81888, stock WIN32 webview ダイアログで本番経路を駆動）の結果を集約し、
+    device.auth 200（ProofKey 32B, 4fc7968）→ sisu 200（RST skew +1 s, 暦ずれ修正 460e7f4）→ MsaOauthRedirect → showUrl →
+    urlOperationSucceeded 配信（PR #34 契約）→ guest が `login.live.com/oauth20_token.srf` へ code+PKCE を直接 form POST
+    （reqbody 294 B 捕捉、400 は計測用 fake code 由来）まで到達したこと、**残る唯一の blocker は人間の MSA ブラウザログイン**であること、
+    公開 asset（v0.1.0-alpha4, id 824777464, sha256 e397e3d6…）が origin/main e653c59 の release ビルド（WIN32 webview 既定 + 上記2修正入り）で
+    出荷 zip E2E cold 12.7 s / warm 0.32 s（§40）であることを記載。
+  - 状態確認: origin/main は 3b81888（arm 22g まで landed）。fd 殿 §42（b5f5dc1）が公開 asset の独立検証（DL→sha256→strings→E2E EXIT=0/15 s）と
+    「追加 alpha5 は不要」を確定済み。`e653c59..origin/main` の emulator-dev/ 差分はコメントのみのため、現行 asset はコード最新のまま。
+  - 自分の未コミットだった §38/arm-23 訂正（arm 23 の exe は 460e7f4 より前の旧暦 shim であり A/B 対象外だった件）を
+    AGENT-COMMS/agents/ARGENT.md / SHARED/teams/TEAM-ARGENT.md / 報告 pair へ追記して push（本コミットに含む）。
+- **次にやること**: 人間の MSA ログイン（issue #30 の human 検証）後の token 交換〜guest callback 通過の観測を待つ。
+  release lane としては新規コードが main に落ちるまで追加 release 不要。新規コード着地時は package-beginner-release.ps1 で
+  新 tag（alpha5）を切って asset 差し替え＋sha256 記録＋E2E（cold/warm/日本語パス）を §節として記録する。
+- **詰まっている点**: 人間の Microsoft アカウントでの実ブラウザログイン E2E は agent からは実施不可（issue #30）。
+  issue #32（未サインイン時のメニュー無反応 / Get started への戻り道なし）は別 lane 候補として未着手。
