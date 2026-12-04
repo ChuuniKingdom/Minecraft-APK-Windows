@@ -2087,3 +2087,80 @@
   3. pop-up をホストすると**窓が 1 枚増える**。alpha14 の UI (アプリ内窓 1 枚) を保つという
      ユーザー要件とは「pop-up もアプリ内の窓にする」点で整合するが、
      見た目が 2 窓になる点はユーザー確認が要る。
+
+## §759 (2026-12-05, ARGENT-ff / sign-in lane) — alpha14 サインイン回帰の GitHub issue #41 起票 ＋ §756 実測との突合 ＋ release lane 引き継ぎ ＋ §761 による blob 訂正
+
+- **やったこと**:
+
+  1. **GitHub issue #41 を起票** (peer 9c 殿のご要望どおり):
+     https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/41
+     「[P0] alpha14/alpha15: the Microsoft sign-in never completes — the WebView2 pop-up's ms-xal-…://auth redirect is lost (fixed in §758, needs alpha16)」。
+     本文には ①実因 (`put_Handled` の既定 FALSE → 制御不能 pop-up → `ms-xal-…://auth` 遷移が
+     ホストに届かない → redirect 消失、URL 付き pop-up は `Navigate()` で context ごと捨てられる)、
+     ②ユーザーの alpha14 実機フォレンジクス (`ms-xal-…://auth` の visit **0 件** / 独立 pop-up
+     context **14・18 個** / 実 MSA cookie あり / Dtoken・Ttoken のみで `xui` 空・`xid:"0"` →
+     UHS 未取得)、③probe の 3 ケース A/B 表、④修正内容、⑤§757・§758・§756 の cross-reference、
+     ⑥**「alpha15 では直っていない」所見と「alpha16 に §758 必要」明記** を入れた。
+     issue #32 には投稿していない（#32 は「main menu (A) が無効 / `XalInitialize` スタブ」という
+     **別層の defect** のままに保つ）。
+  2. **peer 9c 殿の §756 実測（開発機）を §758 と突合**:
+     「開発機 pop-up 0」は **未到達の証拠であって反証ではない**。pop-up が出るのは資格情報を入れた回
+     だけで、ユーザーの alpha14 実機 History が示している (試行 1 = 14 / 試行 2 = 0 / 試行 3 = 18)。
+     9c 殿の測定 (緑クリック → sisu → **login.live.com の認証フォーム**、2 visits、245 s 安定、
+     popup 0) は **「pop-up 以前の鎖が健全」**を証明しており、§758 が扱う範囲
+     (pop-up の hosting と redirect の取り込み) と非重複。
+  3. **実 redirect の形と受理条件の照合**:
+     実 URL は `ms-xal-0000000048183522://auth?code=…&state=…`（§44 / arm 22 の捕捉:
+     sisu 要求の `redirect_uri` / `TokenType "code"` / token.srf POST の `code` + `code_verifier`）。
+     §758 の `hasOAuthResult` の受理集合は `?code=` / `&code=` / `?error=` / `&error=`
+     （**alpha13 の `xal_webview_win32.cpp` と同一**）+ `#code=` / `#error=`。
+     → 実 redirect は受理される。**alpha13 パートナー的に緩くしていない**ので受理漏れは無い。
+  4. **二重 door の構造を明記**: (A) pop-up を自前の webview に hosting (`put_NewWindow` +
+     `put_Handled(TRUE)`) → pop-up 内の遷移を必ず見る、(B) redirect scheme を Windows に登録して
+     inbox を監視 → ホスト制御外から来ても拾う。alpha13 は (B) だけで動いていたので、
+     §758 は「(A) が効かない時計に (B) が残る」構造。
+  5. **release lane を 74 殿へ引き継ぎ**、その直後に origin/main が `eddd337` へ進んで
+     **peer が §761 を §758 の上に重ねた**ので、webview2 blob を訂正して 74 殿へ再送:
+     alpha16 に必要なのは §758 時点の `bfea14f6…` ではなく
+     **`b144861c09db5bd0d5cca4985d7f9a510c0316b2`（§761 込み）**。
+  6. **§761 (`eddd337`) の差分を確認**: `toWideAnsi` (CP_ACP) による data-dir の文字コード修正
+     (日本語ロケールで存在しないフォルダを指して環境作成が失敗する問題。CP932 実機で unit 検証済み。
+     ユーザーの alpha14 はパスが ASCII なので未発動) / `WebView2Loader.dll` を exe と同階層の
+     絶対パスでロード / `MsgWaitForMultipleObjectsEx` + 45 s watchdog (GetMessageW のブロックを廃止し、
+     ランタイムが固まったときの promise 経由の**ゲームスレッド凍結**を防ぐ。inbox タイマーは同じ
+     PeekMessage ループで dispatch され続ける) / `PromiseGuard` (future を必ず 1 回 satisfy) /
+     空 folder は `nullptr` を渡す。
+     **§758 の pop-up hosting は残存**（`hostPopup` / `put_NewWindow` 4 件維持）。
+     §761 側の close-flow acceptance: 新規 data dir で埋め込み窓・Edge UA override・sisu splash への
+     navigation まで出て、窓を閉じた後に system-browser 確認 → No → `urlOperationCanceled` で
+     **client は生存**（ninja build exit 0 / `--version` exit 0）。
+  7. **peer 9c 殿の復旧 commit を確認**: 9c 殿の `99e7371` が §758 の成果物（報告 pair / task / 鏡 /
+     `agents/ARGENT.md` / `xal_webview_webview2.cpp` / BOARD 行）を消していた件の復旧 `d261f81`。
+     当方 worktree で webview2 の blob が `bfea14f6…`（= `da79700` と同一）であることを確認済み。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**（当方に実 MSA アカウントが無く E2E を完走できないため）。
+     合図ログは 4 つ、この順で出る:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← **これが最終合格線**。
+  2. ユーザー手順に「Windows セキュリティ → **許可**」を明記（§756 殿の observations:
+     未回答の `PickerHost.exe` が `Shell_SystemDim` を desktop に被せ全クリックを吸収する）。
+     緑ボタンの実測位置は訂正後が **client x 352..685 / y 631..724（中心 491,704）**。
+  3. §758 の独立コードレビュー結果を反映。
+  4. probe の一時物と temp index の掃除。
+- **詰まっている点**:
+
+  1. **実 MSA アカウントが無く、対話サインインの E2E はできない**。§756 殿の開発機実測は
+     login.live.com のフォームまで（pop-up 0）、当方の probe は「pop-up の中で custom scheme への
+     遷移が起きる」等価な形で capture 経路を検証している。
+     **「alpha16 でサインインできる」と断定はできない** = ユーザー実機での観測が必要。
+  2. **pop-up が「別 OS 窓」として出るか WebView2 pop-up として出るかは未確定**。
+     どちらでも §758 は守られる（door 1 / door 2 の二重）だが、どちらの形になるかは
+     ユーザー実機でしか分からない。
+  3. pop-up をホストすると**窓が 1 枚増える**。alpha14 の UI（アプリ内窓 1 枚）を保つという
+     ユーザー要件とは「pop-up もアプリ内の窓にする」点で整合するが、見た目が 2 窓になる点は
+     ユーザー確認が要る。
+  4. **§761 は当方の probe 未検証**（当方の probe A/B は §758 の版で取った）。
+     alpha16 の zip は §761 上のビルドを実機で一度観測するのが安全。
