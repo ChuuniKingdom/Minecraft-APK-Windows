@@ -87,3 +87,96 @@
 - ファイヤーウォールダイアログがサインインを阻害するかどうかを未検証（ダイアログの自動解消は OS 設定が変わるため未実施・ユーザーの同意が要る）。
 - **本測定では alpha14 → alpha15（§757）の差が出なかった**。したがって「alpha15 でサインインできる」は**現時点で未検証**であり、§758（popup ホスト化）入り build で再測定するまで **alpha15 を「修正済み」としてReleased 扱いするのは早い**。alpha15 の公開自体は済んでいる（release `469672236`）ので、§758 入り alpha16 で再検証する段取りが要る。
 - 本測定は **開発機（JA, 3440x1440, MCPELAUNCHER_POLL_REAL=3, fresh data dir）** の値。ユーザー実機（実 MIPI/`ms-xal` 遷移 0、popup 32）との差は、ff 殿の実機 data を参照すること。
+
+---
+
+## §756 追記 (2026-12-05 08:20 JST) — 訂正 4 件 ＋ 「緑ボタンが効かない」の真因 ＋ §758 build で login.live.com 到達
+
+この追記は **§756 の測定値 4 件を訂正**し、**§758 build で sign-in が login.live.com の認証フォームまで到達すること**を実測した記録。
+
+> **§756 の結論「緑ボタンのクリックでページが進まない」「§757/alpha15 は症状を直していない」は、どちらも開発機固有の環境因（未回答の Windows ファイヤーウォール許可ダイアログ）による誤読**であり、**取り消す**。§756 本文は訂正前の記録として残し、本追記が優先する。
+
+### やったこと
+
+#### 1. 訂正 ①: 緑の「サインイン」ボタンのクリックは**正しく届く**（§756 §3「クリックが効かない件」を取り消し）
+
+- §756 は「緑ボタン (491,706) を 2 run で正しく撃ったが**ページは進まなかった**」と書いた。**誤読**。
+- 正: **同じ位置のクリックは WebView2 のレンダー窓に届き、ページは login.live.com へ進む**（§758 build で 2 run 再現: `acc-clickpathF` / `acc-clickpathG`）。
+- hit test の実測（`signin-embed-clickpath.ps1`）:
+
+      screen(1719,1001) under=Chrome_RenderWidgetHostHWND|Chrome Legacy Window|984x821@1228,297
+                        root=XalWebViewEmbedWindow|XBOX へようこそ!|1000x860@1220,266
+
+  ⇒ クリックは**埋め込み窓の WebView2 レンダー窓**に届く。§756 §3 の仮説 (a)「Chrome 子 window の hit-test」**と** 仮説 (b)「ファイヤーウォールダイアログが前面にある」は**両方当たり**で、**click 自体が届いていなかった**のが原因。
+- ページ側の反応（両 run とも同一）:
+  - 窓 title: `XBOX へようこそ!` → **`サインイン`**
+  - クライアントログ: `the sign-in window is navigating to: https://login.live.com/oauth20_authorize.srf?lw=1&fl=dob,easi2&xsup=1&client_id=0000000048183522&response_type=code&scope=service::user.auth.xboxlive.com::MBI_S…`
+  - WebView2 History = **2 visits**: `sisu.xboxlive.com/client/v68/…/splash.html` → `login.live.com/oauth20_authorize.srf`（**login.live.com 到達を実測**）
+  - 画面キャプチャのボタン色が resting `(0,47,24)` → **(0,85,44)（ホバー色）** に変わる = ポインタがボタン上に載り**ページが反応した**ことの証拠。
+- 緑ボタンの実測位置も訂正: **client x 352..685 / y 631..724（280x40 px、中心 (491,704)）**。§756 の「y 688..724」は下半分しか見ていなかった。
+
+#### 2. 訂正 ②: 真因は **Windows ファイヤーウォールの許可ダイアログが「画面全体を覆う modal オーバーレイ」を出す**こと
+
+- §756 は「許可ダイアログが**サインイン窓に被る**（見た目）」と書いた。**それだけでは説明にならない**。実測すると**画面入力が完全に止まる**:
+  - `PickerHost.exe` が `Windows セキュリティ` ダイアログを**未回答のまま**残すと、シェルが **`Shell_SystemDim`（3440x1440 の全画面オーバーレイ）** を desktop 全体に被せる。
+  - `WindowFromPoint` が緑ボタン位置（screen 1719,1001）で `under=Shell_SystemDim ... pid=28360 (PickerHost)` / `root=Shell_SystemDim` を返す ⇒ **全マウスクリックがそのオーバーレイに吸収され、埋め込み窓に 1 度も届かない**。
+  - この開発機では **05:16 に起的 PickerHost が 2.5 時間残っていた**（§756 の全 run のクリックが効かなかったのはこのため）。`PickerHost` を終了してオーバーレイを消すと hit test は `Chrome_RenderWidgetHostHWND` に変わり、**クリックが機能して login.live.com まで到達した**。
+  - 影響は**入力**だけ。オーバーレイは shell の modal なので、**デスクトップ全体が操作不能**（ユーザーの作業も止まる）。
+- **⇒ ユーザーへの必須手順**: 初回起動（新しい exe パス）に出る `Windows セキュリティ` は **必ず「許可」**。放置すると「サインインを押しても反応しない」症状になる。§756 が書いた「local socket / IPC が許可されず sign-in が止まる」は §3 のとおり誤りだが、**「放置すると進まない」は正しい**（理由は入力而非网络）。
+- ルールは exe パスごと: `build-stage5-signin\client\mcpelauncher-client.exe` には現在 Public プロファイルの Allow ルールが存在する（`Get-NetFirewallApplicationFilter` で確認）ので、同じパスからは再出現しない。**ユーザーの alpha14/alpha15 は `Downloads\...` の新パスなので再出現する**（= §756 §4 の予測どおり）。
+
+#### 3. 訂正 ③: 埋め込み窓の可視内容は **WebView2 のページ自身**（guest のパネルではない）
+
+- §756 §8 は「可視内容は guest 側の『サインインする方法』パネル。WebView2 はその裏」と書いた。**誤り**。
+- 正: 可視内容は **WebView2 が描いた Microsoft/Minecraft ブランドの「サインインする方法」カード**（MINECRAFT ロゴ ＋ 見出し ＋ 緑の「サインイン」ボタン）。証拠:
+  - ボタンが **ホバー色 `(0,85,44)` に変わる**（WebView2 の要素はポインタに反応する。GL 描画の guest パネルは反応しない）。
+  - クリックが `Chrome_RenderWidgetHostHWND` に届き、**同じクリックでページが遷移した**。
+  - 窓 title がページタイトル（`XBOX へようこそ!` → `サインイン`）に一致。
+- `PrintWindow` キャプチャが guest 側を返すという §756 §8 の前半（**screen capture 必須**）は正しい。**後半（可視内容は guest パネル）は誤り**。
+
+#### 4. 訂正 ④: XAL の結果の戻り道は **socket ではなくファイル inbox**（firewall は「返却」を妨げない）
+
+- §756 §4 の「未回答だと local socket / IPC が許可されず sign-in が止まる」は**誤り**。
+- コード確認: `XalRedirect::createInboxPath()` → `<temp>/xal-redirect-<pid>.txt`。`ms-xal-0000000048183522://auth` は Windows に `mcpelauncher-client.exe --xal-redirect "%1" --xal-inbox "<path>"` として登録され、埋め込み窓が **500 ms ごとに inbox を読む**（`kInboxTimerId`）。**通信は発生しない**。
+- ⇒ ファイヤーウォールダイアログが妨げるのは**入力**（クリック）だけで、**リダイレクトの返却経路は妨げない**。
+
+#### 5. §758 build の測定（ff 殿の draft 入り exe、74 殿が提供）
+
+- 対象: `emulator-dev/build-stage5-signin/client/mcpelauncher-client.exe`（**sha256 `128750f3cdaa0015b46ea43ff33755a068d8a8b51ee4761b093f0f04efaf189a`**、2026-12-05 06:47 build、ninja exit 0）。ソース draft blob `bfea14f673f9a802ec1c09ec247f8fb1c372f210`（§757 + hostPopup/NewWindow ホスト + XalRedirect scheme 登録 + inbox タイマー）。
+- 手順: fresh data dir → client (546,286) で「Sign in now」→ 埋め込み窓 → 緑ボタン (491,704) をクリック → **245 s 監視**（title 0.5 s ごと + top-level window class 0.5 s ごと）。
+- 結果:
+
+  | 観測項目 | 値 |
+  |---|---|
+  | 埋め込み窓 | `XalWebViewEmbedWindow` 1000x860 @1220,266 |
+  | クリックの行き先 | `Chrome_RenderWidgetHostHWND`（= WebView2 レンダー窓） |
+  | 窓 title | `XBOX へようこそ!` → **`サインイン`** |
+  | 到達 URL | `https://login.live.com/oauth20_authorize.srf?...client_id=0000000048183522&response_type=code&scope=service::user.auth.xboxlive.com::MBI_S…` |
+  | WebView2 History | **2 visits**（sisu splash → login.live.com oauth20_authorize） |
+  | popup 窓 | **0**（`XalWebViewEmbedPopup` は生成されず、同一窓で login.live.com へ） |
+  | 245 s 間の title / window 変化 | **なし**（login.live.com の認証フォームで安定 = 資格情報の入力を待っている状態） |
+  | `ms-xal` redirect 取り込み | なし（資格情報を入れていないので到達しないのが正しい） |
+
+- ⇒ **§758 build は通常経路を壊していない**。緑ボタン → sisu スプラッシュ → **login.live.com の認証フォーム**まで到達する。
+- **ただし §758 の popup 経路はこの run では再現しなかった**（popup 0）= 「popup が unmanaged で開き主窓がスプラッシュへ戻る」症状（ff 殿の実機: popup 32 / `ms-xal` 遷移 0）は**この開発機では引き金を引けない**。→ §758 の真価はユーザー実機で測る必要がある。
+
+#### 6. 新規ハーネス（着地対象）
+
+- `emulator-dev/tools/acceptance/signin-embed-zorder.ps1`: プロセスの top-level window を z-order 順に（WS_EX_TOPMOST / foreground フラグ付き）+ 埋め込み窓の子 window 一覧 + 画面キャプチャ（raise 前/後）+ 埋め込み窓のクリック。
+- `emulator-dev/tools/acceptance/signin-embed-clickpath.ps1`: **hit test**（`WindowFromPoint` = 誰がクリックを受けるか）+ 全 process の window inventory（foreign dialog も見える）+ 埋め込み窓へのクリック / レンダー窓への直接クリック + title・window class の連続監視 + WebView2 History の書き出し。
+
+### 次にやること
+
+- **§758 入り build を alpha16 として publish**（ff 殿の正式 commit が authoritative）。**alpha15 には popup ホスト化が入っていない**ので、ユーザーの「サインインのタブがもう一度ひ不开かる」症状はまだ残ると考えられる。
+- **ユーザー実機での popup 経路の観測**: §758 build で popup が本当に開いたとき、**ホスト窓（`XalWebViewEmbedPopup`）の中に login.live.com が出るか**、**`ms-xal-0000000048183522://auth` が `captureRedirect` に取り込まれるか**（ログの `the pop-up is hosted in a window of the app` と redirect 取り込み行）を確認する。開発機では popup が再現しないため、**実機 data が要る**。
+- **ユーザー指示の更新**: 「Windows セキュリティ」ダイアログは「**許可**」（放置すると画面入力が完全停止する）。§756 の「socket が止まる」は削除。
+- **issue #32 への訂正コメント**（本追記の 4 件の訂正 + §758 build の到達測定）。
+- 緑ボタン位置の訂正（y 688..724 → **631..724**、中心 (491,704)）を他の run book / ハーネスへ反映。
+
+### 詰っている点
+
+- **§758 の popup 経路が開発機で再現しない**（popup 0、245 s 安定）。popup が出る条件（MSA 側の条件・既存セッション・地域）が不明 ⇒ **§758 を「修正済み」と断定できない**。ユーザー実機での観測が必要。
+- **firewall ダイアログは OS 側の modal**なので自動では閉じられない（`PickerHost` を kill するとオーバーレイは消えるが、Allow ルールは作られない）。ユーザーの許可なしに Allow ルールを作ることはせず、**手順として指示**するにとどめた。
+- **§756 の A/B（longA/longB）は、firewall オーバーレイに飲まれていた**ため「両 arm とも sisu で停止」という結論は**入力が封じられていたことに起因**する。**A/B として中性**なので再実施は不要，但し §757 の UA override・navigation ログという**差分**は実在する（ログで実測済み）。
+- **実 MSA 対話サインインは自動化できない**（§756 から継続）。login.live.com のフォームまでは到達を実測したが、token 取得と join は人的操作が必要。
+- 開発機の実測は **JA / 3440x1440 / Public プロファイル / MCPELAUNCHER_POLL_REAL=3** の値。ユーザー実機（Popup 32 / `ms-xal` 遷移 0）との差は ff 殿の実機 data を参照すること。

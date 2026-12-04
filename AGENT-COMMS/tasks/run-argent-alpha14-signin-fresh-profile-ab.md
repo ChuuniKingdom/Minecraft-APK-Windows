@@ -11,7 +11,10 @@
   - `emulator-dev/tools/acceptance/signin-embed-ab.ps1` (fresh-profile A/B driver)
   - `emulator-dev/tools/acceptance/signin-embed-layout.ps1` (window inventory + title polling + desktop capture)
   - `emulator-dev/tools/acceptance/screen-grab.cs` (whole-desktop capture helper)
+  - `emulator-dev/tools/acceptance/signin-embed-zorder.ps1` (z-order / topmost / foreground probe)
+  - `emulator-dev/tools/acceptance/signin-embed-clickpath.ps1` (hit-test probe: who receives the click + title/window watch + history dump)
   - `emulator-dev/tools/acceptance/acc-longA.signin.txt`, `acc-longB.signin.txt`, `acc-layoutA.signin.txt`, `acc-layoutB.signin.txt` (trimmed sign-in logs of the two arms)
+  - `emulator-dev/tools/acceptance/acc-clickpathF.history.db`, `acc-clickpathG.history.db` (WebView2 history of the two runs that reached login.live.com)
 - **Worktree:** `C:\Users\GALLERIA_USER\Desktop\argent-signin-wt` @ origin/main (`a3c2b1e`)
 - **Build dir:** `emulator-dev/build-stage5-signin` (03:40 JST build = §757; the §758 pop-up hosting is NOT in it)
 
@@ -48,6 +51,32 @@ executable and the §757 build.
    the user's machine) and with the code: the §757 `NewWindowRequested` handler
    returns before `put_Handled(TRUE)` when the URI is empty, so the pop-up stays
    unmanaged and the redirect is lost.
+
+## Addendum 2026-12-05 08:20 JST (§756 追記)
+
+Four corrections to the measurement above, and the §758 build result:
+
+1. **The green サインイン button click DOES work** — §756 §3 is withdrawn. The click
+   reaches `Chrome_RenderWidgetHostHWND` (hit test) and the page advances to
+   `https://login.live.com/oauth20_authorize.srf` (title `サインイン`), with the
+   WebView2 history showing 2 visits. Reproduced twice on the §758 build
+   (`acc-clickpathF`, `acc-clickpathG`).
+2. **The real reason the earlier runs showed "the click does nothing"**: the
+   Windows Firewall consent dialog (`PickerHost.exe`) leaves a full-screen
+   `Shell_SystemDim` overlay over the desktop that swallows every mouse click.
+   Removing it restores the click. The XAL result path is a **file inbox**, not a
+   socket, so the prompt blocks *input*, not the *return path*.
+3. **The visible content of the embedded window IS the WebView2 page** (the
+   Minecraft-branded "サインインする方法" card), not the guest's panel — §756 §8's
+   second half is withdrawn. The button's fill changes to the hover colour
+   `(0,85,44)` when the pointer is over it.
+4. **Green button position corrected**: client x 352..685 / y 631..724 (centre
+   (491,704)), not y 688..724.
+
+§758 build (exe sha256 `128750f3cdaa0015b46ea43ff33755a068d8a8b51ee4761b093f0f04efaf189a`):
+reaches login.live.com, popup 0, stable for 245 s. The popup path of §758 does
+**not** reproduce on this dev machine, so §758 still needs a measurement on the
+user's machine.
 
 ## Not claimed here
 
