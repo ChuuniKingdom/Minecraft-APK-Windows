@@ -63,3 +63,25 @@
 
 - `tools/acceptance/acc-flow-lan-beacon{1..5}.*` (log/out/err/PNG、tree 内 untracked、
   証拠 PNG 3 枚と log.txt 2 件は本 commit に同梱)
+
+## 追記 (2026-12-04 17:05 JST, run `servers-tab1`) — Servers タブはサインイン無しで描画し、/v1/join が実サーバーに対して code=200
+
+上記「Servers タブの内容は未開」を本 run で解消。Play → Servers タブ (575,40) を
+クリックする短窓 run (40s, -PinWindow, NET_TRACE) の結果:
+
+- **Servers タブは featured list を完全描画** (Hive Winterfest バナー + PLAY ボタン、
+  Earth SMP / Galaxite / Enchanted BOX PVP / One Block 等)。上部に
+  「You need a Microsoft account to play on servers.」バナーは出るが、リスト自体は
+  サインイン無しで生きている。証拠: `acc-flow-servers-tab1.step-02-7-after-click.png`。
+- **guest は実外部サーバーの join endpoint に HTTPS を撃ち、大半が code=200**:
+  - `https://nethernet.playhive.com:19132/v1/join?version=1.26.62&protocol=2225&platform=1&id=...` → **200**
+    (Hive。サーバー名が示す通り NetherNet 経路 — §78-79 の websocket CA/socket/recvmsg
+    着地が効く場所)
+  - `play.galaxite.net:19132` / `play.megasmp.gg:19132` / `play.enchanted.gg:19132` /
+    `play.inpvp.net:19132` → 200。`mco.lbsg.net:19132` → 404 (Lifeboat)。
+    非 19132 のフォールバック 2 件は SSL connect error / connect 失敗。
+- **含意**: 外部サーバー参加の HTTPS/discovery/join-token 層は**既に動作**。
+  残ブロッカーはアカウント サインインのみ (#32/#30 の人手 1 本) で、サインイン後の
+  実接続 (RakNet/NetherNet socket dance) が着地済み shim 群の実測機会になる。
+- client は本 run も 40s フル生存 (早期 exit 無し)。net-trace first-call は
+  socket/select/connect のみ (recvmsg は依然 0 — join token 取得は HTTPS のみのため)。
