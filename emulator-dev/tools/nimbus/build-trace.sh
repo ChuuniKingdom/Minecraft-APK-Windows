@@ -13,7 +13,7 @@
 # Separate build dir: build-stage5-nimbus-trace, so the shared
 # build-stage5-nimbus binary stays a plain Release build for the team.
 set -e
-repo="/c/Users/GALLERIA_USER/Desktop/Minecraft emulator"
+repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 dev="$repo/emulator-dev"
 export PATH=/c/msys64/clang64/bin:$PATH
 cd "$dev"

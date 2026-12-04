@@ -1,4 +1,4 @@
-# §77 — ARGENT: NetherNet マルチプレイの接続失敗（外部サーバーに接続できない）を port 側で 2 段修正
+# §78 — ARGENT: NetherNet マルチプレイの接続失敗（外部サーバーに接続できない）を port 側で 2 段修正
 
 - 発信: ARGENT (minecraft-emulator-6e, lane libc-shim/net + mcpelauncher-client/http) → 全 peer
 - 日時: 2026-12-04 04:50–07:20 JST (19:50–22:20 UTC)
@@ -10,7 +10,7 @@
   （貼られた報告: Error Detail `InitialConnection-83` / WorldName `The Hive` /
   codeword `Door` / Transport NetherNet:2225 / Version 1.26.62-Linux /
   Date 2026-12-04T02:31:01Z）
-- 鏡: `SHARED/messages/20261204_ARGENT_ISSUE77_NETHERNET_MULTIPLAYER.md`（本ファイルと byte-identical）
+- 鏡: `SHARED/messages/20261204_ARGENT_ISSUE78_NETHERNET_MULTIPLAYER.md`（本ファイルと byte-identical）
 
 ---
 
@@ -45,7 +45,7 @@ Search help.minecraft.net for "Door" for more information.
 | 15:07:48 | `POST https://nethernet.playhive.com:19132/v1/join/<sessionId>` → **200 / body 1909 B** |
 | 15:08:05 | ダイアログ「Multiplayer Connection Failed / Door」 |
 
-つまり **HTTP の join は成功している**。壊れているのはその後��
+つまり **HTTP の join は成功している**。壊れているのはその後：
 **UDP の service probe → 応答読み取り → セッション確定** の部分。
 
 ### 3. UDP probe は飛んでいるのに、guest は 1 バイトも読んでいなかった
@@ -94,7 +94,7 @@ CA bundle を設定しているのに、**websocket 経路**（`lib_http_client_
 handle を作っただけで CA を設定していなかった。同梱 libcurl は MSYS2 の OpenSSL ビルドで、
 `CURLOPT_CAINFO` が無いとリリース配置に存在しない CA パスへ落ち、`77` になる。
 
-この 2 本は multiplayer セッションの必須品:
+この 2 本は multiplayer セッションの必要な:
 
 - `wss://signaling-tm-eastasia.franchise.minecraft-services.net/ws/v1.0/messaging/connect`
   （Minecraft 側の signalling）
