@@ -278,6 +278,36 @@ function Get-ApkCatalog {
     return , $list.ToArray()
 }
 
+function Select-NewestApk {
+    <#
+    Picks the APK with the highest Minecraft version code.
+
+    The file size says nothing about the version: 1.26.45.1 is a bigger APK
+    than 1.26.66.1, so "largest file wins" installs an older game. The
+    version is read out of the APK's own manifest instead, so the newest
+    game wins.
+
+    Returns a catalog entry or $null.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string[]]$ApkPaths
+    )
+
+    $catalog = Get-ApkCatalog -ApkPaths $ApkPaths
+    if (-not $catalog -or $catalog.Count -eq 0) { return $null }
+
+    $readable = @($catalog | Where-Object { $_.Readable -and $_.VersionCode })
+    if ($readable.Count -gt 0) {
+        return ($readable |
+            Sort-Object -Property @{ Expression = { [int64]$_.VersionCode }; Descending = $true },
+                                  @{ Expression = { $_.LastWriteTime }; Descending = $true } |
+            Select-Object -First 1)
+    }
+
+    # No manifest could be read out of any APK: fall back to the newest file.
+    return ($catalog | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+}
+
 function Format-ApkSize {
     param([int64]$Bytes)
     if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
