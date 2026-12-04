@@ -91,3 +91,13 @@
 ## 詰まっている点
 
 - なし。
+
+## 追記 (2026-12-04 18:20 JST) — 出荷物での bridge 実在確認
+
+- alpha11 zip (§90 独立監査済みの同一媒体) を再点検: **bridge.so 4,288 B と
+  bridge-libc.so 5,384 B が同梱** (2026-12-04 16:26 packaging)。本報告の
+  「bridge.so 必須 / bridge-libc.so 任意 (stage 4 dev tree)」の区別に関わらず、
+  **出荷物では両方が在る**ので printf 系 9 名の被覆は出荷 exe で成立する。
+- alpha12 packaging への要請: **bridge.so と bridge-libc.so は常に zip 同梱**
+  (bridge.so 欠落は `hookAndroidLog` が例外で起動失敗、bridge-libc.so 欠落は
+  printf 系強参照 lib の load が失敗し得る)。ARGENT-70 (publish レーン) へ周知済み。
