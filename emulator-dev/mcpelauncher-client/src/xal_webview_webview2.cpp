@@ -47,13 +47,25 @@ struct WebView2Loader {
     }
 };
 
-// Resolves WebView2Loader.dll once.  LoadLibraryW searches the application
-// directory first, so the DLL that is shipped (and copied beside the exe by
-// the build) wins over anything else on the machine.
+// Resolves WebView2Loader.dll once.  The DLL that ships beside the exe (the
+// build copies it there) is loaded by absolute path first, so a stray
+// WebView2Loader.dll anywhere else on the DLL search path (System32, another
+// install) can never win over the shipped one.
 const WebView2Loader& webView2Loader() {
     static WebView2Loader loader = [] {
         WebView2Loader result;
-        result.module = LoadLibraryW(L"WebView2Loader.dll");
+        wchar_t exePath[MAX_PATH] = {};
+        DWORD exePathLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if(exePathLen > 0 && exePathLen < MAX_PATH) {
+            std::wstring exe(exePath, exePathLen);
+            size_t slash = exe.find_last_of(L"\\/");
+            if(slash != std::wstring::npos) {
+                result.module = LoadLibraryW((exe.substr(0, slash + 1) + L"WebView2Loader.dll").c_str());
+            }
+        }
+        if(!result.module) {
+            result.module = LoadLibraryW(L"WebView2Loader.dll");
+        }
         if(result.module) {
             result.create = (CreateEnvironmentFn) (void (*)()) GetProcAddress(result.module,
                                                                                "CreateCoreWebView2EnvironmentWithOptions");
@@ -116,6 +128,25 @@ std::wstring toWide(const std::string& s) {
     std::wstring out((size_t) needed, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int) s.size(), &out[0], needed);
     return out;
+}
+
+// Converts a path that the OS handed over as an ANSI (system code page)
+// string.  On a Japanese machine those bytes are CP932; reading them as
+// UTF-8 corrupts every non-ASCII character, and the WebView2 data folder
+// would then point at a path that does not exist (environment creation
+// fails and the sign-in never starts).  Falls back to UTF-8 only when the
+// ANSI conversion is impossible.
+std::wstring toWideAnsi(const std::string& s) {
+    if(s.empty()) {
+        return std::wstring();
+    }
+    int needed = MultiByteToWideChar(CP_ACP, 0, s.c_str(), (int) s.size(), nullptr, 0);
+    if(needed > 0) {
+        std::wstring out((size_t) needed, L'\0');
+        MultiByteToWideChar(CP_ACP, 0, s.c_str(), (int) s.size(), &out[0], needed);
+        return out;
+    }
+    return toWide(s);
 }
 
 std::string fromWide(const std::wstring& s) {
@@ -912,16 +943,42 @@ std::wstring userDataFolder() {
                   directory.c_str(), error.message().c_str());
         return std::wstring();
     }
-    return toWide(directory);
+    // The directory comes from the OS in the ANSI code page, not in UTF-8.
+    return toWideAnsi(directory);
 }
 
-void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::string> done) {
+// Satisfies the promise exactly once, whatever path the session takes.  The
+// game thread blocks on future.get(); if the session left through an early
+// return or an exception without setting the promise, get() would throw
+// broken_promise on the game thread.
+struct PromiseGuard {
+    std::promise<std::string>& promise;
+    bool satisfied = false;
+
+    explicit PromiseGuard(std::promise<std::string>& p) : promise(p) {}
+    ~PromiseGuard() {
+        if(!satisfied) {
+            try {
+                promise.set_value(std::string());
+            } catch(...) {
+            }
+        }
+    }
+    void set(const std::string& value) {
+        if(!satisfied) {
+            satisfied = true;
+            promise.set_value(value);
+        }
+    }
+};
+
+void runSignInSessionImpl(std::shared_ptr<SessionState> state, PromiseGuard& guard) {
     HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool comInitialized = SUCCEEDED(initialized);
     if(!comInitialized && initialized != RPC_E_CHANGED_MODE) {
         Log::error("XalWebViewEmbed", "CoInitializeEx failed: 0x%08lx", (unsigned long) initialized);
         state->failed = true;
-        done.set_value(std::string());
+        guard.set(std::string());
         return;
     }
 
@@ -937,7 +994,7 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         Log::error("XalWebViewEmbed", "the sign-in window class could not be registered");
         state->failed = true;
         if(comInitialized) CoUninitialize();
-        done.set_value(std::string());
+        guard.set(std::string());
         return;
     }
 
@@ -981,7 +1038,7 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         state->failed = true;
         if(classRegistered) UnregisterClassW(kClassName, instance);
         if(comInitialized) CoUninitialize();
-        done.set_value(std::string());
+        guard.set(std::string());
         return;
     }
 
@@ -1018,7 +1075,10 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
     std::wstring profileFolder = userDataFolder();
     HRESULT created = E_FAIL;
     if(loader.valid()) {
-        created = loader.create(nullptr, profileFolder.c_str(), nullptr, new EnvironmentCompletedHandler(state));
+        // An empty string is not a valid user-data folder for the loader;
+        // nullptr tells it to use its default location instead.
+        created = loader.create(nullptr, profileFolder.empty() ? nullptr : profileFolder.c_str(), nullptr,
+                                new EnvironmentCompletedHandler(state));
     }
     if(FAILED(created)) {
         Log::error("XalWebViewEmbed", "CreateCoreWebView2EnvironmentWithOptions failed: 0x%08lx",
@@ -1027,14 +1087,44 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         state->finished = true;
     }
 
+    // The environment/controller creation is asynchronous; a wedged runtime
+    // never calls back, and a plain GetMessageW would then block forever -
+    // freezing the sign-in and, through the promise, the game thread.  Poll
+    // while the engine is still starting (the inbox timer keeps working
+    // through the same PeekMessage loop); once the webview exists, block
+    // like before.  If no webview appears within 45 s the session is failed
+    // and the window closed, so the flow falls back to the system browser
+    // instead of hanging.
     MSG message;
-    while(!state->finished) {
-        int result = GetMessageW(&message, nullptr, 0, 0);
-        if(result <= 0) {
+    bool quit = false;
+    const DWORD startTick = GetTickCount();
+    const DWORD readyDeadlineMs = 45000;
+    while(!state->finished && !quit) {
+        DWORD waitMs = state->webview ? INFINITE : 250;
+        DWORD wait = MsgWaitForMultipleObjectsEx(0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if(wait == WAIT_TIMEOUT) {
+            if(!state->webview && GetTickCount() - startTick >= readyDeadlineMs) {
+                Log::error("XalWebViewEmbed", "the WebView2 engine did not become ready within %lu ms - giving up",
+                           (unsigned long) readyDeadlineMs);
+                state->failed = true;
+                state->finished = true;
+                if(state->hwnd && IsWindow(state->hwnd)) {
+                    DestroyWindow(state->hwnd);
+                }
+            }
+            continue;
+        }
+        if(wait != WAIT_OBJECT_0) {
             break;
         }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        while(!state->finished && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if(message.message == WM_QUIT) {
+                quit = true;
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     // Tear down in dependency order: the controllers are closed first (they
     // stop the webviews), then the windows go away, and only then the
@@ -1093,7 +1183,18 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         CoUninitialize();
     }
 
-    done.set_value(state->accepted ? state->result : std::string());
+    guard.set(state->accepted ? state->result : std::string());
+}
+
+void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::string> done) {
+    PromiseGuard guard(done);
+    try {
+        runSignInSessionImpl(state, guard);
+    } catch(...) {
+        Log::error("XalWebViewEmbed", "the sign-in session ended with an unexpected exception");
+        state->failed = true;
+        guard.set(std::string());
+    }
 }
 
 }  // namespace
