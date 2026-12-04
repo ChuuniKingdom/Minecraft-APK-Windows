@@ -378,6 +378,32 @@ void describeAddress(uintptr_t addr) {
     fprintf(stderr, "0x%llx  %s\n", (unsigned long long) addr, description);
 }
 
+// ARGENT 2026-12-04 (issue #40): the short form of formatAddress() for the
+// default one-line crash output. formatAddress() prints the full module path,
+// which wraps a user-pasted one-line report and buries the fields that
+// follow; a crash report from the field arrives as exactly that one line
+// (issue #40 came in as a bare rip with no way to map it), so the module
+// name and offset have to be part of it. Guest libraries are mapped by the
+// linker, not by the loader, so they still show up as "<no module>" and are
+// resolved offline from the linker's load-base lines.
+void formatAddressShort(uintptr_t addr, char *buffer, size_t size) {
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(addr), &module)) {
+        char name[MAX_PATH] = {0};
+        if (GetModuleFileNameA(module, name, sizeof(name) - 1) != 0) {
+            const char *base = strrchr(name, '\\');
+            if (base == nullptr) base = strrchr(name, '/');
+            base = base != nullptr ? base + 1 : name;
+            snprintf(buffer, size, "%s+0x%llx", base,
+                     (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
+            return;
+        }
+    }
+    snprintf(buffer, size, "<no module>");
+}
+
 // --- the stack of the faulting context ------------------------------------
 //
 // RtlCaptureStackBackTrace() walks the stack of whoever calls it. Inside the
@@ -583,10 +609,24 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             ? static_cast<uintptr_t>(record->ExceptionInformation[1])
             : 0;
 
+    // The module+offset of the rip: without it a rip from a field report is
+    // only a raw number -- issue #40 arrived that way and could not be
+    // resolved without the run's full log. The fault address gets the same
+    // treatment when it is far from null (a near-null fault address has no
+    // module; that case is the classic null-pointer dereference). Two
+    // GetModuleHandleExW calls on a once-per-crash path are noise.
+    char ripMod[128];
+    formatAddressShort(reinterpret_cast<uintptr_t>(context ? context->Rip : 0),
+                       ripMod, sizeof(ripMod));
+    char faultMod[128] = "";
+    const bool faultFar = faultAddress >= 0x10000;
+    if (faultFar)
+        formatAddressShort(faultAddress, faultMod, sizeof(faultMod));
+
     fprintf(stderr,
             "[crash] %s code=0x%08lx tid=%lu rip=0x%llx fault=0x%llx "
             "fs_base=0x%llx tcb=%p repairs=%llu reverify=%llu "
-            "acc=%u fs_ovr=%d tls_faults=%u mem=%s\n",
+            "acc=%u fs_ovr=%d tls_faults=%u mem=%s ripmod=%s%s\n",
             exceptionName(record->ExceptionCode),
             (unsigned long) record->ExceptionCode,
             (unsigned long) GetCurrentThreadId(),
@@ -599,7 +639,10 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             accessType,
             fs_override ? 1 : 0,
             g_quiet_repairable,
-            memoryState(reinterpret_cast<const void *>(faultAddress)));
+            memoryState(reinterpret_cast<const void *>(faultAddress)),
+            ripMod,
+            faultFar ? " fmod=" : "",
+            faultFar ? faultMod : "");
     fflush(stderr);
 
     if (!verbose) return EXCEPTION_CONTINUE_SEARCH;

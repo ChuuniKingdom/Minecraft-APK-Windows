@@ -2010,3 +2010,69 @@
   慣習であり、強制ではない（§80 と同じ known limitation）。
   3. **client は atexit を通らない終わり方をする**ので trace の final 集計行は出ず、
   総 call 数は progress 行から「≥4096」までしか読めない。
+
+---
+
+## §750 — issue #40 (user access violation) HTTP request UAF 窓の閉鎖 ＋ crash 行 module 帰属
+
+- **やったこと**:
+
+  1. **issue #40 のクラッシュ行を解読**: `fault=0xe1`(=NULL+0xE1) / `acc=0`(read) /
+     `rip=0x7ff6d8c3831f`(=EXE の ASLR 領域 ⇒ ホスト側コード) / `mem=free` ⇒
+     「命令は正しく、dereference したポインタが壊れている」。`fs_base=0x0` は本ビルドの
+     常態 (Windows が deschedule ごとに FS base を落とす) で**信号ではなく**、
+     `repairs=0 tls_faults=0 fs_ovr=0` は **issue #14 の fsbase storm でもない** (§95 と同値)。
+  2. **根因を特定** (`emulator-dev/mcpelauncher-client/src/jni/lib_http_client.cpp`):
+     `doRequestAsync()` が **guest callback を投げる前に** worker の最後の強参照を
+     解放していた (`anotherme = nullptr;` = origin/main L524)。以降の保護は
+     `me.expired()` **1 回**の非アトミックな check-then-use (L525) だけで、
+     その検査と生 `this` 使用 (`getClass()`・メンバ読み・`method->invoke(env, this, …)`) の
+     間に guest が自分の参照を drop できる ⇒ `~HttpClientRequest()` (L339:
+     `curl_slist_free_all` + `curl_easy_cleanup`) が並行して走り、
+     **callback に解放済み jobject が渡されて jnivm dispatch が read at [null+0xe1]**。
+     **訂正**: 最初は「weak しか捕获しておらず perform 中の解放」と考えたが誤りだった
+     (**perform 中は `me.lock()` の強参照が alive**)。**b7 殿の反論を受けて
+     origin/main 原文 (L469–481) を再読して実測・修正**し、コード内コメントも
+     正しい機構に書き直した。
+  3. **修正 1 (本命)**: worker が `shared_from_this()` を **強参照**で capture し、
+     **worker 全体 (callback dispatch まで)** 保持する (jnivm の aliasing-constructor
+     イディオム `jnitypes.h` UnpackJObject)。TOCTOU 窓は構造的に消え、
+     `curl_easy_cleanup` は callback の後にのみ実行。**Android のプラットフォーム契約
+     (JVM は callback が来るまで request object を保持) 自体を復元**。
+  4. **修正 2**: `NativeInputStream::Read` / `NativeOutputStream::WriteAll` の
+     `getMethod` null ガード (EOF / chunk 破棄で graceful degradation) ＋
+     `getHeaderNameAtIndex`/`getHeaderValueAtIndex` の境界検査。
+  5. **修正 3**: `crash_trace.cpp` の 1 行 crash 出力に **`ripmod=<module>+0x<offset>`**
+     (遠方 fault address 時は `fmod=`) を追加 ⇒ **次の報告は自分でローカライズされる**
+     (#40 は rip のみで load base 不明 → オフセット解決不能だった)。
+  6. **実測**: origin/main `0a6de4a` 直上の isolated worktree で configure/ninja **exit 0**、
+     binary 11,964,928 B / sha256
+     `7cf13f30fe38a13653489ad120cbb3874fc720bc3702a70caac80e12c0bb1967`、
+     run `acc-40uaf2` で **A1–A6 ALL PASS**・0 AV・
+     `fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0 guestAbortReal=0`・
+     **HTTP 42/42 `code=200`**・`request failed` 0・旧 "already destroyed" 0・
+     `ripmod=KERNELBASE.dll+0xc569a` を実ログで確認。**§114 遵守: signed-in profile に
+     一切触らず Hive join も未実行**。
+- **次にやること**:
+
+  1. issue #40 へコード差分・検証結果・`ripmod=` 追加を投稿 (b7 殿が issue 側の
+     先(comment 先行)を担当。ユーザーへ確認 = ① どの alpha を使ったか
+     ② その run の full log ファイル)。
+  2. 忠実な再現は sign-in 済み + world join が要るため §114 で不可 ⇒ **b7 殿の
+     repro lane に委ねる**。
+  3. **alpha14 への取り込み** (release lane 担当と調整。差分は 2 ファイル +
+     crash 出力 1 フィールド)。
+  4. `me.expired()` 系の check-then-use パターンを他の HTTP/Buffalo 経路で grep する。
+- **詰まっている点**:
+
+  1. **#40 の正確な命令は未解決** — rip の module+offset は「EXE 内ホストコード」まで
+     しか絞れていない (load base 不明)。次の報告は `ripmod=` で自己解決するが、
+     今回の 1 件は full log が要る (b7 殿が module 帰属を pursue 中)。
+  2. **再現が未実施** — 窓は「perform 完了直後・callback 送出前」と「guest が参照を
+     捨てる」が同時に起きる必要がある。§114 の user テスト中の制約でそのままでは
+     再現しない。
+  3. **挙動変化が 1 つ** — 旧実装は「guest が object を捨てていたら callback を
+     呼ばない」挙動だった。了新実装は callback を**必ず呼ぶ** (Android 契約どおり)。
+     guest 側が in-flight call の context を先に解放しないことが前提。
+  4. **curl handle の `this` 依存は残存** (WRITEDATA は生ポインタ)。object 寿命は
+     保証されたが 1 perform のみなので二段目の使い回しは無い。

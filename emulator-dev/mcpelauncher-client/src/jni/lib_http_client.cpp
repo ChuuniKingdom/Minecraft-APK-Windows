@@ -466,37 +466,61 @@ void HttpClientRequest::setHttpHeader(std::shared_ptr<FakeJni::JString> name, st
 
 void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
     call_handle = sourceCall;
-    auto me = this->weak_from_this();
     FakeJni::LocalFrame frame;
     auto&& jvm = &frame.getJniEnv().getVM();
-    std::thread([=]() {
+    // ARGENT 2026-12-04 (issue #40): the worker thread now holds a STRONG
+    // reference for its whole body, including the guest callback dispatch.
+    //
+    // The old code captured weak_from_this() and did `me.lock()` at the top of
+    // the worker, so the perform itself was safe - that strong reference kept
+    // the object alive across curl_easy_perform. The defect was one line
+    // later: `anotherme = nullptr;` released the last host-side reference
+    // *before* the guest callback was dispatched, and the only remaining
+    // protection was `if (me.expired())`, a non-atomic check-then-use. Between
+    // that check and the raw-`this` uses that follow - getClass(), the member
+    // reads, and `method->invoke(env, this, ...)` - the guest thread could
+    // drop its own reference. ~HttpClientRequest() then ran
+    // curl_slist_free_all()/curl_easy_cleanup() while the worker was still
+    // reading those members, and the callback was handed a dangling jobject.
+    // That is the field crash of issue #40: EXCEPTION_ACCESS_VIOLATION, read
+    // at [null+0xe1], rip inside the client exe, ~4.5 min into a signed-in
+    // session with an achievements poll in flight (2026-12-04 20:33 JST).
+    //
+    // Holding the reference for the whole worker also restores the platform
+    // contract: on Android the JVM keeps the Java request object alive until
+    // the callback fires, so the guest may rely on OnRequestCompleted /
+    // OnRequestFailed arriving for every request it started. The destructor
+    // now waits (via the refcount) until the worker thread is done, and
+    // curl_easy_cleanup then runs on the thread that used the handle.
+    auto base = this->shared_from_this();
+    // jnivm's own idiom (jnitypes.h UnpackJObject): the aliasing constructor
+    // keeps the control block of the base shared_ptr alive while the pointer
+    // points at the derived type.
+    auto self = std::shared_ptr<HttpClientRequest>(
+            base, dynamic_cast<HttpClientRequest *>(base.get()));
+    std::thread([self, jvm, sourceCall]() {
         FakeJni::JniEnvContext ctx(*jvm);
         try {
-            auto anotherme = me.lock();
-            if(anotherme == nullptr) {
-                Log::error("HttpClient", "doRequestAsync called, HttpClientRequest is already destroyed");
-                return;
-            }
-            Log::info("HttpClient", "perform start: %s", urlStr.c_str());
-            auto ret = curl_easy_perform(curl);
+            Log::info("HttpClient", "perform start: %s", self->urlStr.c_str());
+            auto ret = curl_easy_perform(self->curl);
             long response_code;
-            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-            Log::info("HttpClient", "perform done: %s ret=%d (%s) code=%ld", urlStr.c_str(), (int)ret,
+            curl_easy_getinfo(self->curl, CURLINFO_RESPONSE_CODE, &response_code);
+            Log::info("HttpClient", "perform done: %s ret=%d (%s) code=%ld", self->urlStr.c_str(), (int)ret,
                       curl_easy_strerror(ret), response_code);
-            if (HttpTraceMatches(urlStr)) {
+            if (HttpTraceMatches(self->urlStr)) {
                 Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
-                          response_code, method.c_str(), urlStr.c_str(), traceBody.size());
+                          response_code, self->method.c_str(), self->urlStr.c_str(), self->traceBody.size());
                 Log::info("HttpTrace", "req: method=%s reqbody=%zu bytes (captured %zu)",
-                          method.c_str(), traceReqBodyTotal, traceReqBody.size());
-                std::string reqBodyText = EscapeForLog(traceReqBody, HTTP_TRACE_PRINT_LIMIT);
-                std::string respBodyText = EscapeForLog(traceBody, HTTP_TRACE_PRINT_LIMIT);
+                          self->method.c_str(), self->traceReqBodyTotal, self->traceReqBody.size());
+                std::string reqBodyText = EscapeForLog(self->traceReqBody, HTTP_TRACE_PRINT_LIMIT);
+                std::string respBodyText = EscapeForLog(self->traceBody, HTTP_TRACE_PRINT_LIMIT);
                 if (!HttpTraceRawBody()) {
                     reqBodyText = MaskSecretJsonFields(reqBodyText);
                     reqBodyText = MaskSecretFormFields(reqBodyText);
                     respBodyText = MaskSecretJsonFields(respBodyText);
                 }
                 Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());
-                for (const auto &h : traceReqHeaders) {
+                for (const auto &h : self->traceReqHeaders) {
                     size_t sep = h.find(':');
                     if (sep == std::string::npos) {
                         Log::info("HttpTrace", "req hdr: %s", h.c_str());
@@ -516,21 +540,20 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 }
                 Log::info("HttpTrace", "body: %s", respBodyText.c_str());
                 size_t hdrShown = 0;
-                for (const auto &h : headers) {
+                for (const auto &h : self->headers) {
                     if (hdrShown++ >= 32) break;
                     Log::info("HttpTrace", "hdr: %s: %s", h.name.c_str(), h.value.c_str());
                 }
             }
-            anotherme = nullptr; // Clear the shared pointer to avoid dangling reference
-            if (me.expired()) {
-                Log::error("HttpClient", "doRequestAsync called, HttpClientRequest is already destroyed");
-                return;
-            }
             FakeJni::LocalFrame frame;
             if(ret == CURLE_OK) {
                 Log::trace("HttpClient", "Response: code: %ld", response_code);
-                auto method = getClass().getMethod("(JLcom/xbox/httpclient/HttpClientResponse;)V", "OnRequestCompleted");
-                method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<HttpClientResponse>(sourceCall, response_code, response, headers)));
+                auto method = self->getClass().getMethod("(JLcom/xbox/httpclient/HttpClientResponse;)V", "OnRequestCompleted");
+                if(method) {
+                    method->invoke(frame.getJniEnv(), self.get(), sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<HttpClientResponse>(sourceCall, response_code, self->response, self->headers)));
+                } else {
+                    Log::error("HttpClient", "OnRequestCompleted not found in the guest - the response is not reported to it");
+                }
             } else {
                 // The guest's own DEX declares
                 //   OnRequestFailed(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V
@@ -539,14 +562,14 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 // two-string variant is never present in this guest, so it must
                 // not be used: the native implementation would read the third
                 // string and the boolean from registers that were never set.
-                Log::error("HttpClient", "request failed: %s ret=%d (%s)", urlStr.c_str(), (int)ret,
+                Log::error("HttpClient", "request failed: %s ret=%d (%s)", self->urlStr.c_str(), (int)ret,
                            curl_easy_strerror(ret));
-                auto method = getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
+                auto method = self->getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
                 if(method) {
                     // The second string carries the reason.  It used to be
                     // empty, which made every failure look the same to the
                     // guest and to the user.
-                    method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
+                    method->invoke(frame.getJniEnv(), self.get(), sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
                                    frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(curl_easy_strerror(ret))),
                                    frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
                                    ret == CURLE_COULDNT_RESOLVE_PROXY || ret == CURLE_COULDNT_RESOLVE_HOST || ret == CURLE_COULDNT_CONNECT);
@@ -555,14 +578,11 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                 }
             }
         } catch(...) {
-            if(me.expired()) {
-                Log::error("HttpClient", "Exception in doRequestAsync, HttpClientRequest is already destroyed");
-                return;
-            }
+            Log::error("HttpClient", "Exception in the doRequestAsync worker thread for %s", self->urlStr.c_str());
             FakeJni::LocalFrame frame(*jvm);
-            auto method = getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
+            auto method = self->getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
             if(method) {
-                method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
+                method->invoke(frame.getJniEnv(), self.get(), sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
                                frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
                                frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
                                false);
@@ -576,10 +596,16 @@ FakeJni::JInt HttpClientResponse::getNumHeaders() {
 }
 
 std::shared_ptr<FakeJni::JString> HttpClientResponse::getHeaderNameAtIndex(FakeJni::JInt index) {
+    // ARGENT 2026-12-04 (issue #40): the index is guest-controlled; an
+    // out-of-range value used to read past the vector. An empty string keeps
+    // the guest inside its own loop bounds without handing it a null.
+    if (index < 0 || (size_t) index >= headers.size()) return std::make_shared<FakeJni::JString>();
     return std::make_shared<FakeJni::JString>(headers[index].name);
 }
 
 std::shared_ptr<FakeJni::JString> HttpClientResponse::getHeaderValueAtIndex(FakeJni::JInt index) {
+    // Same guard as getHeaderNameAtIndex.
+    if (index < 0 || (size_t) index >= headers.size()) return std::make_shared<FakeJni::JString>();
     return std::make_shared<FakeJni::JString>(headers[index].value);
 }
 
@@ -686,6 +712,18 @@ NativeInputStream::NativeInputStream(FakeJni::JLong call_handle) : call_handle(c
 size_t NativeInputStream::Read(void *buffer, size_t size) {
     FakeJni::LocalFrame frame;
     auto method = getClass().getMethod("(JJ[BJJ)I", "nativeRead");
+    if (!method) {
+        // ARGENT 2026-12-04 (issue #40): a missing method used to crash the
+        // process (null deref in the jnivm dispatch, the same class of crash
+        // as setHttpHeader's null header, atfix13). Report EOF instead: curl
+        // treats the short read as the end of the request body and the
+        // request completes instead of taking the process down.
+        static std::once_flag once;
+        std::call_once(once, []() {
+            Log::error("HttpClient", "nativeRead not found in the guest - the request body stream reports EOF");
+        });
+        return 0;
+    }
     auto buf = std::make_shared<FakeJni::JByteArray>((size_t)std::numeric_limits<jsize>::max() < size ? std::numeric_limits<jsize>::max() : (jsize)size);
     jvalue ret = method->invoke(frame.getJniEnv(), this, call_handle, offset, frame.getJniEnv().createLocalReference(buf), (FakeJni::JLong)0, (FakeJni::JLong)buf->getSize());
     if(ret.i != -1) {
@@ -701,5 +739,15 @@ NativeOutputStream::NativeOutputStream(FakeJni::JLong call_handle) : call_handle
 void NativeOutputStream::WriteAll(std::shared_ptr<FakeJni::JByteArray> data) {
     FakeJni::LocalFrame frame;
     auto method = getClass().getMethod("(J[BII)V", "nativeWrite");
+    if (!method) {
+        // Same guard as NativeInputStream::Read: degrade instead of crashing.
+        // The bytes of this chunk are dropped; the response stays short but
+        // the process survives and the log says why.
+        static std::once_flag once;
+        std::call_once(once, []() {
+            Log::error("HttpClient", "nativeWrite not found in the guest - response body chunks are dropped");
+        });
+        return;
+    }
     method->invoke(frame.getJniEnv(), this, call_handle, frame.getJniEnv().createLocalReference(data), (FakeJni::JInt)0, (FakeJni::JInt)data->getSize());
 }
