@@ -6,6 +6,7 @@
 #include "dev_random.h"
 #include "errno_shim.h"
 #include "guest_futex.h"
+#include "guest_msg_abi.h"
 #include "guest_tcb.h"
 #include "syscall_census.h"
 #include "wait_trace.h"
@@ -1086,21 +1087,11 @@ SHIM_SYSV size_t api_wcsrtombs(char* destination, const uint32_t** source, size_
 SHIM_SYSV const char* api_gai_strerror(int) { return "getaddrinfo failed"; }
 
 // bionic msghdr (x86_64): name ptr, namelen, pad, iov ptr, iovlen, control ptr,
-// controllen, flags.
-struct BionicMsghdr {
-    void* name;
-    uint32_t name_length;
-    uint32_t pad;
-    void* iov;
-    size_t iov_length;
-    void* control;
-    size_t control_length;
-    int flags;
-};
-
-// bionic cmsghdr: size_t len, int level, int type. Next header is aligned to
-// size_t (8 on x86_64).
-struct BionicCmsghdr { size_t length; int level; int type; };
+// controllen, flags.  bionic cmsghdr: size_t len, int level, int type.  Next
+// header is aligned to size_t (8 on x86_64).  The layouts are shared with the
+// recvmsg() implementation in net.cpp (see guest_msg_abi.h).
+using BionicMsghdr = GuestMsghdr;
+using BionicCmsghdr = GuestCmsghdr;
 
 SHIM_SYSV BionicCmsghdr* api___cmsg_nxthdr(BionicMsghdr* message, BionicCmsghdr* header) {
     if (!message || !header) return nullptr;

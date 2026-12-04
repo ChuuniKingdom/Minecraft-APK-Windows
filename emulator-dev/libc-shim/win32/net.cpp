@@ -3,9 +3,11 @@
 // select, read/close) stays uniform with file fds. AF_INET/AF_INET6,
 // SOCK_STREAM/SOCK_DGRAM constants and sockaddr_in/in6/hostent/addrinfo
 // layouts match between Linux and Windows x64, so netdb results pass through
-// directly; only recvmsg (control-data packing) is unimplemented.
+// directly; recvmsg() is served by recvfrom() and drops the (unused)
+// ancillary data.
 #include "abi.h"
 #include "errno_shim.h"
+#include "guest_msg_abi.h"
 #include "guest_tcb.h"
 #include "pipe_trace.h"
 #include "spin_trace.h"
@@ -45,6 +47,7 @@ struct NetTrace {
     unsigned long long connects = 0;
     unsigned long long connect_fail = 0;
     unsigned long long recvs = 0;
+    unsigned long long recvmsgs = 0;
     unsigned long long sends = 0;
     unsigned long long selects = 0;
     unsigned long long binds = 0;
@@ -67,10 +70,10 @@ struct NetTrace {
             return;
         fprintf(stderr,
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
-                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
+                "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
                 "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
-                sockets, socket_fail, connects, connect_fail, recvs, sends,
-                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
+                sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
                 poll_ready);
         fflush(stderr);
     }
@@ -81,10 +84,10 @@ struct NetTrace {
     void report() const {
         fprintf(stderr,
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
-                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
+                "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
                 "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
-                sockets, socket_fail, connects, connect_fail, recvs, sends,
-                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
+                sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
                 poll_ready);
         fflush(stderr);
     }
@@ -249,9 +252,64 @@ SHIM_SYSV ssize_t api_sendto(int fd, const void* buffer, uint64_t length, int fl
     return result;
 }
 
-SHIM_SYSV ssize_t api_recvmsg(int, void*, int) {
-    errno = guest_errno::from_host(ENOSYS); // guest msg_control packing is not needed by the game
-    return -1;
+SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
+    ensure_wsa();
+    if (g_net_trace.enabled) {
+        ++g_net_trace.recvmsgs;
+        ++g_net_trace.ops;
+        g_net_trace.announce(256u, "recvmsg");
+    }
+    auto* header = static_cast<GuestMsghdr*>(message);
+    if (!header) { errno = EFAULT; return -1; }
+
+    const size_t max_iovs = 16;
+    size_t iov_count = header->iov_length;
+    if (iov_count > max_iovs) { errno = EINVAL; return -1; }
+    if (iov_count == 0) return 0;  // a read with no buffer is a zero-length read
+    auto* iov = static_cast<GuestIovec*>(header->iov);
+    if (!iov) { errno = EFAULT; return -1; }
+
+    // recvfrom() takes a single buffer, so a scattered read goes through a
+    // bounce buffer.  The guest only ever hands over one iovec.
+    std::vector<char> bounce;
+    char* target = static_cast<char*>(iov[0].base);
+    size_t target_length = iov[0].length;
+    bool scattered = iov_count > 1;
+    if (scattered) {
+        size_t total = 0;
+        for (size_t i = 0; i < iov_count; ++i) total += iov[i].length;
+        bounce.resize(total);
+        target = bounce.data();
+        target_length = total;
+    }
+
+    // MSG_PEEK is the only receive flag Winsock shares with bionic; the
+    // guest never passes any flag at all.
+    int host_flags = 0;
+    if (flags & 0x0002) host_flags |= MSG_PEEK;
+
+    int address_length = header->name ? static_cast<int>(header->name_length) : 0;
+    int received = ::recvfrom(socket_of(fd), target, static_cast<int>(target_length),
+                              host_flags, static_cast<sockaddr*>(header->name),
+                              header->name ? &address_length : nullptr);
+    if (received < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
+    if (header->name) header->name_length = static_cast<uint32_t>(address_length);
+    if (scattered) {
+        size_t left = static_cast<size_t>(received);
+        size_t offset = 0;
+        for (size_t i = 0; i < iov_count && left; ++i) {
+            size_t chunk = left < iov[i].length ? left : iov[i].length;
+            memcpy(iov[i].base, bounce.data() + offset, chunk);
+            offset += chunk;
+            left -= chunk;
+        }
+    }
+    // No ancillary data is produced, so the guest has to be told that the
+    // control buffer is empty: its reader parses whatever is in there
+    // otherwise (webrtc looks for a timestamp and the ECN marking).
+    header->control_length = 0;
+    header->flags = 0;
+    return received;
 }
 
 SHIM_SYSV int api_getsockname(int fd, void* address, uint32_t* length) {

@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -99,6 +101,18 @@ bool fd_is_socket(int fd) {
     int length = sizeof(type);
     return getsockopt(static_cast<SOCKET>(handle), SOL_SOCKET, SO_TYPE,
                        reinterpret_cast<char*>(&type), &length) == 0;
+}
+
+// ARGENT (2026-12-04): the opt-in socket trace.  net.cpp reads the same
+// environment variable; this file needs it for the epoll side of the story
+// (the guest's multiplayer socket is never read from, so either the socket is
+// never registered with epoll, or the wait never reports it as readable).
+bool net_trace_enabled() {
+    static const bool on = [] {
+        const char* value = getenv("MCPELAUNCHER_NET_TRACE");
+        return value && *value && strcmp(value, "0") != 0;
+    }();
+    return on;
 }
 
 // Readiness probe for a non-socket descriptor.
@@ -248,6 +262,7 @@ SHIM_SYSV int api_epoll_ctl(int epfd, int op, int fd, void* event) {
     auto& entries = instance->entries;
     auto match = std::find_if(entries.begin(), entries.end(),
                               [fd](const EpollEntry& entry) { return entry.fd == fd; });
+    int result = 0;
     switch (op) {
     case kEpollCtlAdd:
         if (match != entries.end()) {
@@ -255,7 +270,7 @@ SHIM_SYSV int api_epoll_ctl(int epfd, int op, int fd, void* event) {
             return -1;
         }
         entries.push_back(EpollEntry{fd, requested.events, requested.data});
-        return 0;
+        break;
     case kEpollCtlMod:
         if (match == entries.end()) {
             errno = ENOENT;
@@ -263,18 +278,27 @@ SHIM_SYSV int api_epoll_ctl(int epfd, int op, int fd, void* event) {
         }
         match->events = requested.events;
         match->data = requested.data;
-        return 0;
+        break;
     case kEpollCtlDel:
         if (match == entries.end()) {
             errno = ENOENT;
             return -1;
         }
         entries.erase(match);
-        return 0;
+        break;
     default:
         errno = EINVAL;
         return -1;
     }
+    // ARGENT (2026-12-04): a socket that is registered with epoll but never
+    // reported as readable is one half of the multiplayer failure, so the
+    // registration is traced.
+    if (net_trace_enabled() && fd_is_socket(fd)) {
+        std::fprintf(stderr, "[net-trace] epoll_ctl(op=%d fd=%d events=0x%x) socket\n", op, fd,
+                     requested.events);
+        std::fflush(stderr);
+    }
+    return result;
 }
 
 // Translates the guest's interest bits into the winsock poll bits.
@@ -395,6 +419,17 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
                       trace_fd, trace_kind, trace_avail);
 
     std::vector<short> revents(snapshot.size(), 0);
+    // ARGENT (2026-12-04): the counters for the epoll side of the story.  The
+    // guest's multiplayer socket is never read from; these numbers say whether
+    // the socket is in the set at all (epoll_sock_fds) and whether the wait
+    // ever reported it as readable (epoll_ready).
+    static unsigned long long epoll_calls = 0;
+    static unsigned long long epoll_sock_fds = 0;
+    static unsigned long long epoll_ready = 0;
+    static ULONGLONG epoll_last_ms = 0;
+    const bool trace_epoll = net_trace_enabled();
+    ++epoll_calls;
+    epoll_sock_fds += sockets.size();
     if (!sockets.empty()) {
         ULONG wait = timeout < 0 ? INFINITE : static_cast<ULONG>(timeout);
         int result = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), wait);
@@ -405,6 +440,9 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
         }
         for (size_t i = 0; i < sockets.size(); ++i)
             revents[socket_index[i]] = sockets[i].revents;
+        for (size_t i = 0; i < sockets.size(); ++i)
+            if (sockets[i].revents)
+                ++epoll_ready;
     } else if (sleep_arm && !wait_fds.empty()) {
         // Wait for the pipes to get data instead of reporting them ready.
         // The wait is bounded so a guest that waits for a descriptor that
@@ -447,6 +485,16 @@ SHIM_SYSV int api_epoll_wait(int epfd, void* events, int maxevents, int timeout)
     }
 
     int ready = 0;
+    if (trace_epoll) {
+        ULONGLONG now = GetTickCount64();
+        if (!epoll_last_ms || now - epoll_last_ms >= 2000) {
+            epoll_last_ms = now;
+            std::fprintf(stderr,
+                         "[net-trace] epoll_wait calls=%llu entries=%zu sock_fds=%llu ready=%llu\n",
+                         epoll_calls, snapshot.size(), epoll_sock_fds, epoll_ready);
+            std::fflush(stderr);
+        }
+    }
     for (size_t i = 0; i < always_ready.size(); ++i) {
         const EpollEntry& entry = snapshot[always_ready[i]];
         revents[always_ready[i]] = static_cast<short>(entry.events & 0x7);

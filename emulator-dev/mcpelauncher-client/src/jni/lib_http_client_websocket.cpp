@@ -68,6 +68,15 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
         header = curl_slist_append(header, ("Sec-WebSocket-Protocol: " + wst->asStdString()).data());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
         auto ret = curl_easy_perform(curl);
+        if(ret != CURLE_OK) {
+            // ARGENT (2026-12-04): the URL and the curl error are the only
+            // way to tell *which* websocket failed.  The guest opens several
+            // of them (the CoHTML bridge, the NetherNet signalling), and a
+            // failing one makes the guest give up on the multiplayer
+            // session, so the reason belongs in the log.
+            Log::error("HTTPClientWebSocket", "websocket connect failed url=%s curl=%d (%s)",
+                       url->asStdString().c_str(), (int)ret, curl_easy_strerror(ret));
+        }
         if(ret == CURLE_OK) {
             sendOpened();
 
@@ -136,7 +145,8 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
             }
             sendClosed();
         } else {
-            Log::error("HTTPClientWebSocket", "websocket connection closed with an error");
+            Log::error("HTTPClientWebSocket", "websocket connection closed with an error url=%s",
+                       url->asStdString().c_str());
             connected = false;
             FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
             auto method = getClass().getMethod("()V", "onFailure");
