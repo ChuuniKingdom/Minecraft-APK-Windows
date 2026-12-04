@@ -5,6 +5,8 @@
 #include <minecraft/imported/glesv2_symbols.h>
 #include <cstring>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include <exception>
 #include <cstdlib>
@@ -64,6 +66,269 @@ struct GuestGLForwarder<Tag, R (*)(Args...)> {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Out-parameters of a GLES3 entry point the host does not provide.
+//
+// The forwarder degrades to a no-op when the host context has no such entry
+// point, and a no-op that leaves the out-parameters alone makes the guest read
+// uninitialised memory: an uninitialised GLint for a capability query, an
+// uninitialised name buffer for glGetProgramResourceName, an uninitialised id
+// for glGenVertexArrays.  Every symbol that has an out-parameter is therefore
+// described in the table further down, so that the no-op path can initialise
+// them.
+//
+// The description of a symbol is two masks and one index:
+//
+//   * the scalar mask: the arguments that receive a single value;
+//   * the buffer mask: the arguments that receive an array or a raw buffer;
+//   * the capacity index: the argument that holds the number of elements (or
+//     the number of bytes, for a raw buffer) the guest reserved.
+//
+// The masks are bit masks over the argument indices of the symbol, counted
+// from 0 in its parameter list.  A capacity index of kCapTexLevel means that
+// the capacity is not an argument but the size of a texture level, which the
+// host has to be asked for.
+// ---------------------------------------------------------------------------
+
+constexpr size_t kNoCapacity = static_cast<size_t>(-1);
+// The capacity is not an argument but the size of a texture level.
+constexpr size_t kCapTexLevel = static_cast<size_t>(-2);
+constexpr size_t kCapTexLevelCompressed = static_cast<size_t>(-3);
+
+// The size of a compressed texture level.  The ES2 glad headers do not carry
+// the token and the desktop headers spell it GL_TEXTURE_COMPRESSED_IMAGE_SIZE.
+constexpr GLenum kGlTextureCompressedImageSize = 0x86A0;
+
+// A texture level is never bigger than this.  A larger value means that the
+// host did not answer the query, and the buffer is then left alone.
+constexpr size_t kMaxGuestGLBufferBytes = 64u * 1024u * 1024u;
+
+// Number of components of a texture format.
+size_t glFormatComponentCount(GLenum format) {
+    switch(format) {
+    case GL_RED:
+    case GL_ALPHA:
+    case GL_LUMINANCE:
+    case GL_DEPTH_COMPONENT:
+    case GL_RED_INTEGER:
+        return 1;
+    case GL_RG:
+    case GL_LUMINANCE_ALPHA:
+    case GL_DEPTH_STENCIL:
+    case GL_RG_INTEGER:
+        return 2;
+    case GL_RGB:
+    case GL_BGR:
+    case GL_RGB_INTEGER:
+        return 3;
+    case GL_RGBA:
+    case GL_BGRA:
+    case GL_RGBA_INTEGER:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+// Bytes per component of a pixel type.
+size_t glTypeComponentSize(GLenum type) {
+    switch(type) {
+    case GL_UNSIGNED_BYTE:
+    case GL_BYTE:
+        return 1;
+    case GL_UNSIGNED_SHORT:
+    case GL_SHORT:
+    case GL_HALF_FLOAT:
+        return 2;
+    case GL_UNSIGNED_INT:
+    case GL_INT:
+    case GL_FLOAT:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+// Bytes per pixel of a format and type pair.  Zero means that the pair is not
+// known, and the buffer is then left alone.
+size_t glFormatTypeByteSize(GLenum format, GLenum type) {
+    switch(type) {
+    // The packed types hold a whole pixel in one element.
+    case GL_UNSIGNED_SHORT_4_4_4_4:
+    case GL_UNSIGNED_SHORT_5_5_5_1:
+    case GL_UNSIGNED_SHORT_5_6_5:
+        return 2;
+    case GL_UNSIGNED_INT_2_10_10_10_REV:
+    case GL_UNSIGNED_INT_10F_11F_11F_REV:
+    case GL_UNSIGNED_INT_24_8:
+    case GL_UNSIGNED_INT_5_9_9_9_REV:
+        return 4;
+    default:
+        break;
+    }
+    const size_t components = glFormatComponentCount(format);
+    const size_t componentSize = glTypeComponentSize(type);
+    if(components == 0 || componentSize == 0)
+        return 0;
+    return components * componentSize;
+}
+
+// Size of one texture level in the format and the type the guest asked for.
+// The guest sizes its buffer from the requested format, so the size has to be
+// computed from that format and not from the internal format of the texture:
+// a texture that is stored as RGB8 but read as RGBA is written as RGBA, and
+// the other way round writing the internal size would run past the end of the
+// guest's buffer.
+size_t hostTexLevelByteSize(GLenum target, GLint level, GLenum format, GLenum type) {
+    const size_t pixelSize = glFormatTypeByteSize(format, type);
+    if(pixelSize == 0)
+        return 0;
+    auto getLevelParam = reinterpret_cast<PFNGLGETTEXLEVELPARAMETERIVPROC>(
+            fake_egl::eglGetProcAddress("glGetTexLevelParameteriv"));
+    if(getLevelParam == nullptr)
+        return 0;
+    GLint width = 0, height = 0, depth = 0;
+    getLevelParam(target, level, GL_TEXTURE_WIDTH, &width);
+    getLevelParam(target, level, GL_TEXTURE_HEIGHT, &height);
+    getLevelParam(target, level, GL_TEXTURE_DEPTH, &depth);
+    if(width <= 0 || height <= 0)
+        return 0;
+    const size_t layers = depth > 0 ? static_cast<size_t>(depth) : 1;
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) *
+                         layers * pixelSize;
+    return bytes <= kMaxGuestGLBufferBytes ? bytes : 0;
+}
+
+// Size of one compressed texture level, measured with the host's own query.
+size_t hostCompressedTexLevelByteSize(GLenum target, GLint level) {
+    auto getLevelParam = reinterpret_cast<PFNGLGETTEXLEVELPARAMETERIVPROC>(
+            fake_egl::eglGetProcAddress("glGetTexLevelParameteriv"));
+    if(getLevelParam == nullptr)
+        return 0;
+    GLint size = 0;
+    getLevelParam(target, level, kGlTextureCompressedImageSize, &size);
+    if(size <= 0)
+        return 0;
+    const size_t bytes = static_cast<size_t>(size);
+    return bytes <= kMaxGuestGLBufferBytes ? bytes : 0;
+}
+
+// Capacity of a buffer out-parameter, in elements.  Zero means "unknown", and
+// the buffer is then left alone.
+template <size_t CapIndex, typename Tuple>
+size_t guestGLBufferCapacity(const Tuple &args) {
+    if constexpr(CapIndex == kNoCapacity) {
+        return 0;
+    } else if constexpr(CapIndex == kCapTexLevel) {
+        const GLenum target = static_cast<GLenum>(std::get<0>(args));
+        const GLint level = static_cast<GLint>(std::get<1>(args));
+        const GLenum format = static_cast<GLenum>(std::get<2>(args));
+        const GLenum type = static_cast<GLenum>(std::get<3>(args));
+        return hostTexLevelByteSize(target, level, format, type);
+    } else if constexpr(CapIndex == kCapTexLevelCompressed) {
+        const GLenum target = static_cast<GLenum>(std::get<0>(args));
+        const GLint level = static_cast<GLint>(std::get<1>(args));
+        return hostCompressedTexLevelByteSize(target, level);
+    } else {
+        const GLsizei capacity = std::get<CapIndex>(args);
+        return capacity > 0 ? static_cast<size_t>(capacity) : 0;
+    }
+}
+
+// The type a pointer argument points to.  A pointer that cannot be written,
+// a const pointer or a pointer to a function, gets the marker type instead:
+// the out-parameter tables never name such an argument, but the compiler
+// still instantiates the fill code for every argument of every symbol.
+struct GuestGLNotWritable {};
+
+template <typename T>
+using GuestGLPointee = std::conditional_t<
+        std::is_pointer_v<T> && !std::is_const_v<std::remove_pointer_t<T>> &&
+                !std::is_function_v<std::remove_pointer_t<T>>,
+        std::remove_cv_t<std::remove_pointer_t<T>>, GuestGLNotWritable>;
+
+// Initialises a single-valued out-parameter: a query that has nothing to
+// report answers with zero.
+template <typename T>
+void fillGuestGLScalarOutParam(T value) {
+    using Pointee = GuestGLPointee<T>;
+    if constexpr(!std::is_same_v<Pointee, GuestGLNotWritable> &&
+                 std::is_integral_v<Pointee>) {
+        // Zero is the defined answer for "nothing to report".  For the name
+        // generators this is also the only value that cannot be mistaken for
+        // a live object: glIsVertexArray(0) is false, glDeleteVertexArrays(0)
+        // is a no-op and glBindVertexArray(0) unbinds.  The entry points have
+        // no return value that could carry an error code, and an exception
+        // cannot cross the guest ABI boundary, so a defined id of zero is the
+        // safest answer.
+        if(value != nullptr)
+            *value = 0;
+    }
+}
+
+// Initialises an array or a raw buffer out-parameter.  The buffer is only
+// written when its capacity is known: writing an unknown number of bytes
+// into a buffer whose capacity the port does not know would corrupt the
+// guest's heap.
+template <size_t CapIndex, typename T, typename Tuple>
+void fillGuestGLBufferOutParam(T value, const Tuple &args) {
+    using Pointee = GuestGLPointee<T>;
+    if constexpr(!std::is_same_v<Pointee, GuestGLNotWritable>) {
+        const size_t capacity = guestGLBufferCapacity<CapIndex>(args);
+        if(value == nullptr || capacity == 0)
+            return;
+        if constexpr(std::is_void_v<Pointee>) {
+            // A raw buffer: the capacity is a byte count.
+            std::memset(value, 0, capacity);
+        } else {
+            // A typed array: the capacity counts elements.
+            std::memset(value, 0, capacity * sizeof(Pointee));
+        }
+    }
+}
+
+// The out-parameter description of a symbol.  A symbol that is not in the
+// table has no out-parameters.
+template <typename Tag>
+struct GuestGLOutSpec {
+    static constexpr size_t scalarMask = 0;
+    static constexpr size_t bufferMask = 0;
+    static constexpr size_t capIndex = kNoCapacity;
+    // A few symbols size their out-parameters in two different ways: the
+    // per-message arrays of glGetDebugMessageLog hold one entry per message
+    // (count), while the message buffer holds the characters of all of them
+    // (bufSize).  The second group therefore carries its own mask and its own
+    // capacity argument.
+    static constexpr size_t bufferMask2 = 0;
+    static constexpr size_t capIndex2 = kNoCapacity;
+};
+
+// Initialises one out-parameter when its bit is set in the mask.
+template <typename T>
+void fillGuestGLScalarIf(size_t mask, size_t index, T value) {
+    if(mask & (size_t(1) << index))
+        fillGuestGLScalarOutParam(value);
+}
+
+template <size_t CapIndex, typename T, typename Tuple>
+void fillGuestGLBufferIf(size_t mask, size_t index, T value, const Tuple &args) {
+    if(mask & (size_t(1) << index))
+        fillGuestGLBufferOutParam<CapIndex>(value, args);
+}
+
+// Initialises every out-parameter of a symbol, selected by the masks.
+template <typename Tag, typename Tuple, size_t... I>
+void fillGuestGLOutParams(const Tuple &args, std::index_sequence<I...>) {
+    constexpr size_t scalarMask = GuestGLOutSpec<Tag>::scalarMask;
+    constexpr size_t bufferMask = GuestGLOutSpec<Tag>::bufferMask;
+    constexpr size_t capIndex = GuestGLOutSpec<Tag>::capIndex;
+    constexpr size_t bufferMask2 = GuestGLOutSpec<Tag>::bufferMask2;
+    constexpr size_t capIndex2 = GuestGLOutSpec<Tag>::capIndex2;
+    (fillGuestGLScalarIf(scalarMask, I, std::get<I>(args)), ...);
+    (fillGuestGLBufferIf<capIndex>(bufferMask, I, std::get<I>(args), args), ...);
+    (fillGuestGLBufferIf<capIndex2>(bufferMask2, I, std::get<I>(args), args), ...);
+}
+
 // Same as above, but the host entry point is optional. The guest resolves
 // core ES3 functions through eglGetProcAddress and calls them without a null
 // check, so handing out a trampoline that degrades to a no-op is safer than
@@ -91,6 +356,10 @@ struct GuestGLOptionalForwarder<Tag, R (*)(Args...)> {
                           "Guest GL symbol %s is not provided by the host OpenGL context",
                           symbolName);
             }
+            // The guest reads the out-parameters of the call it just made, so
+            // they have to be initialised even though there is nothing to
+            // forward the call to.
+            fillGuestGLOutParams<Tag>(std::tie(args...), std::index_sequence_for<Args...>{});
             if constexpr(std::is_void_v<R>) {
                 return;
             } else {
@@ -850,6 +1119,59 @@ void *bindKnownGLSymbol(const char *symbolName, void *host) {
 #define MCPELAUNCHER_DECLARE_GLES3_TAG(name, ret, params) struct name##GuestTag;
 MCPELAUNCHER_GLES3_FOR_EACH_SYMBOL(MCPELAUNCHER_DECLARE_GLES3_TAG)
 #undef MCPELAUNCHER_DECLARE_GLES3_TAG
+
+// The out-parameters of the GLES3 symbols that have them.
+//
+//   X(name, scalar mask, buffer mask, capacity argument,
+//     second buffer mask, second capacity argument)
+//
+// The masks are bit masks over the argument indices of the symbol, and the
+// capacity argument is the argument that holds the number of elements (or the
+// number of bytes, for a raw buffer) that the guest reserved for the buffer.
+// The capacity argument of glGetProgramResourceiv is the count argument, the
+// number of GLint values that are written to params; the ES form of the
+// function has no bufSize argument.  The second mask and the second capacity
+// argument describe a second group of buffers that is sized in a different
+// way, which only glGetDebugMessageLog needs: its per-message arrays hold one
+// entry per message (count) while its message buffer holds the characters of
+// all of them (bufSize).
+//
+// The list is separate from the symbol table above because a macro argument
+// cannot expand into two arguments: the preprocessor splits the arguments of
+// a macro call on the commas before it expands them, so a helper macro that
+// expands to "mask, capacity" would leave the callers with one argument too
+// few.
+#define MCPELAUNCHER_GLES3_FOR_EACH_OUT_SPEC(X)                                        \
+    X(glGetInternalformativ, 0x00, 0x10, 3, 0x00, kNoCapacity)                          \
+    X(glGetInternalformati64v, 0x00, 0x10, 3, 0x00, kNoCapacity)                        \
+    X(glGetDebugMessageLog, 0x00, 0x7C, 0, 0x80, 1)                                     \
+    X(glGetCompressedTexImage, 0x00, 0x04, kCapTexLevelCompressed, 0x00, kNoCapacity)   \
+    X(glGetTexImage, 0x00, 0x10, kCapTexLevel, 0x00, kNoCapacity)                       \
+    X(glGetProgramBinary, 0x0C, 0x10, 1, 0x00, kNoCapacity)                             \
+    X(glGenVertexArrays, 0x00, 0x02, 0, 0x00, kNoCapacity)                              \
+    X(glGenSamplers, 0x00, 0x02, 0, 0x00, kNoCapacity)                                  \
+    X(glGetProgramInterfaceiv, 0x08, 0x00, kNoCapacity, 0x00, kNoCapacity)              \
+    X(glGetProgramResourceiv, 0x40, 0x80, 5, 0x00, kNoCapacity)                         \
+    X(glGetProgramResourceName, 0x10, 0x20, 3, 0x00, kNoCapacity)                       \
+    X(glGenQueries, 0x00, 0x02, 0, 0x00, kNoCapacity)                                   \
+    X(glGetInteger64v, 0x02, 0x00, kNoCapacity, 0x00, kNoCapacity)                      \
+    X(glGetQueryObjectui64vEXT, 0x04, 0x00, kNoCapacity, 0x00, kNoCapacity)             \
+    X(glGetQueryObjectivEXT, 0x04, 0x00, kNoCapacity, 0x00, kNoCapacity)                \
+    X(glGetTranslatedShaderSourceANGLE, 0x04, 0x08, 1, 0x00, kNoCapacity)
+
+// One out-parameter description per symbol that has one.
+#define MCPELAUNCHER_DECLARE_GLES3_OUT_SPEC(name, outScalarMask, outBufferMask, outCapIndex, \
+                                            outBufferMask2, outCapIndex2)                    \
+    template <>                                                                    \
+    struct GuestGLOutSpec<name##GuestTag> {                                       \
+        static constexpr size_t scalarMask = (outScalarMask);                     \
+        static constexpr size_t bufferMask = (outBufferMask);                     \
+        static constexpr size_t capIndex = (outCapIndex);                         \
+        static constexpr size_t bufferMask2 = (outBufferMask2);                   \
+        static constexpr size_t capIndex2 = (outCapIndex2);                       \
+    };
+MCPELAUNCHER_GLES3_FOR_EACH_OUT_SPEC(MCPELAUNCHER_DECLARE_GLES3_OUT_SPEC)
+#undef MCPELAUNCHER_DECLARE_GLES3_OUT_SPEC
 
 // ---------------------------------------------------------------------------
 // glDebugMessageCallback is the one entry point that hands a function pointer
