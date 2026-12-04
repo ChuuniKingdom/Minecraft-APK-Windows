@@ -10,7 +10,7 @@
      read fallback が trace 不可視のため、「recv=0」は「読めていない」の証拠にならない。
   2. **api_setsockopt / api_getsockopt が bionic の level/option 定数を Winsock に無翻訳で渡す**
      (origin/main net.cpp :528-546 実物確認) — guest は SOL_SOCKET 系の option を
-     **1 回も成功できていない** (err=10042)。trace も無い。
+     **1 回も成功できていない** (実測 err=10022 WSAEINVAL — 下記「実測追記」)。trace も無い。
   3. epoll / FakeLooper / data path (bind/connect/sendto/recvfrom/recvmsg/read/write/FIONREAD)
      は静的には機能する — 残る failure は run trace で判別する段階。
 
@@ -58,7 +58,7 @@ bionic (Linux) と Winsock の定数差 (guest は bionic 値を焼き込まれ�
 
 | 定数 | bionic | Winsock | 結果 |
 |---|---|---|---|
-| SOL_SOCKET (level) | 1 | 0xFFFF | **level=1 は Winsock に存在しない → 全 SOL_SOCKET 系が err=10042** |
+| SOL_SOCKET (level) | 1 | 0xFFFF | **level=1 は Winsock に存在しない → 全 SOL_SOCKET 系が失敗 (実測 err=10022 WSAEINVAL・発表時の見立て 10042 から訂正)** |
 | SO_REUSEADDR | 2 | 4 | 失敗 |
 | SO_ERROR | 4 | 0x1007 | 失敗 (getsockopt で webrtc が connect 結果確認に使う) |
 | SO_BROADCAST | 6 | 32 | 失敗 |
@@ -118,3 +118,27 @@ bionic (Linux) と Winsock の定数差 (guest は bionic 値を焼き込まれ�
 ## 詰まっている点
 
 - なし (静的分析は完結。残りは run trace 待ち)。
+
+---
+
+## 実測追記 (2026-12-04 20:05 JST): setsockopt 定数不一致の実証
+
+スタンドアロンの probe (Winsock 直呼び・UDP socket・`/tmp` 内の一時実験、repo への変更なし)
+で §2 の主張を検証した。**結果: bionic 定数の level=1 はすべて失敗、ただし errno は
+10042 ではなく 10022 (WSAEINVAL) だった — 本文の見立てを訂正する**:
+
+| probe | 呼び出し | 結果 |
+|---|---|---|
+| A | `setsockopt(level=1, opt=8=bionic SO_RCVBUF)` | **-1, err=10022** |
+| B | `setsockopt(level=1, opt=2=bionic SO_REUSEADDR)` | **-1, err=10022** |
+| C | `setsockopt(level=1, opt=20=bionic SO_RCVTIMEO)` | **-1, err=10022** |
+| D | 対照: `setsockopt(SOL_SOCKET=0xFFFF, SO_RCVBUF=0x1002)` | **0 (成功)** |
+| E | `getsockopt(level=1, opt=4=bionic SO_ERROR)` | **-1, err=10022** |
+
+- 主張の本体 (**guest からは SOL_SOCKET 系の option が 1 回も成功しない**) は実証された。
+- errno の正しい値は **10022 (WSAEINVAL)** — level=1 自体の拒否。10042 (WSAENOPROTOOPT)
+  は正しい level で間違った option 番号のときに出る値で、私の §103 初出時の見立ては不正確だった。
+- shim は `set_errno_from_wsa` を通すので、guest が見るのは **-1 / EINVAL**。
+  webrtc 系の log-and-continue 評価は変わらない。
+- probe のソースは本報告の temp workspace に置いたまま (repo には入れない)。fix wave で
+  翻訳 patch が入る際の selftest の種にできる (recvmsg_selftest 42/42 と同型の検証)。
