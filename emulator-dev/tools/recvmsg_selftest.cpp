@@ -37,7 +37,11 @@
 //           -I emulator-dev/libc-shim/win32 \
 //           emulator-dev/tools/recvmsg_selftest.cpp \
 //           build-stage5/libc-shim/liblibc-shim.a \
-//           -lbcrypt -lws2_32 -lz -o build-stage5/recvmsg_selftest.exe
+//           -lbcrypt -lws2_32 -lz -lpthread \
+//           -o build-stage5/recvmsg_selftest.exe
+//
+// (-lpthread is required: the archive's sync.cpp pulls pthread_cond_broadcast
+// from winpthreads. Without it ld.lld stops with undefined symbols.)
 //
 // Run with msys64\clang64\bin on PATH; prints "RECVMSG_SELFTEST_OK" and
 // exits 0 when every check passed.
