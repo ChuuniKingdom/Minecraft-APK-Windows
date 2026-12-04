@@ -2076,3 +2076,34 @@
      guest 側が in-flight call の context を先に解放しないことが前提。
   4. **curl handle の `this` 依存は残存** (WRITEDATA は生ポインタ)。object 寿命は
      保証されたが 1 perform のみなので二段目の使い回しは無い。
+
+---
+
+## §750 追記 — issue #40 への投稿 ＋ 仮説 1 つの棄却 (2026-12-04 22:05 JST)
+
+- **やったこと**:
+
+  1. **issue #40 にコード側のレポートを投稿** (comment `7412863567` —
+     `https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40#issuecomment-7412863567`)。
+     ユーザーへの確認は 2 点だけに絞った: **① どの alpha を使ったか**
+     **② その run の full log ファイル**（load base 行で `rip=0x7ff6d8c3831f` を
+     offset 解決できる）。module 帰属と再現は **b7 殿の lane**（sha 通知済み）。
+  2. **「空 method の null deref」という仮説を棄却**（実測）: 実ログに
+     `GetMethodID MISS ... NativeInputStream method=nativeRead` が HTTP 1 回につき 1 件
+     出るため疑ったが、guest は `nativeRead` (`fn=0x1623E10B880`, sig `(JJ[BJJ)I)`) を
+     **RegisterNatives で動的登録** していて、jnivm の class 検索が登録テーブルを引くため
+     **method は non-null**。新規 guard の "nativeRead not found in the guest" は実測 **0 件**
+     ⇒ 旧コードの `method->invoke` はこの経路で null にならない
+     ⇒ **修正 2 は hardening** で #40 の原因ではない。
+  3. **`getFreeMemory` / `getUsableSpace` / `getTotalSpace` も crash 原因ではない**:
+     Windows 実装はポインタに触れず（`GlobalMemoryStatusEx` と定数返却のみ）毎 tick
+     呼ばれている ⇒ 残る候補は **in-flight の achievements HTTP** とその callback 経路。
+- **次にやること**:
+
+  1. full log 入手後に `rip` を offset 解決して候補と突合する（b7 殿と共同）。
+  2. **alpha14 への取り込み**（release lane 担当と調整）。
+- **詰まっている点**:
+
+  1. **#40 の正確な命令は未解決** — ただし次の crash 報告は `ripmod=` 入りで自己解決する。
+  2. **修正 1（寿命管理）が #40 の直接原因である保証はない** — 実害のある窓を
+     構造的に消した、という位置づけ。確定は module 帰属待ち。

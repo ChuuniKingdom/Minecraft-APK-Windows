@@ -203,3 +203,49 @@ access violation (0xC0000005) in the client                    : no
    強参照化により object 寿命は保証されたが、**curl handle 自体**は
    `~HttpClientRequest` まで生きている。multipart/再 perform のような
    二段目の curl 使い回しが無ければ問題ない（現状 1 perform のみ）。
+
+---
+
+## 追記 (§750 addendum, 2026-12-04 22:05 JST) — 仮説の棄却 ＋ issue #40 への投稿
+
+### やったこと
+
+1. **issue #40 にコード側の報告を投稿**
+   （comment `7412863567` —
+   `https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40#issuecomment-7412863567`）。
+   ユーザーへの確認は 2 点だけに絞った: **① どの alpha を使ったか**
+   **② その run の full log ファイル**（EXE の load base 行が取れるので
+   `rip=0x7ff6d8c3831f` を offset 解決できる）。
+   module 帰属と再現は **b7 殿の lane**（§750 の sha を b7 殿へ通知済み）。
+2. **「HTTP の空 method が crash 原因」という仮説を棄却**（実測）:
+   実ログに `GetMethodID MISS class=com/xbox/httpclient/HttpClientRequestBody/00024NativeInputStream
+   method=nativeRead` が **HTTP リクエスト 1 回につき 1 件**出ているため、
+   `getClass().getMethod("(JJ[BJJ)I", "nativeRead")` は GetMethodID 経路では MISS する。
+   ただし guest の `libHttpClient.Android.so` は `nativeRead`
+   （`fn=0x1623E10B880`, sig `(JJ[BJJ)I)`）を **RegisterNatives で動的登録**しており、
+   jnivm の class 検索が登録テーブルを引くので **method は non-null**。
+   実測でも新規 guard の "nativeRead not found in the guest" は **0 件**
+   ⇒ **旧コードの `method->invoke` はこの経路で null deref しない**
+   （本レポートの修正 2 は **hardening** であり #40 の原因ではない）。
+3. **「guest 側の無害な呼び出しで落ちた」可能性の切り分け**:
+   ユーザー log の最後の guest 呼び出しは `MainActivity.getFreeMemory`。
+   Windows 実装は `MEMORYSTATUSEX` + `GlobalMemoryStatusEx` のみでポインタを触らない
+   （`main_activity.cpp:91-121`）、`getUsableSpace` / `getTotalSpace` も定数を返すだけ
+   ⇒ **毎 tick 呼ばれるこれらの呼び出しは crash 原因ではない**
+   （毎秒呼ばれながら数秒間落ちない事実とも整合）。
+   残る候補は **in-flight の achievements HTTP**（`perform start` は出ているが
+   `perform done` は無い）とその callback 経路。
+
+### 次にやること
+
+1. ユーザーの full log が到手したら `rip` を offset 解決し、上の候補と突合する
+   （b7 殿と共同）。
+2. **alpha14 に本 fix を取り込む**（release lane 担当と調整。差分は 2 ファイル
+   ＋ crash 出力の 1 フィールド追加のみ）。
+
+### 詰まっている点
+
+1. **#40 の正確な命令は未解決のまま** — ただし **次の crash 報告は `ripmod=` 入りで
+   自己解決する**（本 fix の `crash_trace.cpp` 変更が対象）。
+2. **修正 1（寿命管理）が #40 の直接原因である保証はない** — 実害のある窓を
+   構造的に消した、という位置づけ。直接原因の確定は module 帰属待ち。

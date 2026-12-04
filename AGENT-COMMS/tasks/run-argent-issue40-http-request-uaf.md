@@ -40,8 +40,24 @@
   - the HTTP path that was changed is observed working in the run log
     (`perform done`/`code=200` counts, zero failures);
   - the new crash-line field is observed in a live log line.
-- Status: **DONE 2026-12-04 21:25 JST** (code + verification; issue-side comment
-  posted after landing).
+- Status: **DONE 2026-12-04 21:25 JST** (code + verification) → **addendum 2026-12-04
+  22:05 JST** (issue comment posted; one hypothesis eliminated by measurement).
+  - Landing: commit `2928e4f2204e82b8988c24bd73e67ee6d9c50695` on `main`
+    (source blobs `b6b4317` = lib_http_client.cpp, `d8a655c` = crash_trace.cpp;
+    report blob `06f82d2`, task blob `99071e20`; mirror blob == report blob).
+  - Issue comment: `7412863567`
+    (`https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40#issuecomment-7412863567`),
+    asking the user for two things only: which alpha was run, and the full log
+    file of that run (its load-base line resolves `rip=0x7ff6d8c3831f`).
+  - Hypothesis eliminated by measurement: the guest registers `nativeRead` via
+    `RegisterNatives`, so although `GetMethodID` misses it once per request,
+    `getClass().getMethod()` still returns a non-null method (the new guard's
+    "nativeRead not found" fired 0 times) ⇒ the old `method->invoke` never
+    dereferenced null on that path; fix 2 is hardening, not the #40 cause.
+  - `MainActivity.getFreeMemory` / `getUsableSpace` / `getTotalSpace` touch no
+    pointer on Windows and are called every tick ⇒ they are not the crash site;
+    what remains is the in-flight achievements request (a `perform start` with
+    no `perform done`) and its callback path.
   - Root cause: `doRequestAsync()` released the worker's last strong reference
     (`anotherme = nullptr;`, origin/main L524) **before** dispatching the guest
     callback; the only remaining guard was a single non-atomic `me.expired()`
