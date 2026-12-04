@@ -36,6 +36,27 @@
 namespace shim::win32 {
 namespace {
 
+// ARGENT (2026-12-04, §113): optional per-line timestamps.  With
+// MCPELAUNCHER_NET_TRACE_TS=1 every [net-trace] line is prefixed with
+// "t=<seconds.millis> " (monotonic ms since the first traced call) so
+// per-call rates - e.g. the pack-download throughput - can be measured.
+// Without the env var the trace output is byte-identical to before.
+bool g_trace_ts_enabled = [] {
+    const char* v = getenv("MCPELAUNCHER_NET_TRACE_TS");
+    return v && *v && strcmp(v, "0") != 0;
+}();
+ULONGLONG g_trace_ts_epoch = 0;
+
+void net_trace_ts() {
+    if (!g_trace_ts_enabled)
+        return;
+    ULONGLONG now = GetTickCount64();
+    if (!g_trace_ts_epoch)
+        g_trace_ts_epoch = now;
+    unsigned long long d = now - g_trace_ts_epoch;
+    fprintf(stderr, "t=%llu.%03llu ", d / 1000, d % 1000);
+}
+
 // ARGENT (2026-12-01): opt-in socket trace.
 //
 // The 39% loading stall leaves three guest threads spinning in AFD ioctls
@@ -139,7 +160,7 @@ struct NetTrace {
         if (!enabled || (announced & bit))
             return;
         announced |= bit;
-        fprintf(stderr, "[net-trace] first call: %s\n", what);
+        net_trace_ts(); fprintf(stderr, "[net-trace] first call: %s\n", what);
         fflush(stderr);
     }
 };
@@ -423,7 +444,7 @@ SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
         int error = WSAGetLastError();
         if (g_net_trace.enabled) {
             ++g_net_trace.connect_fail;
-            fprintf(stderr, "[net-trace] connect(fd=%d) FAILED err=%d ", fd, error);
+            net_trace_ts(); fprintf(stderr, "[net-trace] connect(fd=%d) FAILED err=%d ", fd, error);
             trace_peer(host, length);
             fprintf(stderr, " caller=%p\n", caller);
             fflush(stderr);
@@ -432,7 +453,7 @@ SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
         return -1;
     }
     if (g_net_trace.enabled) {
-        fprintf(stderr, "[net-trace] connect(fd=%d) ok ", fd);
+        net_trace_ts(); fprintf(stderr, "[net-trace] connect(fd=%d) ok ", fd);
         trace_peer(host, length);
         fprintf(stderr, " caller=%p\n", caller);
         fflush(stderr);
@@ -498,7 +519,7 @@ SHIM_SYSV ssize_t api_recvfrom(int fd, void* buffer, uint64_t length, int flags,
                             static_cast<sockaddr*>(address),
                             address_length ? &length_int : nullptr);
     if (g_net_trace.enabled) {
-        fprintf(stderr, "[net-trace] recvfrom(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        net_trace_ts(); fprintf(stderr, "[net-trace] recvfrom(fd=%d) -> %d caller=%p\n", fd, result, caller);
         fflush(stderr);
     }
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
@@ -517,7 +538,7 @@ SHIM_SYSV ssize_t api_sendto(int fd, const void* buffer, uint64_t length, int fl
                           static_cast<int>(length), flags,
                           host, address_length);
     if (g_net_trace.enabled) {
-        fprintf(stderr, "[net-trace] sendto(fd=%d) -> %d ", fd, result);
+        net_trace_ts(); fprintf(stderr, "[net-trace] sendto(fd=%d) -> %d ", fd, result);
         trace_peer(host, address_length);
         // The local port is where the answer comes back to, so it is part of
         // the trace: without it the guest's read path cannot be tested from
@@ -595,14 +616,14 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
     if (received < 0) {
         int error = WSAGetLastError();
         if (g_net_trace.enabled) {
-            fprintf(stderr, "[net-trace] recvmsg(fd=%d) FAILED err=%d caller=%p\n", fd, error, caller);
+            net_trace_ts(); fprintf(stderr, "[net-trace] recvmsg(fd=%d) FAILED err=%d caller=%p\n", fd, error, caller);
             fflush(stderr);
         }
         set_errno_from_wsa(error);
         return -1;
     }
     if (g_net_trace.enabled) {
-        fprintf(stderr, "[net-trace] recvmsg(fd=%d) -> %d caller=%p\n", fd, received, caller);
+        net_trace_ts(); fprintf(stderr, "[net-trace] recvmsg(fd=%d) -> %d caller=%p\n", fd, received, caller);
         fflush(stderr);
     }
     if (header->name) header->name_length = static_cast<uint32_t>(address_length);
@@ -683,7 +704,7 @@ SHIM_SYSV int api_getsockopt(int fd, int level, int option, void* value, uint32_
         ++g_net_trace.getsockopts;
         if (result) ++g_net_trace.sockopt_fail;
         ++g_net_trace.ops;
-        fprintf(stderr, "[net-trace] getsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
+        net_trace_ts(); fprintf(stderr, "[net-trace] getsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
                 fd, level, option, result, wsa, caller);
         fflush(stderr);
     }
@@ -747,7 +768,7 @@ SHIM_SYSV int api_setsockopt(int fd, int level, int option, const void* value, u
         if (result) ++g_net_trace.sockopt_fail;
         ++g_net_trace.ops;
         g_net_trace.announce(1024u, "setsockopt");
-        fprintf(stderr, "[net-trace] setsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
+        net_trace_ts(); fprintf(stderr, "[net-trace] setsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
                 fd, level, option, result, wsa, caller);
         fflush(stderr);
     }
@@ -1857,7 +1878,7 @@ intptr_t guest_socket_read(int fd, void* data, size_t size) {
         ++g_net_trace.recvs;
         ++g_net_trace.ops;
         g_net_trace.announce(64u, "read(socket)");
-        fprintf(stderr, "[net-trace] read(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        net_trace_ts(); fprintf(stderr, "[net-trace] read(fd=%d) -> %d caller=%p\n", fd, result, caller);
         fflush(stderr);
     }
     if (result < 0) {
@@ -1880,7 +1901,7 @@ intptr_t guest_socket_write(int fd, const void* data, size_t size) {
         ++g_net_trace.sends;
         ++g_net_trace.ops;
         g_net_trace.announce(128u, "write(socket)");
-        fprintf(stderr, "[net-trace] write(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        net_trace_ts(); fprintf(stderr, "[net-trace] write(fd=%d) -> %d caller=%p\n", fd, result, caller);
         fflush(stderr);
     }
     if (result < 0) {
@@ -1901,7 +1922,7 @@ int guest_socket_pending(int fd, unsigned long* pending) {
     u_long count = 0;
     if (ioctlsocket(socket, FIONREAD, &count) != 0) {
         if (g_net_trace.enabled) {
-            fprintf(stderr, "[net-trace] FIONREAD(fd=%d) FAILED err=%d\n", fd,
+            net_trace_ts(); fprintf(stderr, "[net-trace] FIONREAD(fd=%d) FAILED err=%d\n", fd,
                     WSAGetLastError());
             fflush(stderr);
         }
@@ -1911,7 +1932,7 @@ int guest_socket_pending(int fd, unsigned long* pending) {
     if (pending)
         *pending = count;
     if (g_net_trace.enabled) {
-        fprintf(stderr, "[net-trace] FIONREAD(fd=%d) -> %lu\n", fd, count);
+        net_trace_ts(); fprintf(stderr, "[net-trace] FIONREAD(fd=%d) -> %lu\n", fd, count);
         fflush(stderr);
     }
     return 0;
