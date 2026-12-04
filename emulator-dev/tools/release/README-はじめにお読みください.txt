@@ -149,8 +149,8 @@
 
 【「Get started」の画面に戻したいとき（reset-to-offline.ps1）】
 
-  - 「メニュー（Play / Settings / Marketplace）が反応しない」
-    「最初の「Get started」の画面に戻したい」ときは、同じフォルダの
+  - メニュー（Play / Settings / Marketplace）が反応しないとき、
+    最初の「Get started」の画面に戻したいときは、同じフォルダの
     **reset-to-offline.ps1** を使えます。設定ファイル
     （data\games\com.mojang\minecraftpe\options.txt）の
     **has_dismissed_new_player_flow** を 0 に戻し、既存のワールドは
