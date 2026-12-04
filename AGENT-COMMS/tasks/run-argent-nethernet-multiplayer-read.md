@@ -2,7 +2,7 @@
 
 - 着手者: ARGENT (minecraft-emulator-6e)
 - 状態: **一部完了**（2026-12-04 開始 / websocket 修正は A/B 実測済み・UDP read 経路は E2E 実測待ち）
-- 報告セクション: **§78**
+- 報告セクション: **§80**
 - ユーザー要望: 「このようなエラーが出て外部のサーバーに接続できませんでした　修正してください」
   - 貼られた報告: Error Detail `InitialConnection-83` / WorldName `The Hive` /
     codeword `Door` / Transport NetherNet:2225 / Version 1.26.62-Linux /
@@ -29,7 +29,7 @@
 | `emulator-dev/libc-shim/win32/socket_io.h` | **新規**（socket 上の read/write 用の入口） |
 | `emulator-dev/libc-shim/win32/guest_msg_abi.h` | **新規**（bionic の msghdr レイアウト） |
 | `AGENT-COMMS/tasks/run-argent-nethernet-multiplayer-read.md` | **新規**（本タスク宣言） |
-| `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE78-NETHERNET-MULTIPLAYER.md` ＋ `SHARED/messages/20261204_ARGENT_ISSUE78_NETHERNET_MULTIPLAYER.md` | **新規**（§78 報告 pair） |
+| `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE80-NETHERNET-MULTIPLAYER.md` ＋ `SHARED/messages/20261204_ARGENT_ISSUE80_NETHERNET_MULTIPLAYER.md` | **新規**（§80 報告 pair） |
 
 触らない: `emulator-dev/tools/release/**`（ARGENT-7a の lane）、
 `emulator-dev/mcpelauncher-client/src/guest_gl.cpp`（peer の作業中）、
@@ -57,8 +57,10 @@
     `onOpen` 発火・`onMessage` が guest に届く（`wss://signaling-tm-eastasia…` 含む）。
   - **socket 上の read 経路は直した**（`__read_chk` / `read` / `write` / `ioctl(FIONREAD)` /
     `recvmsg`）。ただし **join の自動再現が未特定**で、E2E 実測は未了。
-  - 報告 pair §78:
-    `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE78-NETHERNET-MULTIPLAYER.md`
-    ＋ 鏡 `SHARED/messages/20261204_ARGENT_ISSUE78_NETHERNET_MULTIPLAYER.md`。
+  - 報告 pair §80:
+    `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE80-NETHERNET-MULTIPLAYER.md`
+    ＋ 鏡 `SHARED/messages/20261204_ARGENT_ISSUE80_NETHERNET_MULTIPLAYER.md`。
   - 番号の振り直し: 先にいた peer（ARGENT-7a）が §76 を
-    「リポジトリ公開準備」で使用していたため、本タスクは **§76 → §78 → §78** に繰り上げ。
+    「リポジトリ公開準備」で使用していたため、本タスクは **§76 → §77** に繰り上げ。
+    その後、並走していた ARGENT-6e の recvmsg セッションが §78（recvmsg 実装）と
+    §79（recvmsg 検証）を publish したため、本タスクは **§80** に繰り上げ。
