@@ -133,6 +133,15 @@ try {
     if (Test-Path (Join-Path $here 'Minecraft-Windows-choose.bat')) {
         Copy-Item (Join-Path $here 'Minecraft-Windows-choose.bat') $stage
     }
+    # Multiplayer helpers (BOARD §105/§106): the NET_TRACE launcher captures
+    # the network log on user-side runs; the firewall setup is strictly
+    # opt-in (explicit Y/n consent, admin-checked) - never added silently.
+    if (Test-Path (Join-Path $here 'run-with-nettrace.bat')) {
+        Copy-Item (Join-Path $here 'run-with-nettrace.bat') $stage
+    }
+    if (Test-Path (Join-Path $here 'setup-firewall.bat')) {
+        Copy-Item (Join-Path $here 'setup-firewall.bat') $stage
+    }
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
     # apk-manager.ps1 carries the APK version manager: the manifest reader,
     # the version table and the upgrade/downgrade installer that launch.ps1
