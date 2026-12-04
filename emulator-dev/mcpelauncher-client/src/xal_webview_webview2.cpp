@@ -62,6 +62,37 @@ const WebView2Loader& webView2Loader() {
     return loader;
 }
 
+// Builds a User-Agent string that makes the embedded browser indistinguishable
+// from Microsoft Edge.  The Microsoft sign-in pages answer requests from a
+// webview that advertises a bare "Chrome/<version>" (the WebView2 default has
+// no Edg/ token) with a block page instead of the sign-in form ("this browser
+// may not be secure").  Real Edge sends "Chrome/<major>.0.0.0" followed by the
+// full Edge version in the Edg/ token; the webview does the same once the
+// UA is overridden.  The Chrome major version tracks the installed runtime.
+std::wstring buildBrowserUserAgent() {
+    std::wstring full = L"120.0.2210.91";  // fallback; the runtime reports its real version
+    const WebView2Loader& loader = webView2Loader();
+    if(loader.valid()) {
+        LPWSTR version = nullptr;
+        if(SUCCEEDED(loader.version(nullptr, &version)) && version && *version) {
+            full = version;
+        }
+        if(version) {
+            CoTaskMemFree(version);
+        }
+    }
+    std::wstring major = full.substr(0, full.find(L'.'));
+    if(major.empty()) {
+        major = L"120";
+    }
+    std::wstring ua = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ";
+    ua += L"Chrome/";
+    ua += major;
+    ua += L".0.0.0 Safari/537.36 Edg/";
+    ua += full;
+    return ua;
+}
+
 }  // namespace
 
 namespace {
@@ -156,9 +187,54 @@ struct SessionState {
     std::string result;
     bool accepted = false;   // the redirect address was captured
     bool cancelled = false;  // the user (or the page) closed the window
+    bool userClosed = false; // the user closed the window (not the page)
     bool failed = false;     // WebView2 could not be created
     bool finished = false;   // the message loop should exit
 };
+
+// True when the address carries the result of the sign-in (the code or the
+// error).  The redirect prefix alone is not enough: the sign-in page itself
+// mentions the prefix in the redirect_uri of the authorize URL, and a page
+// that merely mentions it is not the answer.  Accepting such an address
+// would end the sign-in without a code - the same reason the system-browser
+// flow refuses it (see xal_webview_win32.cpp).
+bool hasOAuthResult(const std::string& url) {
+    static const char* keys[] = {"?code=", "&code=", "?error=", "&error=", "#code=", "#error="};
+    for(const char* key : keys) {
+        if(url.find(key) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Takes over the redirect address and closes the sign-in window.  Every place
+// that can see the address goes through here, so the sign-in result is never
+// lost because it arrived through a different door (a normal navigation, a
+// pop-up or an external scheme launch).
+bool captureRedirect(const std::shared_ptr<SessionState>& state, const std::string& address) {
+    if(!state || state->accepted || !isAcceptableUrl(address, state->endPrefix)) {
+        return false;
+    }
+    if(!hasOAuthResult(address)) {
+        // The address belongs to the sign-in (it carries the redirect prefix)
+        // but holds neither a code nor an error, so it is not the answer: the
+        // sign-in continues and the window stays open.  The user can retry,
+        // or close the window and continue in the system browser.
+        Log::warn("XalWebViewEmbed", "an address with the redirect prefix arrived without a sign-in code "
+                                     "(%zu chars) - the sign-in continues", address.size());
+        return false;
+    }
+    state->result = normalizeUrl(address, state->endPrefix);
+    state->accepted = true;
+    state->finished = true;
+    Log::info("XalWebViewEmbed", "the sign-in returned a redirect URL (%zu chars), closing the window",
+              state->result.size());
+    if(state->hwnd) {
+        DestroyWindow(state->hwnd);
+    }
+    return true;
+}
 
 // The event handlers are plain COM objects (the WebView2 SDK header only
 // declares interfaces, the references are managed by hand).  They all share
@@ -298,18 +374,18 @@ struct NavigationStartingHandler : ComHandlerBase<ICoreWebView2NavigationStartin
         LPWSTR uri = nullptr;
         args->get_Uri(&uri);
         std::string address = takeUri(&uri);
+        // Every top-level navigation is logged: when the sign-in does not
+        // finish, this line is the only way to tell which page the window was
+        // on when it stopped.
+        Log::info("XalWebViewEmbed", "the sign-in window is navigating to: %.140s", address.c_str());
         if(!isAcceptableUrl(address, state->endPrefix)) {
             return S_OK;
         }
+        // The address uses a custom scheme, which the engine cannot load, so
+        // the navigation is always stopped here.  Whether the sign-in is over
+        // is decided by captureRedirect (it needs a code or an error).
         args->put_Cancel(TRUE);
-        state->result = normalizeUrl(address, state->endPrefix);
-        state->accepted = true;
-        state->finished = true;
-        Log::info("XalWebViewEmbed", "the sign-in returned a redirect URL (%zu chars), closing the window",
-                  state->result.size());
-        if(state->hwnd) {
-            DestroyWindow(state->hwnd);
-        }
+        captureRedirect(state, address);
         return S_OK;
     }
 };
@@ -332,12 +408,53 @@ struct NewWindowRequestedHandler : ComHandlerBase<ICoreWebView2NewWindowRequeste
             return S_OK;
         }
         args->put_Handled(TRUE);
-        Log::info("XalWebViewEmbed", "a pop-up was redirected into the sign-in window: %.90s", address.c_str());
-        state->webview->Navigate(toWide(address).c_str());
+        if(isAcceptableUrl(address, state->endPrefix)) {
+            // The sign-in result came in a pop-up.  It cannot be loaded into
+            // the window (the address uses a custom scheme, which the engine
+            // refuses to navigate to), so it is taken right here.
+            captureRedirect(state, address);
+            return S_OK;
+        }
+        if(address.find("://") == std::string::npos || address.compare(0, 7, "http://") == 0 ||
+           address.compare(0, 8, "https://") == 0) {
+            Log::info("XalWebViewEmbed", "a pop-up was redirected into the sign-in window: %.90s", address.c_str());
+            state->webview->Navigate(toWide(address).c_str());
+        } else {
+            Log::warn("XalWebViewEmbed", "a pop-up asked for the address %.90s - it was not loaded", address.c_str());
+        }
         return S_OK;
     }
 };
 EMBED_HANDLER_IID(ICoreWebView2NewWindowRequestedEventHandler)
+
+// The engine wants to hand an address with a custom scheme to the operating
+// system (the sign-in result uses ms-xal-*://auth).  The address is taken
+// here and the launch is cancelled, so the result never depends on the
+// scheme being registered with Windows.  This event only exists in newer
+// WebView2 runtimes; the handler is registered when the interface is there.
+struct LaunchingExternalUriSchemeHandler
+    : ComHandlerBase<ICoreWebView2LaunchingExternalUriSchemeEventHandler> {
+    using ComHandlerBase::ComHandlerBase;
+
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender,
+                                     ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) override {
+        auto state = state_;
+        if(!state || !args) {
+            return S_OK;
+        }
+        LPWSTR uri = nullptr;
+        args->get_Uri(&uri);
+        std::string address = takeUri(&uri);
+        Log::info("XalWebViewEmbed", "the sign-in window wants to open an external address: %.140s", address.c_str());
+        if(!isAcceptableUrl(address, state->endPrefix)) {
+            return S_OK;
+        }
+        args->put_Cancel(TRUE);
+        captureRedirect(state, address);
+        return S_OK;
+    }
+};
+EMBED_HANDLER_IID(ICoreWebView2LaunchingExternalUriSchemeEventHandler)
 
 // The page closed itself (window.close()); treat that as the end of the flow.
 struct WindowCloseRequestedHandler : ComHandlerBase<ICoreWebView2WindowCloseRequestedEventHandler> {
@@ -397,6 +514,39 @@ void finishControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Con
     state->webview->add_WindowCloseRequested(new WindowCloseRequestedHandler(state), &token);
     state->webview->add_DocumentTitleChanged(new DocumentTitleChangedHandler(state), &token);
 
+    // Newer runtimes report an address with a custom scheme separately from
+    // the navigation itself.  The handler is optional: on an older runtime
+    // the query simply fails and the navigation handler above stays in charge.
+    ICoreWebView2_18* webview18 = nullptr;
+    if(SUCCEEDED(state->webview->QueryInterface(IID_ICoreWebView2_18, reinterpret_cast<void**> (&webview18))) &&
+       webview18) {
+        webview18->add_LaunchingExternalUriScheme(new LaunchingExternalUriSchemeHandler(state), &token);
+        webview18->Release();
+    }
+
+    // Present the window as Microsoft Edge.  The sign-in pages refuse to run
+    // on a plain embedded webview (they answer with a block page); a full
+    // Edge UA lets the normal sign-in form render.  Done before Navigate so
+    // the very first request carries it.
+    ICoreWebView2Settings* settings = nullptr;
+    if(SUCCEEDED(state->webview->get_Settings(&settings)) && settings) {
+        ICoreWebView2Settings2* settings2 = nullptr;
+        if(SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2, reinterpret_cast<void**> (&settings2))) &&
+           settings2) {
+            std::wstring ua = buildBrowserUserAgent();
+            if(SUCCEEDED(settings2->put_UserAgent(ua.c_str()))) {
+                std::string narrow = fromWide(ua);
+                Log::info("XalWebViewEmbed", "User-Agent override applied: %s", narrow.c_str());
+            } else {
+                Log::warn("XalWebViewEmbed", "the User-Agent override was rejected by the webview");
+            }
+            settings2->Release();
+        } else {
+            Log::warn("XalWebViewEmbed", "ICoreWebView2Settings2 is unavailable on this runtime; the sign-in page may refuse to render");
+        }
+        settings->Release();
+    }
+
     RECT bounds;
     GetClientRect(state->hwnd, &bounds);
     controller->put_Bounds(bounds);
@@ -445,6 +595,7 @@ LRESULT CALLBACK embedWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpa
         case WM_CLOSE: {
             if(state) {
                 state->cancelled = true;
+                state->userClosed = true;
                 state->finished = true;
                 DestroyWindow(hwnd);
             }
@@ -574,12 +725,6 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         state->failed = true;
         state->finished = true;
     }
-    if(FAILED(created)) {
-        Log::error("XalWebViewEmbed", "CreateCoreWebView2EnvironmentWithOptions failed: 0x%08lx",
-                   (unsigned long) created);
-        state->failed = true;
-        state->finished = true;
-    }
 
     MSG message;
     while(!state->finished) {
@@ -637,11 +782,17 @@ bool XalWebViewWebview2::runtimeAvailable() {
 }
 
 std::string XalWebViewWebview2::show(std::string starturl, std::string endurlprefix) {
+    // The sign-in URL and the redirect prefix are kept here as well: the
+    // fallback to the system browser needs them after the embedded window has
+    // run (and they must not be moved away before that).
+    std::string browserUrl = starturl;
+    std::string browserPrefix = endurlprefix;
+
     if(!runtimeAvailable()) {
         Log::warn("XalWebViewEmbed", "the WebView2 runtime is not installed - using the system browser flow");
 #if defined(XAL_WEBVIEW_USE_WIN32)
         XalWebViewWindows fallback;
-        return fallback.show(std::move(starturl), std::move(endurlprefix));
+        return fallback.show(browserUrl, browserPrefix);
 #else
         return std::string();
 #endif
@@ -650,8 +801,8 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     Log::info("XalWebViewEmbed", "opening the sign-in page inside the app (redirect prefix: %s)", endurlprefix.c_str());
 
     auto state = std::make_shared<SessionState>();
-    state->startUrl = std::move(starturl);
-    state->endPrefix = std::move(endurlprefix);
+    state->startUrl = starturl;
+    state->endPrefix = endurlprefix;
 
     std::promise<std::string> done;
     std::future<std::string> finished = done.get_future();
@@ -663,19 +814,36 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     std::string result = finished.get();
     worker.join();
 
-    if(result.empty() && state->failed) {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start - falling back to the system browser flow");
-#if defined(XAL_WEBVIEW_USE_WIN32)
-        XalWebViewWindows fallback;
-        return fallback.show(std::move(starturl), std::move(endurlprefix));
-#endif
-    }
     if(state->accepted) {
         Log::info("XalWebViewEmbed", "the redirect URL was accepted (%zu chars)", result.size());
-    } else if(state->cancelled) {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in window was closed without a redirect URL");
+        return result;
     }
-    return result;
+
+    // The embedded window did not return a redirect.  Without a way out the
+    // sign-in would end here, so the system-browser flow takes over - that is
+    // the flow that worked before the sign-in page was embedded, and it is
+    // the one the user can always finish.
+    if(state->failed) {
+        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start - falling back to the system browser flow");
+    } else if(state->userClosed) {
+        Log::warn("XalWebViewEmbed", "the embedded sign-in window was closed without a redirect URL");
+        int answer = MessageBoxW(nullptr,
+                                 L"The Microsoft sign-in did not finish.\n\n"
+                                 L"Continue the sign-in in your default browser?",
+                                 L"Microsoft sign-in", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        if(answer != IDYES) {
+            return std::string();
+        }
+    } else {
+        Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL - falling back to the "
+                                     "system browser flow");
+    }
+#if defined(XAL_WEBVIEW_USE_WIN32)
+    XalWebViewWindows fallback;
+    return fallback.show(browserUrl, browserPrefix);
+#else
+    return std::string();
+#endif
 }
 
 #else  // !XAL_WEBVIEW_USE_WEBVIEW2
