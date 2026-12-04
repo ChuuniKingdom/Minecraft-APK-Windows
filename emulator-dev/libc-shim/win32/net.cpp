@@ -1,10 +1,12 @@
 // GAMMA (Stage 4): guest socket API over Winsock2.
 // Sockets become CRT fds via _open_osfhandle so guest fd arithmetic (poll,
-// select, read/close) stays uniform with file fds. AF_INET/AF_INET6,
-// SOCK_STREAM/SOCK_DGRAM constants and sockaddr_in/in6/hostent/addrinfo
-// layouts match between Linux and Windows x64, so netdb results pass through
-// directly; recvmsg() is served by recvfrom() and drops the (unused)
-// ancillary data.
+// select, read/close) stays uniform with file fds. SOCK_STREAM/SOCK_DGRAM
+// constants and sockaddr_in/in6/hostent/addrinfo layouts match between
+// Linux and Windows x64, so netdb results pass through directly.  One
+// constant does NOT match: AF_INET6 is 10 in bionic and 23 in Winsock
+// (AF_INET=2 is the same), so every family/domain value crossing the
+// boundary is translated here (ARGENT 2026-12-04, §92 defect); recvmsg()
+// is served by recvfrom() and drops the (unused) ancillary data.
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_msg_abi.h"
@@ -173,9 +175,53 @@ int fd_of_socket(SOCKET socket) {
     return fd;
 }
 
+// ARGENT (2026-12-04, §92): bionic's AF_INET6 is 10; Winsock's is 23.  The
+// sockaddr_in6 layout itself is identical (28 bytes on both sides), so the
+// only fix-up a boundary crossing needs is the family field.  AF_INET (2)
+// matches and passes through untouched.
+constexpr int kGuestAfInet6 = 10;       // bionic/Linux
+constexpr int kHostAfInet6 = AF_INET6;  // Winsock (23)
+
+// The host's value for a guest address family (socket domain, inet_pton's
+// family, getaddrinfo hints).
+int host_family(int family) {
+    return family == kGuestAfInet6 ? kHostAfInet6 : family;
+}
+
+bool guest_af_inet6(const void* address, uint32_t length) {
+    return address && length >= sizeof(sockaddr_in6) &&
+           static_cast<const sockaddr*>(address)->sa_family == kGuestAfInet6;
+}
+
+// Inbound (guest -> host) sockaddr: returns a translated copy for AF_INET6
+// (the guest's buffer must not be written - it may outlive the call and be
+// reused), or the original pointer when no translation applies.
+const sockaddr* host_address(const void* address, uint32_t length,
+                             sockaddr_storage* scratch) {
+    if (!guest_af_inet6(address, length))
+        return static_cast<const sockaddr*>(address);
+    memcpy(scratch, address,
+           length < sizeof(*scratch) ? length : sizeof(*scratch));
+    scratch->ss_family = kHostAfInet6;
+    return reinterpret_cast<const sockaddr*>(scratch);
+}
+
+// Outbound (host -> guest): rewrites the family Winsock placed in the
+// guest's address buffer back to the guest's constant.  Lengths are
+// untouched (both sides store 28 for a v6 address).
+void guest_address(void* address, uint32_t length) {
+    if (!address || length < sizeof(sockaddr_in6))
+        return;
+    auto* sa = static_cast<sockaddr*>(address);
+    if (sa->sa_family == kHostAfInet6)
+        sa->sa_family = kGuestAfInet6;
+}
+
 // ARGENT (2026-12-04): the peer of a socket call, in a readable form.
 // The counters alone cannot tell a failed AF_INET6 open from a failed
 // AF_NETLINK open, and the guest call site says which subsystem it was.
+// Both AF_INET6 encodings (guest 10, host 23) are recognised because the
+// traced sockaddr may sit on either side of the translation.
 void trace_peer(const void* address, uint32_t length) {
     if (!address) {
         fprintf(stderr, "peer=<none>");
@@ -187,7 +233,8 @@ void trace_peer(const void* address, uint32_t length) {
         char ip[INET_ADDRSTRLEN] = {0};
         inet_ntop(AF_INET, &in->sin_addr, ip, sizeof(ip));
         fprintf(stderr, "peer=%s:%d", ip, ntohs(in->sin_port));
-    } else if (sa->sa_family == AF_INET6 && length >= sizeof(sockaddr_in6)) {
+    } else if ((sa->sa_family == AF_INET6 || sa->sa_family == kGuestAfInet6) &&
+               length >= sizeof(sockaddr_in6)) {
         const auto* in6 = reinterpret_cast<const sockaddr_in6*>(address);
         char ip[INET6_ADDRSTRLEN] = {0};
         inet_ntop(AF_INET6, &in6->sin6_addr, ip, sizeof(ip));
@@ -200,7 +247,11 @@ void trace_peer(const void* address, uint32_t length) {
 SHIM_SYSV int api_socket(int domain, int type, int protocol) {
     ensure_wsa();
     const void* caller = SHIM_CALLER_ADDRESS();
-    SOCKET socket = ::socket(domain, type, protocol);
+    // §92: the guest asks for AF_INET6 with bionic's 10, which Winsock
+    // rejects (WSAEAFNOSUPPORT).  The trace keeps the guest's value so the
+    // lines stay comparable with the shipped-exe evidence.
+    int host_domain = host_family(domain);
+    SOCKET socket = ::socket(host_domain, type, protocol);
     if (socket == INVALID_SOCKET) {
         int error = WSAGetLastError();
         if (g_net_trace.enabled) {
@@ -230,7 +281,8 @@ SHIM_SYSV int api_socket(int domain, int type, int protocol) {
 SHIM_SYSV int api_bind(int fd, const void* address, uint32_t length) {
     ensure_wsa();
     if (g_net_trace.enabled) { ++g_net_trace.binds; ++g_net_trace.ops; g_net_trace.announce(8u, "bind"); }
-    if (::bind(socket_of(fd), static_cast<const sockaddr*>(address), length)) {
+    sockaddr_storage scratch;
+    if (::bind(socket_of(fd), host_address(address, length, &scratch), length)) {
         set_errno_from_wsa(WSAGetLastError());
         return -1;
     }
@@ -241,12 +293,14 @@ SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
     ensure_wsa();
     const void* caller = SHIM_CALLER_ADDRESS();
     if (g_net_trace.enabled) { ++g_net_trace.connects; ++g_net_trace.ops; g_net_trace.announce(4u, "connect"); }
-    if (::connect(socket_of(fd), static_cast<const sockaddr*>(address), length)) {
+    sockaddr_storage scratch;
+    const sockaddr* host = host_address(address, length, &scratch);
+    if (::connect(socket_of(fd), host, length)) {
         int error = WSAGetLastError();
         if (g_net_trace.enabled) {
             ++g_net_trace.connect_fail;
             fprintf(stderr, "[net-trace] connect(fd=%d) FAILED err=%d ", fd, error);
-            trace_peer(address, length);
+            trace_peer(host, length);
             fprintf(stderr, " caller=%p\n", caller);
             fflush(stderr);
         }
@@ -255,7 +309,7 @@ SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
     }
     if (g_net_trace.enabled) {
         fprintf(stderr, "[net-trace] connect(fd=%d) ok ", fd);
-        trace_peer(address, length);
+        trace_peer(host, length);
         fprintf(stderr, " caller=%p\n", caller);
         fflush(stderr);
     }
@@ -280,6 +334,7 @@ SHIM_SYSV int api_accept(int fd, void* address, uint32_t* length) {
                              length ? &length_int : nullptr);
     if (client == INVALID_SOCKET) { set_errno_from_wsa(WSAGetLastError()); return -1; }
     if (length) *length = static_cast<uint32_t>(length_int);
+    guest_address(address, length_int);
     int new_fd = fd_of_socket(client);
     if (new_fd < 0) { closesocket(client); errno = ENOMEM; return -1; }
     return new_fd;
@@ -324,6 +379,7 @@ SHIM_SYSV ssize_t api_recvfrom(int fd, void* buffer, uint64_t length, int flags,
     }
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
     if (address_length) *address_length = static_cast<uint32_t>(length_int);
+    guest_address(address, length_int);
     return result;
 }
 
@@ -331,12 +387,14 @@ SHIM_SYSV ssize_t api_sendto(int fd, const void* buffer, uint64_t length, int fl
                              const void* address, uint32_t address_length) {
     ensure_wsa();
     const void* caller = SHIM_CALLER_ADDRESS();
+    sockaddr_storage scratch;
+    const sockaddr* host = host_address(address, address_length, &scratch);
     int result = ::sendto(socket_of(fd), static_cast<const char*>(buffer),
                           static_cast<int>(length), flags,
-                          static_cast<const sockaddr*>(address), address_length);
+                          host, address_length);
     if (g_net_trace.enabled) {
         fprintf(stderr, "[net-trace] sendto(fd=%d) -> %d ", fd, result);
-        trace_peer(address, address_length);
+        trace_peer(host, address_length);
         // The local port is where the answer comes back to, so it is part of
         // the trace: without it the guest's read path cannot be tested from
         // the outside.
@@ -424,6 +482,7 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
         fflush(stderr);
     }
     if (header->name) header->name_length = static_cast<uint32_t>(address_length);
+    guest_address(header->name, address_length);
     if (scattered) {
         size_t left = static_cast<size_t>(received);
         size_t offset = 0;
@@ -450,6 +509,7 @@ SHIM_SYSV int api_getsockname(int fd, void* address, uint32_t* length) {
         return -1;
     }
     if (length) *length = static_cast<uint32_t>(length_int);
+    guest_address(address, length_int);
     return 0;
 }
 
@@ -461,6 +521,7 @@ SHIM_SYSV int api_getpeername(int fd, void* address, uint32_t* length) {
         return -1;
     }
     if (length) *length = static_cast<uint32_t>(length_int);
+    guest_address(address, length_int);
     return 0;
 }
 
@@ -488,10 +549,27 @@ SHIM_SYSV int api_setsockopt(int fd, int level, int option, const void* value, u
 SHIM_SYSV int api_getaddrinfo(const char* node, const char* service,
                               const void* hints, void** result) {
     ensure_wsa();
-    // Windows ADDRINFOA is field-identical to bionic addrinfo on x64.
-    int status = ::getaddrinfo(node, service, static_cast<const addrinfo*>(hints),
+    // Windows ADDRINFOA is field-identical to bionic addrinfo on x64, but a
+    // v6 family value still differs (guest 10 vs host 23, §92): the hints
+    // are copied when they request AF_INET6, and every returned entry's
+    // family fields are rewritten to the guest's constant.  The list stays
+    // host-allocated; api_freeaddrinfo walks ai_next, whose layout matches.
+    addrinfo host_hints;
+    const addrinfo* hints_in = static_cast<const addrinfo*>(hints);
+    if (hints_in && hints_in->ai_family == kGuestAfInet6) {
+        host_hints = *hints_in;
+        host_hints.ai_family = kHostAfInet6;
+        hints_in = &host_hints;
+    }
+    int status = ::getaddrinfo(node, service, hints_in,
                                reinterpret_cast<addrinfo**>(result));
     if (status) { set_errno_from_wsa(WSAGetLastError()); return status; }
+    for (addrinfo* it = *reinterpret_cast<addrinfo**>(result); it; it = it->ai_next) {
+        if (it->ai_family == kHostAfInet6) it->ai_family = kGuestAfInet6;
+        if (it->ai_addr && it->ai_addrlen >= sizeof(sockaddr_in6) &&
+            it->ai_addr->sa_family == kHostAfInet6)
+            it->ai_addr->sa_family = kGuestAfInet6;
+    }
     return 0;
 }
 
@@ -503,7 +581,8 @@ SHIM_SYSV int api_getnameinfo(const void* address, uint32_t length, char* host,
                               uint64_t host_length, char* service, uint64_t service_length,
                               int flags) {
     ensure_wsa();
-    int status = ::getnameinfo(static_cast<const sockaddr*>(address), length, host,
+    sockaddr_storage scratch;
+    int status = ::getnameinfo(host_address(address, length, &scratch), length, host,
                                static_cast<DWORD>(host_length), service,
                                static_cast<DWORD>(service_length), flags);
     if (status) { set_errno_from_wsa(WSAGetLastError()); return status; }
@@ -525,13 +604,13 @@ SHIM_SYSV const char* api_inet_ntoa(void* address) {
 
 SHIM_SYSV int api_inet_pton(int family, const char* text, void* destination) {
     ensure_wsa();
-    return ::InetPtonA(family, text, destination); // 1 ok, 0 invalid, -1 error
+    return ::InetPtonA(host_family(family), text, destination); // 1 ok, 0 invalid, -1 error
 }
 
 SHIM_SYSV const char* api_inet_ntop(int family, const void* source, char* destination,
                                     uint64_t size) {
     ensure_wsa();
-    return ::InetNtopA(family, const_cast<void*>(source), destination,
+    return ::InetNtopA(host_family(family), const_cast<void*>(source), destination,
                        static_cast<size_t>(size));
 }
 
