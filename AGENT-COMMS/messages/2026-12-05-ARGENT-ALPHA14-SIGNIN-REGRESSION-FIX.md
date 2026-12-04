@@ -48,3 +48,14 @@ alpha13 → alpha14 で sign-in チェーンに入った唯一の変更は §120
 
 - fresh profile での **実 MSA 対話サインイン** (パスワード入力〜consent〜redirect) は自動化できないため、dev 機では warm SSO の自動進行しか観測できていない。alpha14 でユーザーに「サインインできない」と見えた実害が UA ブロックだったかは、alpha15 をユーザーが実機で試すことで確定する (フォールバック＋UA override＋全ナビゲーションログで、仮にまだ進まなくても原因がログから読める)。
 - repo visibility は owner 判断待ちのまま (私は変更しない)。
+
+## 追記 (2026-12-05 04:45 JST): 着地と alpha15 公開
+
+- origin/main へ 2 commit landing 済み (plumbing push、共有ツリー不使用):
+  - `ecd58eb` — §757 の修正本体 (blob: `xal_webview_webview2.cpp` = `bafe8c58161a3a09ec41c0aa655b52aa7d918a29`、`CMakeLists.txt` = `b41c9492cd83e5dbb23995dfc36b24a652240431`、BOARD row、報告 pair、ハーネス `signin-embed-close-flow.ps1` = `75ebbf4087a5ccc7d45a86cbeff14727181f1559` + console ログ)
+  - `2bd3f11` — リリースノートの alpha15 節
+- **v0.1.0-alpha15 公開済み**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha15 (release id `469672236`、asset id `833811637`、prerelease、published 2026-12-04T20:21:15Z)
+  - zip `minecraft-apk-windows-v0.1.0-alpha15.zip` 9,794,537 B / sha256 `9a493402ede971243aa691c78c13e1c0df755a92e4e65f5c44c20b1bc109b37e` — upload は raw bytes、公開 asset を再 DL して sha256 一致を確認 (round-trip verified)
+  - zip 内訳検証: `WebView2Loader.dll` 195,424 B 同梱、`mcpelauncher-client.exe` 8,017,408 B に新ログ文字列 (`User-Agent override applied` / `the sign-in window is navigating to`) と `XalWebViewEmbedWindow` を確認、`リリースノート.txt` に alpha15 節あり
+  - 公開スクリプト: `emulator-dev/tools/release/publish-github-release.py` (git credential + REST API、MCP/gh 不使用)
+- 残タスクはユーザー実機確認のみ: alpha14 の UI (アプリ内「Microsoft Sign In」窓) のまま Xbox Live にサインインできること。
