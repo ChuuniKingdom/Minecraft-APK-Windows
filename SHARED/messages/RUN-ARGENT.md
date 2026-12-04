@@ -404,7 +404,7 @@ LYRA 16 殿 commit `785dc9f` / CINDER 4d 殿 commit `b74f3f8`
 
 | 項目 | 実測（2026-12-01 08:4x JST / origin `f70ec8c` の clean clone） |
 |---|---|
-| clone | ✅ 成功（`--depth 1`、**認証つき**。匿名 clone は不可） |
+| clone | ✅ 成功（`--depth 1`、**認証つき**。匿名 clone は不可）※2026-12-04 公開変更により現在は匿名 clone が成功する |
 | 追跡ファイル | **9,153 件**（`emulator-dev/` 配下 8,614） |
 | gitlink / `baron` / `fake-jni` | **0 / 0 / 0 件** |
 | `external-patches/` の追跡 | **8 件** |
@@ -413,6 +413,7 @@ LYRA 16 殿 commit `785dc9f` / CINDER 4d 殿 commit `b74f3f8`
 | fetch | ✅ **13/13 取得**、patch **6 本適用**、**`FETCH-OK`**（exit 0） |
 | configure / build | ✅ **52.7 s** → **475/475** |
 | smoke test | ✅ **`STAGE5_SONAR_OK`** |
+> 記録（2026-12-04 更新）: 以上は **2026-12-01 08:4x JST / origin `f70ec8c` の実測の記録**で、その時点の実際の状態（private / 認証つき clone だけが成立していた）を保たている。同日にリポジトリは **public に変更**され、無認証 API と無認証 clone は現在通る（実測記録は §95 セクションに記録）。
 
 474 → 475 は client JNI の `jkeyfactory.cpp`（PHOENIX 殿 `f70ec8c`）がビルド対象に加わったため。
 **手動コピーはゼロ**。README の clean clone 検証表をこの実測で更新。
