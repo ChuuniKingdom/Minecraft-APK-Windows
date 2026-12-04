@@ -60,3 +60,17 @@ b1 殿 §95 (`e8f7a07`) の harness 修正 3 件のうち**物理クリックの
     recvmsg first-call、`/v1/join` 200 群、`urlOperationSucceeded` が出ず token cache
     でサイレント通過、abort/AV 0、証拠 PNG 群。
   - join 失敗時は NET_TRACE で socket 層のどの呼び出しまで進んだかを残して報告。
+
+## 追記 3 (2026-12-04 19:40 JST) — 3 段判定が全段解決・Hive ロビー入場 (§110, c311f8a)
+
+- **(a) 試行観測 ✓**: join5sockopt/6click/7world で domain=10 行・STUN Binding
+  Request (head=0001, magic cookie 2112a442) を大量観測。
+- **(b) err=10047=0 ✓**: 全 run で 0 本 (§96 AF_INET6 翻訳が効いたまま)。
+- **(c) 受信側 ✓**: §110 setsockopt 翻訳 fix (c311f8a) で recvmsg 0→6,160 (A/B) →
+  join7world では 3,854・select_ready 3,858・DTLS 17fefd ×2,758。
+- **E2E 結論**: §88 の 3 クリック (Play → Servers タブ → Hive PLAY) だけで
+  **Hive ロビーのワールド内部に到達** (一人称・ホットバー・他プレイヤー・
+  ゲーム NPC BedWars 29,319 / SkyWars 528 / Murder Mystery 371 ほか)。
+  Door dialog (InitialConnection-83) は全 run で出現せず。
+- 残る是正はスループットのみ: pack DL ~83 KB/s (1213 B レコード × ~68/s) —
+  別 section で検討。本タスクの判定は完了。
