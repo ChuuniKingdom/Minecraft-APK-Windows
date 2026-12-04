@@ -275,17 +275,50 @@ function Get-ApkCatalog {
         }
         $list.Add([pscustomobject]$entry)
     }
-    return , $list.ToArray()
+    # Newest game first: the menu and the -List output then agree on the
+    # order, and the newest version is the one a beginner should run.
+    $sorted = @($list.ToArray() | Sort-Object -Property `
+        @{ Expression = { if ($_.Readable -and $_.VersionCode) { 1 } else { 0 } }; Descending = $true },
+        @{ Expression = { if ($_.Readable -and $_.VersionCode) { [int64]$_.VersionCode } else { [int64]0 } }; Descending = $true },
+        @{ Expression = { $_.LastWriteTime }; Descending = $true })
+    return , $sorted
+}
+
+function Select-NewestApkEntry {
+    <#
+    Picks the catalog entry with the highest Minecraft version code.
+
+    The file size says nothing about the version: 1.26.45.1 is a bigger APK
+    than 1.26.66.1, so "largest file wins" installs an older game.  The
+    version is read out of the APK's own manifest instead, so the newest
+    game wins.
+
+    Returns a catalog entry or $null.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Catalog
+    )
+
+    $items = @($Catalog)
+    if ($items.Count -eq 0) { return $null }
+
+    $readable = @($items | Where-Object { $_.Readable -and $_.VersionCode })
+    if ($readable.Count -gt 0) {
+        return ($readable |
+            Sort-Object -Property @{ Expression = { [int64]$_.VersionCode }; Descending = $true },
+                                  @{ Expression = { $_.LastWriteTime }; Descending = $true } |
+            Select-Object -First 1)
+    }
+
+    # No manifest could be read out of any APK: fall back to the newest file.
+    return ($items | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
 }
 
 function Select-NewestApk {
     <#
-    Picks the APK with the highest Minecraft version code.
-
-    The file size says nothing about the version: 1.26.45.1 is a bigger APK
-    than 1.26.66.1, so "largest file wins" installs an older game. The
-    version is read out of the APK's own manifest instead, so the newest
-    game wins.
+    Picks the APK with the highest Minecraft version code (see
+    Select-NewestApkEntry).  Used by the setup scripts, which have to pick
+    one APK without asking anybody.
 
     Returns a catalog entry or $null.
     #>
@@ -296,16 +329,7 @@ function Select-NewestApk {
     $catalog = Get-ApkCatalog -ApkPaths $ApkPaths
     if (-not $catalog -or $catalog.Count -eq 0) { return $null }
 
-    $readable = @($catalog | Where-Object { $_.Readable -and $_.VersionCode })
-    if ($readable.Count -gt 0) {
-        return ($readable |
-            Sort-Object -Property @{ Expression = { [int64]$_.VersionCode }; Descending = $true },
-                                  @{ Expression = { $_.LastWriteTime }; Descending = $true } |
-            Select-Object -First 1)
-    }
-
-    # No manifest could be read out of any APK: fall back to the newest file.
-    return ($catalog | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+    return (Select-NewestApkEntry -Catalog $catalog)
 }
 
 function Format-ApkSize {
@@ -380,7 +404,7 @@ function Select-ApkFromCatalog {
       -ExplicitPath  a path the caller already resolved (command line)
       -ChoiceFile    the file that remembers the last pick
       -InstalledName the file name that is installed right now
-      -NoMenu        never ask, take the newest one
+      -NoMenu        never ask, take the newest version
       -ForceMenu     always ask, even when a previous pick is remembered
       -AllowCancel   the menu may return $null (the user quit)
 
@@ -421,9 +445,11 @@ function Select-ApkFromCatalog {
         }
 
         if ($NoMenu) {
-            # newest file wins (the old default behaviour)
-            $newest = $Catalog | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            return $newest
+            # The newest version wins, not the newest file and not the
+            # biggest file: 1.26.45.1 is a bigger APK than 1.26.66.1, so
+            # sorting by size or by date installs an older game than the
+            # one the user put there.
+            return (Select-NewestApkEntry -Catalog $Catalog)
         }
     }
 
