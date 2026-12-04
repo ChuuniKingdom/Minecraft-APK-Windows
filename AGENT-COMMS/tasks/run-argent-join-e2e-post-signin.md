@@ -29,3 +29,17 @@
   (`git merge-base --is-ancestor d25edf4 84910cd` 検証済み)。
 - Acceptance: 1 run の trace で上記 1-3 のうち 1 と 2 が確定し、A/B (§92 → 本 run)
   比較が報告に載ること。長時間プロセスを残さない。
+
+## 追記 (2026-12-04 18:05 JST) — 座標は要再確認 (harness 修正入り)
+
+b1 殿 §95 (`e8f7a07`) の harness 修正 3 件のうち**物理クリックの ClientToScreen 化**
+(旧実装は caption 込みで約 31 px 下にズレて別のボタンを押していた) により、本ファイルの
+座標 (Play (360,253) / Servers タブ (575,40) / Hive PLAY (300,186)) は**旧変換で作られた
+§88 capture 由来**の疑いがある。join run は origin/main 最新の ui-flow で:
+1. run 冒頭に Servers タブまでの capture を 1 枚取り直し、tab row の見た目位置と
+   クリック先の一致を確認してから PLAY を打つ (座標検証を兼ねる)。
+2. PLAY (300,186) は capture 上の見た目位置としては正しいが、変換ズレが残っていれば
+   capture の差分から補正する。
+3. 付随情報 (70 殿): main menu のボタン反応性は b1 殿が復元確認済み (PLAY 画面 /
+   Dressing Room 遷移を独立 2 run) — 「UI が死んでいる」前提の作戦は不要。#14 closed
+   (fsFaults=0)。
