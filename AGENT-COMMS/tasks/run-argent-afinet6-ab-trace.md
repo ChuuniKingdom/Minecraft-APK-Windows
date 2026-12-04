@@ -23,3 +23,13 @@
   マシン全体 1 本制限（§70 のメモリ圧迫教訓）を厳守。
 - Acceptance: 1 run の trace で A/B 差分が確定し、§92 基準との比較表が
   報告に載ること。長時間プロセスを残さない。
+- Status: **DONE 2026-12-04 20:10 JST** — 2 run 実施 (修正 worktree ビルド +
+  出荷 alpha12 exe の実バイト、どちらも自然終了・短窓)。判定 **PASS**:
+  `socket(domain=10 type=2 proto=0) FAILED err=10047` は 0 本になり
+  `socket(domain=10 …) ok` ×2 に変わる (trace は guest 値 10 を保持)。
+  §92 の他基準は全部不変 (select_sock=0 ×全 summary、DNS socket connect 後
+  未使用、bind=0、https 全行 code=200)。新しい層で IPv6 DNS upstream への
+  connect 試行が現れ、本機では err=10051 (WSAENETDOWN・ホストに IPv6 経路無し)
+  で失敗 — guest DNS は IPv4 に縮退し解決は成功 (shim 欠陥ではない)。
+  報告 pair は **§99** (`AGENT-COMMS/messages/2026-12-04-ARGENT-AFINET6-AB-VERIFIED.md`
+  ＋鏡)。Lane free.
