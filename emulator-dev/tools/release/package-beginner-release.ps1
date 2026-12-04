@@ -26,7 +26,8 @@ param(
     [switch]$KeepStage,
     [switch]$NoStrip,
     [string]$Clang64Bin = 'C:\msys64\clang64\bin',
-    [string]$NimbusDir = ''   # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
+    [string]$NimbusDir = '',  # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
+    [string]$ExpectedNotesSection = ''  # e.g. 'v0.1.0-alpha13': abort unless the notes draft contains this section (BOARD §101)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,8 +147,18 @@ try {
     # when a button is missing.  UTF-8 with BOM so that the Windows notepad
     # shows the Japanese text correctly.
     $notes = Join-Path $here 'RELEASE-NOTES-beginner-draft.md'
+    # Preflight (BOARD §101): packaging reads the draft straight from disk, so
+    # an uncommitted draft edit ships in the zip but never reaches origin/main
+    # and the next cut silently loses the section (this happened with alpha12).
+    if (Test-Path (Join-Path $here '..\..\.git')) {
+        try { $dirty = git -C $here status --porcelain -- RELEASE-NOTES-beginner-draft.md } catch { $dirty = $null }
+        if ($dirty) { throw 'notes draft has uncommitted changes - commit it to origin/main before packaging (BOARD §101)' }
+    }
     if (Test-Path $notes) {
         $notesText = Get-Content -Path $notes -Raw -Encoding utf8
+        if ($ExpectedNotesSection -and ($notesText -notmatch [regex]::Escape('## ' + $ExpectedNotesSection))) {
+            throw "notes draft has no '## $ExpectedNotesSection' section (-ExpectedNotesSection, BOARD §101)"
+        }
         Set-Content -Path (Join-Path $stage 'リリースノート.txt') -Encoding utf8 -Value $notesText
         Write-Host 'release notes: リリースノート.txt'
     } else {
