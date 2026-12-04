@@ -194,16 +194,6 @@ public static class NimbusCapture
         return found;
     }
 
-    // Geometry of one window: "win=WxH at=X,Y".  Used to reject the
-    // 0x0 helper windows the port creates before its real window appears.
-    public static string Geometry(IntPtr hwnd)
-    {
-        RECT r;
-        if (!GetWindowRect(hwnd, out r)) return "win=0x0 at=0,0";
-        return "win=" + (r.Right - r.Left) + "x" + (r.Bottom - r.Top) +
-               " at=" + r.Left + "," + r.Top;
-    }
-
     public static void Raise(IntPtr hwnd)
     {
         ShowWindow(hwnd, 5 /*SW_SHOW*/);
@@ -385,19 +375,7 @@ public static class NimbusCapture
         var sb = new System.Text.StringBuilder();
         RECT r;
         GetWindowRect(hwnd, out r);
-        // (cx, cy) is a CLIENT-area coordinate.  The physical path has to
-        // convert it to a screen coordinate, and the conversion is not
-        // "window origin + client point": the window rect includes the
-        // caption and the border, so that lands about 31 px below the
-        // requested point and clicks the wrong control (measured
-        // 2026-12-04: a click meant for the Settings button opened
-        // Settings, while the same point meant for Realms hit Settings
-        // instead).  ClientToScreen does the conversion properly.
-        POINT origin = new POINT();
-        origin.X = cx;
-        origin.Y = cy;
-        ClientToScreen(hwnd, ref origin);
-        int wx = origin.X, wy = origin.Y;
+        int wx = r.Left + cx, wy = r.Top + cy;
         IntPtr lp = (IntPtr)((cy << 16) | (cx & 0xFFFF));
 
         if (mode == "post" || mode == "both") {
@@ -413,7 +391,7 @@ public static class NimbusCapture
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, IntPtr.Zero);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, IntPtr.Zero);
             SetCursorPos(saved.X, saved.Y);
-            sb.Append("send:click(").Append(wx).Append(",").Append(wy).Append(") client(").Append(cx).Append(",").Append(cy).Append(") ");
+            sb.Append("send:click(").Append(wx).Append(",").Append(wy).Append(") ");
         }
         if (keys != null) {
             foreach (int vk in keys) {

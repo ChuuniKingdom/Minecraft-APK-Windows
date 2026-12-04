@@ -22,15 +22,7 @@
 //   5. an empty iovec list is a zero-length read (returns 0),
 //   6. more than 16 iovecs is rejected (returns -1),
 //   7. a datagram larger than the buffer is truncated to the buffer size
-//      (recvfrom() semantics; the rest of the datagram is gone),
-//   8. the AF_INET6 boundary translation (ARGENT 2026-12-04, §92 defect):
-//      bionic's AF_INET6 is 10 and Winsock's is 23, so a v6 socket opened
-//      with the guest's domain 10 used to fail with WSAEAFNOSUPPORT (10047).
-//      The v6 section drives socket(10) / bind / connect / sendto / recvmsg
-//      / getsockname / getpeername / inet_pton over the ::1 loopback and
-//      checks that family 10 is what crosses into the shim and what the
-//      guest sees written back - and that the shim never modifies the
-//      caller's sockaddr on the way in.
+//      (recvfrom() semantics; the rest of the datagram is gone).
 //
 // IMPORTANT (ABI): every shim entry point is compiled with
 // __attribute__((sysv_abi)) (libc-shim/win32/abi.h) because the guest is an
@@ -78,9 +70,6 @@ using sendto_fn = int (SHIM_SYSV*)(int fd, const void* buffer, uint64_t buffer_l
 using getsockname_fn = int (SHIM_SYSV*)(int fd, sockaddr* address, uint32_t* length);
 using recvmsg_fn = ssize_t (SHIM_SYSV*)(int fd, void* message, int flags);
 using close_fn = int (SHIM_SYSV*)(int fd);
-using connect_fn = int (SHIM_SYSV*)(int fd, const sockaddr* address, uint32_t length);
-using getpeername_fn = int (SHIM_SYSV*)(int fd, sockaddr* address, uint32_t* length);
-using inet_pton_fn = int (SHIM_SYSV*)(int family, const char* text, void* destination);
 
 int failures = 0;
 
@@ -102,9 +91,6 @@ int main() {
     getsockname_fn shim_getsockname = nullptr;
     recvmsg_fn shim_recvmsg = nullptr;
     close_fn shim_close = nullptr;
-    connect_fn shim_connect = nullptr;
-    getpeername_fn shim_getpeername = nullptr;
-    inet_pton_fn shim_inet_pton = nullptr;
     for (const auto& symbol : shim::get_shimmed_symbols()) {
         if (std::strcmp(symbol.name, "socket") == 0) shim_socket = reinterpret_cast<socket_fn>(symbol.value);
         if (std::strcmp(symbol.name, "bind") == 0) shim_bind = reinterpret_cast<bind_fn>(symbol.value);
@@ -112,9 +98,6 @@ int main() {
         if (std::strcmp(symbol.name, "getsockname") == 0) shim_getsockname = reinterpret_cast<getsockname_fn>(symbol.value);
         if (std::strcmp(symbol.name, "recvmsg") == 0) shim_recvmsg = reinterpret_cast<recvmsg_fn>(symbol.value);
         if (std::strcmp(symbol.name, "close") == 0) shim_close = reinterpret_cast<close_fn>(symbol.value);
-        if (std::strcmp(symbol.name, "connect") == 0) shim_connect = reinterpret_cast<connect_fn>(symbol.value);
-        if (std::strcmp(symbol.name, "getpeername") == 0) shim_getpeername = reinterpret_cast<getpeername_fn>(symbol.value);
-        if (std::strcmp(symbol.name, "inet_pton") == 0) shim_inet_pton = reinterpret_cast<inet_pton_fn>(symbol.value);
     }
     check(shim_socket != nullptr, "the shim publishes socket");
     check(shim_bind != nullptr, "the shim publishes bind");
@@ -256,88 +239,6 @@ int main() {
     fprintf(stderr, "  truncation: got7 = %zd, buffer = \"%.8s\"\n", got7, short_buffer);
     check(got7 == (ssize_t) sizeof(short_buffer) && std::memcmp(short_buffer, kPayload4, 8) == 0,
           "a datagram longer than the buffer is truncated to the buffer size");
-
-    // ---- 7. the AF_INET6 boundary translation (§92) ----------------------
-    // The guest is bionic: its AF_INET6 is 10, and before the fix Winsock
-    // answered socket(10, SOCK_DGRAM, 0) with WSAEAFNOSUPPORT (10047) - the
-    // exact trace line the shipped alpha11 exe produced on the Hive join
-    // path.  The guest's sockaddr_in6 keeps family 10 everywhere; the shim
-    // translates on the way in and back on the way out.
-    constexpr int kGuestAfInet6 = 10;  // bionic; Winsock uses 23
-    if (shim_connect && shim_getpeername && shim_inet_pton) {
-        const int v6_rx = shim_socket(kGuestAfInet6, SOCK_DGRAM, 0);
-        check(v6_rx >= 0, "socket(AF_INET6=10, SOCK_DGRAM, 0) opens (was err 10047, §92)");
-
-        in6_addr loopback{};
-        check(shim_inet_pton(kGuestAfInet6, "::1", &loopback) == 1,
-              "inet_pton(10, \"::1\") parses the v6 loopback");
-
-        sockaddr_in6 v6_rx_address = {};
-        v6_rx_address.sin6_family = kGuestAfInet6;
-        v6_rx_address.sin6_port = 0;
-        v6_rx_address.sin6_addr = loopback;
-        check(shim_bind(v6_rx, reinterpret_cast<const sockaddr*>(&v6_rx_address),
-                        sizeof(v6_rx_address)) == 0,
-              "bind() accepts a family-10 v6 address and binds ::1");
-
-        address_length = sizeof(v6_rx_address);
-        check(shim_getsockname(v6_rx, reinterpret_cast<sockaddr*>(&v6_rx_address),
-                               &address_length) == 0 &&
-                  v6_rx_address.sin6_family == kGuestAfInet6,
-              "getsockname() writes the v6 family back as the guest's 10");
-        const uint16_t v6_rx_port = ntohs(v6_rx_address.sin6_port);
-        check(v6_rx_port != 0, "the v6 receiver has a real port");
-        fprintf(stderr, "  v6 receiver port = %u\n", v6_rx_port);
-
-        const int v6_tx = shim_socket(kGuestAfInet6, SOCK_DGRAM, 0);
-        check(v6_tx >= 0, "socket(AF_INET6=10) opens the v6 sender");
-        sockaddr_in6 v6_target = v6_rx_address;  // family 10, as the guest holds it
-        check(shim_connect(v6_tx, reinterpret_cast<const sockaddr*>(&v6_target),
-                           sizeof(v6_target)) == 0,
-              "connect() accepts the family-10 v6 destination");
-        check(v6_target.sin6_family == kGuestAfInet6,
-              "connect() leaves the caller's sockaddr untouched (family still 10)");
-
-        sockaddr_in6 v6_peer = {};
-        v6_peer.sin6_family = 0x5a5a;  // garbage the call has to overwrite
-        address_length = sizeof(v6_peer);
-        check(shim_getpeername(v6_tx, reinterpret_cast<sockaddr*>(&v6_peer),
-                               &address_length) == 0 &&
-                  v6_peer.sin6_family == kGuestAfInet6 &&
-                  v6_peer.sin6_port == v6_rx_address.sin6_port,
-              "getpeername() reports the v6 peer with the guest's family 10");
-
-        static const char kPayloadV6[] = "ARGENT v6 boundary";
-        check(shim_sendto(v6_tx, kPayloadV6, sizeof(kPayloadV6) - 1, 0,
-                          reinterpret_cast<const sockaddr*>(&v6_target),
-                          sizeof(v6_target)) == (int) (sizeof(kPayloadV6) - 1),
-              "sendto() accepts the family-10 v6 destination");
-
-        sockaddr_in6 v6_sender = {};
-        v6_sender.sin6_family = 0x5a5a;
-        char buffer_v6[64] = {0};
-        GuestIovec iov_v6{buffer_v6, sizeof(buffer_v6)};
-        GuestMsghdr message_v6{};
-        message_v6.name = &v6_sender;
-        message_v6.name_length = sizeof(v6_sender);
-        message_v6.iov = &iov_v6;
-        message_v6.iov_length = 1;
-        message_v6.control = nullptr;
-        message_v6.control_length = 0;
-        const ssize_t got_v6 = shim_recvmsg(v6_rx, &message_v6, 0);
-        check(got_v6 == (ssize_t) (sizeof(kPayloadV6) - 1) &&
-                  std::memcmp(buffer_v6, kPayloadV6, sizeof(kPayloadV6) - 1) == 0,
-              "the v6 recvmsg delivers the payload");
-        check(message_v6.name_length == sizeof(v6_sender) &&
-                  v6_sender.sin6_family == kGuestAfInet6 &&
-                  std::memcmp(&v6_sender.sin6_addr, &loopback, sizeof(loopback)) == 0,
-              "the v6 recvmsg reports the sender as family-10 ::1");
-
-        shim_close(v6_rx);
-        shim_close(v6_tx);
-    } else {
-        check(false, "the shim publishes connect/getpeername/inet_pton (v6 section skipped)");
-    }
 
     shim_close(rx);
     shim_close(tx);

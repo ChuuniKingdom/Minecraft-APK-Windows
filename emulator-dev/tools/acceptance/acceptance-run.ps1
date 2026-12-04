@@ -38,16 +38,7 @@ param(
     [int]$CaptureEverySec = 5,
     [int]$InputAfterSec = 15,
     [string]$Method = "screen",
-    [string]$ExtraArg = "",
-    [int]$InputX = 400,
-    [int]$InputY = 300,
-    # "both" = PostMessage + a physical click, "post" = PostMessage only.
-    # "post" is the exact one: the physical path maps the client-area point to
-    # screen coordinates as (window origin + client point), so it lands about
-    # one title bar lower than the requested client coordinate.
-    [string]$InputMode = "both",
-    # Space-separated hex virtual-key codes; "" = mouse only.
-    [string]$InputKeys = "0x20,0x41"
+    [string]$ExtraArg = ""
 )
 
 # Repository root = <repo>/emulator-dev/tools/acceptance -> three levels up.
@@ -126,7 +117,6 @@ $start = Get-Date
 $shots = @()          # list of @{ t; method; path; metrics; diff }
 $inventory = ""
 $windowFound = $false
-$hwnd = [IntPtr]::Zero
 $inputSent = ""
 $inputAt = -1.0
 $stopReason = "timeout"
@@ -152,40 +142,8 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
 
     $elapsed = ((Get-Date) - $start).TotalSeconds
 
-    # 1. discover the game window - and LATCH it.
-    #
-    # The client owns more than one visible top-level window.  The XAL
-    # "Microsoft sign-in" dialog (xal_webview_win32.cpp: kDialogWidth=900,
-    # kDialogHeight=400, plus caption and borders) has a LARGER window rect
-    # than the game window (736x519), so FindLargestByPid - which picks the
-    # biggest visible window of the pid - silently retargets every later
-    # capture at the sign-in dialog once it opens.
-    #
-    # That breaks the A4 gate: the diff then compares the dialog against the
-    # dialog (a static 5-colour surface -> 0% diff) instead of the game
-    # before and after the input, so A4 reported FAIL while the guest was
-    # still drawing 36000 frames (observed 2026-12-04, label b1-fsbase).
-    #
-    # Latching the first window that has a real size keeps every capture and
-    # the synthetic input on one surface for the whole run.  A 0x0 helper
-    # window is skipped, because the port creates its real window a few
-    # seconds in.
-    if ($hwnd -eq [IntPtr]::Zero) {
-        # Prefer the window whose title is the game's own; fall back to the
-        # biggest window, which is the game window as long as the sign-in
-        # dialog is not up yet.
-        $found = [NimbusCapture]::FindByPid([uint32]$pid0, "Minecraft")
-        if ($found -eq [IntPtr]::Zero) { $found = [NimbusCapture]::FindLargestByPid([uint32]$pid0) }
-        if ($found -ne [IntPtr]::Zero) {
-            $geom = [NimbusCapture]::Geometry($found)
-            if ($geom -notmatch "win=0x0 ") {
-                $hwnd = $found
-                $windowFound = $true
-                $inventory = [NimbusCapture]::Inventory([uint32]$pid0)
-                Write-Host "t=$([math]::Round($elapsed,1)) window found (latched): $inventory"
-            }
-        }
-    }
+    # 1. discover the game window
+    $hwnd = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
     if ($hwnd -ne [IntPtr]::Zero) {
         if (-not $windowFound) {
             $windowFound = $true
@@ -211,9 +169,8 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
             $inputDone = $true
             $inputAt = $elapsed
             [NimbusCapture]::Raise($hwnd)
-            $keys = $null
-            if ($InputKeys -ne "") { $keys = [int[]]($InputKeys.Split(",") | ForEach-Object { [int]$_.Trim() }) }
-            $inputSent = [NimbusCapture]::Input($hwnd, $InputMode, $InputX, $InputY, $keys)
+            $keys = [int[]]@(0x20, 0x41)   # SPACE, A
+            $inputSent = [NimbusCapture]::Input($hwnd, "both", 400, 300, $keys)
             Write-Host "t=$([math]::Round($elapsed,1)) input: $inputSent"
             $lastCapture = -999   # force a capture right after the input
         }
@@ -295,26 +252,18 @@ $licenseError = ($text -match "License verification|Invalid License key")
 #
 # The counter is therefore a *comparison*:
 #   found      = "Found hook:" lines        (candidates offered)
-#   skipped    = linker warnings            (hooks the linker refused)
-#   installed  = found - skipped            (hooks the linker accepted)
+#   installed  = "Hook installed" lines     (hooks the linker confirmed)
 #   difference = candidates with no effect  (the thing we want to see shrink)
 #
-# The linker has no "Hook installed" success line - it installs a hook by
-# writing a HookEntry into si_->symbols and never says so.  Counting that
-# string therefore always returned 0, and "candidates with no effect" was
-# equal to the candidate count no matter what the linker did: the 30
-# "no effect" hooks reported on 2026-12-04 were a counter artifact, not a
-# defect.
-#
-# The signal that IS emitted is the linker's refusal:
-#   WARNING: linker: hook "<name>" has no value - ignoring it
-# (linker.cpp, DL_WARN -> fd 2).  The linker prints it for exactly the
-# hooks it did not install, so "found - skipped" is the number of hooks
-# that actually took effect.
+# "Hook installed" is not emitted by the linker today, so installed is 0 and
+# the difference currently equals the candidate count: we cannot yet tell a
+# working hook from an ignored one.  The skipped-hook warning the linker
+# already prints ("hook ... has no value - ignoring it") is counted too, so a
+# skip is visible even while the success line is missing.
 $hookFound = ([regex]::Matches($text, "(?m)^Found hook: ")).Count
+$hookInstalled = ([regex]::Matches($text, "Hook installed")).Count
 $hookSkipped = ([regex]::Matches($text, "has no value - ignoring it")).Count
-$hookInstalled = $hookFound - $hookSkipped
-$hookNoEffect = $hookSkipped
+$hookNoEffect = $hookFound - $hookInstalled - $hookSkipped
 
 # --- unresolved symbol counters ---------------------------------------------
 # Two different "unresolved" signals exist and they must not be conflated:
@@ -533,12 +482,10 @@ $v += "exe: $Exe"
 $v += "pid: $pid0"
 $v += "status: $stopReason"
 $v += "window found: $windowFound"
-$v += "window latched (captured surface): $(if ($hwnd -ne [IntPtr]::Zero) { "0x" + $hwnd.ToString("X") } else { "none" })"
 $v += "window inventory: $inventory"
 $v += "captures: $($shots.Count)"
 $v += "input sent: $inputSent"
 $v += "input at: $inputAt"
-$v += "input point: $InputX,$InputY (mode=$InputMode keys=$InputKeys)"
 $v += ""
 $v += "--- hard blockers ---"
 $v += ("client still running                                              : {0}" -f $(if ($clientAlive) { "YES" } else { "NO  <-- BLOCKER" }))
@@ -555,9 +502,9 @@ $v += ("A6 CoHTML license verified (#19)  (licenseError={0})                    
 $v += ""
 $v += "--- hook effectiveness (CINDER) ---"
 $v += ("hook candidates found (Found hook:)      : {0}" -f $hookFound)
+$v += ("hook install confirmed (Hook installed)  : {0}" -f $hookInstalled)
 $v += ("hook skipped by linker (no value)        : {0}" -f $hookSkipped)
-$v += ("hook installed by linker (found - skipped): {0}" -f $hookInstalled)
-$v += ("hook candidates with no effect           : {0}   (linker refusals)" -f $hookNoEffect)
+$v += ("hook candidates with no effect           : {0}   (found - installed - skipped)" -f $hookNoEffect)
 $v += ""
 $v += "--- unresolved symbol counters ---"
 $v += ("Missing native symbol (JniSupport)       : {0}" -f $missingNative)

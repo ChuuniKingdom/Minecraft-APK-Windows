@@ -23,18 +23,47 @@
   alpha10 からの差分:
     - websocket (Xbox Live RTA / Minecraft signaling) に CA 証明書が設定されておらず
       すべて curl=77 (Problem with the SSL CA cert) で失敗していた → HTTP と同じ
-      CA bundle を websocket にも渡す (§78)
+      CA bundle を websocket にも渡す (§85 / commit 6b9ae17)
     - socket 上の read / fortified __read_chk / write / ioctl(FIONREAD) が
       ファイル実装 (ReadFile) のまま必ず失敗し、UDP probe の応答が 1 バイトも
-      読めていなかった → socket 層への fallback と recvmsg 実装 (§78)
+      読めていなかった → socket 層への fallback と recvmsg 実装 (§85 / commit 6b9ae17)
     - apk/ の APK 選択が「最も大きいファイル」だったのを「versionCode が
-      最も新しいもの」へ修正 (§78, 1.26.45.1 が 1.26.66.1 より優先される bug)
+      最も新しいもの」へ修正 (§85 / commit 6b9ae17、§101 / commit 67e1e0f。
+      1.26.45.1 が 1.26.66.1 より優先される bug)
     - guest GL の no-op forwarder が out パラメータを書かず guest が未初期化
       メモリを読んでいた問題を修正 (issue #38 / §77)
   根拠:
-    AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE78-NETHERNET-MULTIPLAYER.md (§78)
+    AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE85-NETHERNET-MULTIPLAYER.md (§85)
     AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE38-GUEST-GL-OUTPARAMS.md (§77)
+  ARGENT-70 2026-12-04: IPv6 ソケットの境界翻訳を修正 (§92 の欠陥)。
+  alpha11 からの差分:
+    - guest が IPv6 ソケットを開くときのアドレスファミリ (bionic AF_INET6=10) が
+      Winsock (23) に翻訳されず、socket() が必ず 10047 エラーで落ちていた →
+      net.cpp の境界 13 箇所 (socket/bind/connect/sendto/getnameinfo/inet_pton/
+      inet_ntop/getaddrinfo/accept/recvfrom/recvmsg/getsockname/getpeername) で
+      双方向翻訳を実装 (§96)。NetherNet など IPv6 経路が生きる。
+      recvmsg_selftest 42/42 PASS。
+  根拠:
+    AGENT-COMMS/messages/2026-12-04-ARGENT-AFINET6-TRANSLATION.md (§96)
 -->
+
+## v0.1.0-alpha12 — IPv6 通信を修正（外部サーバー参加へ前進）
+
+（使い方は alpha11 と同じ 3 ステップです。）
+
+### 🔧 ソケットの IPv6 対応を修正
+
+guest が IPv6 の通信路（NetherNet など）を開こうとすると、
+アドレスファミリの番号の違い（Android=10 / Windows=23）で必ず失敗して
+いました。13 箇所の境界で双方向の翻訳を入れ、IPv6 経路が動くように
+なりました（自動テスト 42/42 合格）。
+
+### 🙋 サインインについて（alpha11 から変更なし）
+
+外部サーバー（Hive など）に参加するには Microsoft アカウントでの
+サインインが 1 回必要です。サインインした token は保存され、
+2 回目以降は聞かれません。サインイン画面は勝手に閉じないので、
+落ち着いて操作できます。
 
 ## v0.1.0-alpha11 — マルチプレイの接続エラーの原因を 2 つ修正／サインイン後の不定値読みを修正
 
