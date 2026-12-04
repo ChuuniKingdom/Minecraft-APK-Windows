@@ -62,7 +62,10 @@ public static class NimbusCapture
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern bool GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder s, int max);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    // Same CharSet rule as GetWindowTextW above: without CharSet.Unicode the
+    // UTF-16 class name lands in an ANSI buffer and reads back truncated at
+    // the first NUL ("GLFW30" -> "G", "XalWebViewEmbedWindow" -> "X").
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder s, int max);
 
     [DllImport("user32.dll", SetLastError = true)]

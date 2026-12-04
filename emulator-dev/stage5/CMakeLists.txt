@@ -84,6 +84,14 @@ set(XAL_WEBVIEW_USE_QT      OFF CACHE BOOL "" FORCE)
 if (WIN32)
     set(XAL_WEBVIEW_USE_CLI    OFF CACHE BOOL "" FORCE)
     set(XAL_WEBVIEW_USE_WIN32  ON  CACHE BOOL "" FORCE)
+    # ARGENT 2026-12-04: when the WebView2 SDK is fetched (tools/beta-fetch-externals.ps1),
+    # the sign-in page is embedded in an app-owned window (the flow a normal
+    # APK has). WIN32 stays ON as the compile-time base for the run-time
+    # fallback (a machine without the WebView2 runtime signs in through its
+    # browser); the factory prefers WEBVIEW2 when both are compiled in.
+    if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/../external/webview2-sdk/include/WebView2.h")
+        set(XAL_WEBVIEW_USE_WEBVIEW2 ON CACHE BOOL "" FORCE)
+    endif()
 else()
     set(XAL_WEBVIEW_USE_CLI    ON  CACHE BOOL "" FORCE)
 endif()

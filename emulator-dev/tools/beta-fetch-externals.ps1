@@ -75,7 +75,11 @@ $deps = @(
     @{ name = 'argparser';                kind = 'archive'; subdir = 'arg-parser';   required = $true;  marker = 'CMakeLists.txt' },
     @{ name = 'filepicker';               kind = 'archive'; subdir = 'file-picker';  required = $true;  marker = 'CMakeLists.txt' },
     @{ name = 'simpleipc';                kind = 'archive'; subdir = 'simple-ipc';   required = $false; marker = 'CMakeLists.txt' },
-    @{ name = 'daemon-server-utils';      kind = 'archive'; subdir = 'daemon-utils'; required = $false; marker = 'client/CMakeLists.txt' }
+    @{ name = 'daemon-server-utils';      kind = 'archive'; subdir = 'daemon-utils'; required = $false; marker = 'client/CMakeLists.txt' },
+    # WebView2 SDK for the in-app sign-in window (headers + static loader).
+    # Not required: without it the client falls back to the system-browser
+    # sign-in flow, and the build stays green.
+    @{ name = 'webview2-sdk';             kind = 'nuget';   package = 'Microsoft.Web.WebView2'; version = '1.0.4370.26'; required = $false; marker = 'include/WebView2.h' }
 )
 
 function Get-Archive {
@@ -170,6 +174,47 @@ function Get-ArchiveDependency {
     return $true
 }
 
+function Get-NugetDependency {
+    # Fetch one NuGet package (a plain zip) and copy the listed directories
+    # out of it.  Used for the WebView2 SDK, which is only published on
+    # nuget.org.  The package is cached in %TEMP% between runs.
+    param([string]$Dir, [string]$Package, [string]$Version, [hashtable]$Map)
+    $flat = $Package.ToLowerInvariant()
+    $cache = Join-Path $env:TEMP ($flat + '.' + $Version + '.nupkg')
+    if ((Test-Path $cache) -and ((Get-Item $cache).Length -gt 1024)) {
+        Say ("  using cached package: {0}" -f $cache)
+    } else {
+        $url = 'https://api.nuget.org/v3-flatcontainer/' + $flat + '/' + $Version + '/' + $flat + '.' + $Version + '.nupkg'
+        Say ("  fetching package: {0}" -f $url)
+        curl.exe -sSL -o $cache $url
+        if ($LASTEXITCODE -ne 0) {
+            Say ("  PACKAGE FETCH FAILED (curl exit {0})" -f $LASTEXITCODE)
+            return $false
+        }
+    }
+    $tmp = Join-Path $env:TEMP ('nuget-' + [System.Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $out = & $tarExe xf $cache -C $tmp 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Say ("  PACKAGE EXTRACT FAILED (tar exit {0}): {1}" -f $LASTEXITCODE, (($out | Out-String).Trim()))
+        Remove-Item $tmp -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+        return $false
+    }
+    foreach ($src in $Map.Keys) {
+        $from = Join-Path $tmp $src
+        if (-not (Test-Path -LiteralPath $from)) {
+            Say ("  package has no '{0}'" -f $src)
+            Remove-Item $tmp -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+            return $false
+        }
+        $to = Join-Path $Dir $Map[$src]
+        New-Item -ItemType Directory -Force (Split-Path $to -Parent) | Out-Null
+        Copy-Item -LiteralPath $from -Destination $to -Recurse -Force
+    }
+    Remove-Item $tmp -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+    return $true
+}
+
 function Get-PatchFile {
     param([string]$Name)
     # Returns the path of the patch to apply, or $null when there is none.
@@ -233,6 +278,14 @@ foreach ($d in $deps) {
         $ok = $false
         if ($d.kind -eq 'git') {
             $ok = Get-GitDependency -Dir $dir -Source $d.source -Pin $d.pin
+        } elseif ($d.kind -eq 'nuget') {
+            $map = @{
+                'build/native/include' = 'include'
+                'build/native/x64/WebView2Loader.dll' = 'lib/x64/WebView2Loader.dll'
+                'build/native/x64/WebView2Loader.dll.lib' = 'lib/x64/WebView2Loader.dll.lib'
+                'build/native/x64/WebView2LoaderStatic.lib' = 'lib/x64/WebView2LoaderStatic.lib'
+            }
+            $ok = Get-NugetDependency -Dir $dir -Package $d.package -Version $d.version -Map $map
         } else {
             $ok = Get-ArchiveDependency -Dir $dir -Subdir $d.subdir
         }

@@ -93,15 +93,55 @@ if (XAL_WEBVIEW_USE_CLI)
     target_compile_definitions(mcpelauncher-client PRIVATE XAL_WEBVIEW_USE_CLI)
 endif()
 if(WIN32)
-    # The upstream defaults assume a Linux desktop: Qt brings an embedded
-    # browser engine and the CLI variant talks to stdout/stdin. Neither works
-    # for the Windows port, so the Win32 web view (system browser plus a paste
-    # dialog) is the default there. Both can still be selected explicitly.
+    # ARGENT 2026-12-04: the sign-in page is embedded in an app-owned window
+    # with WebView2 (the flow a normal APK has: one in-app sign-in page that
+    # closes itself when done). The SDK (headers + static loader) is fetched
+    # into external/webview2-sdk by tools/beta-fetch-externals.ps1. When the
+    # SDK is missing the build falls back to the system-browser variant, and
+    # the fallback is also the run-time fallback (a machine without the
+    # WebView2 runtime still signs in through its browser).
+    set(WEBVIEW2_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/webview2-sdk")
+    find_path(WEBVIEW2_INCLUDE_DIR WebView2.h HINTS "${WEBVIEW2_SDK_DIR}/include" NO_DEFAULT_PATH)
+    # The loader is used as a run-time-loaded DLL (WebView2Loader.dll): its
+    # static import library is built with the MSVC C++ runtime and cannot be
+    # linked into this MinGW build.  The DLL is copied beside the exe.
+    # NO_DEFAULT_PATH: a stray copy in a system toolkit directory must never
+    # stand in for the SDK's own DLL.
+    find_file(WEBVIEW2_LOADER_DLL WebView2Loader.dll HINTS "${WEBVIEW2_SDK_DIR}/lib/x64" NO_DEFAULT_PATH)
+    if(WEBVIEW2_INCLUDE_DIR AND WEBVIEW2_LOADER_DLL)
+        set(XAL_WEBVIEW_USE_WEBVIEW2_DEFAULT ON)
+        set(XAL_WEBVIEW_USE_WIN32_DEFAULT OFF)
+    else()
+        set(XAL_WEBVIEW_USE_WEBVIEW2_DEFAULT OFF)
+        set(XAL_WEBVIEW_USE_WIN32_DEFAULT ON)
+    endif()
     set(XAL_WEBVIEW_USE_QT_DEFAULT OFF)
-    set(XAL_WEBVIEW_USE_WIN32_DEFAULT ON)
 else()
     set(XAL_WEBVIEW_USE_QT_DEFAULT ON)
     set(XAL_WEBVIEW_USE_WIN32_DEFAULT OFF)
+    set(XAL_WEBVIEW_USE_WEBVIEW2_DEFAULT OFF)
+endif()
+option(XAL_WEBVIEW_USE_WEBVIEW2 "embed the Microsoft sign-in page in an app window with WebView2 (runtime fallback: system browser)" ${XAL_WEBVIEW_USE_WEBVIEW2_DEFAULT})
+if (XAL_WEBVIEW_USE_WEBVIEW2)
+    if(NOT WEBVIEW2_INCLUDE_DIR OR NOT WEBVIEW2_LOADER_DLL)
+        message(FATAL_ERROR "XAL_WEBVIEW_USE_WEBVIEW2 is ON but the WebView2 SDK was not found - run emulator-dev/tools/beta-fetch-externals.ps1 (expected in ${WEBVIEW2_SDK_DIR})")
+    endif()
+    target_sources(mcpelauncher-client PRIVATE src/xal_webview_webview2.cpp src/xal_webview_webview2.h)
+    target_compile_definitions(mcpelauncher-client PRIVATE XAL_WEBVIEW_USE_WEBVIEW2)
+    target_include_directories(mcpelauncher-client PRIVATE ${WEBVIEW2_INCLUDE_DIR})
+    add_custom_command(TARGET mcpelauncher-client POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEBVIEW2_LOADER_DLL}" $<TARGET_FILE_DIR:mcpelauncher-client>
+        COMMENT "Deploying WebView2Loader.dll beside mcpelauncher-client")
+endif()
+if(WIN32)
+    # The upstream defaults assume a Linux desktop: Qt brings an embedded
+    # browser engine and the CLI variant talks to stdout/stdin. Neither works
+    # for the Windows port, so the Win32 web view (system browser plus a paste
+    # dialog) is the default there unless WebView2 took over above. Both can
+    # still be selected explicitly.
+    set(XAL_WEBVIEW_USE_QT_DEFAULT OFF)
+else()
+    set(XAL_WEBVIEW_USE_QT_DEFAULT ON)
 endif()
 option(XAL_WEBVIEW_USE_WIN32 "use the system browser plus a paste dialog for login to xboxlive" ${XAL_WEBVIEW_USE_WIN32_DEFAULT})
 if (XAL_WEBVIEW_USE_WIN32)
