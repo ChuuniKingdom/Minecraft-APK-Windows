@@ -20,9 +20,15 @@ $game = Join-Path $root "android-root\game"
 # Rebuild it from the original APK whenever this script needs it again.
 if (-not (Test-Path $apk)) {
     $apkDir = Join-Path (Split-Path -Parent $root) "apks"
-    $apkFile = Get-ChildItem $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue |
-               Sort-Object Length -Descending | Select-Object -First 1
-    if (-not $apkFile) { throw "android-root\apk-extract is missing and no *.apk was found in $apkDir" }
+    # ARGENT (2026-12-04): the newest APK wins, not the biggest file. The
+    # 1.26.45.1 APK is larger than the 1.26.66.1 one, so sorting by size
+    # silently installed an older game than the one in apks\.
+    $apkFiles = @(Get-ChildItem $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue)
+    if ($apkFiles.Count -eq 0) { throw "android-root\apk-extract is missing and no *.apk was found in $apkDir" }
+    . (Join-Path $PSScriptRoot "release\apk-manager.ps1")
+    Set-StrictMode -Off   # apk-manager.ps1 turns strict mode on for its caller
+    $apkEntry = Select-NewestApk -ApkPaths @($apkFiles.FullName)
+    $apkFile = Get-Item -LiteralPath $apkEntry.Path
     New-Item -ItemType Directory -Force $apk | Out-Null
     "apk-extract missing - extracting $($apkFile.Name) into $apk"
     $tar = Join-Path $env:SystemRoot "System32\tar.exe"

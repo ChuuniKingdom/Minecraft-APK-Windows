@@ -18,9 +18,14 @@ if (-not $StageDir) { $StageDir = Join-Path (Split-Path -Parent $root) "test-rel
 
 if (-not $ApkFile) {
     $apkDir = Join-Path (Split-Path -Parent $root) "apks"
-    $ApkFile = (Get-ChildItem $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue |
-                Sort-Object Length -Descending | Select-Object -First 1).FullName
-    if (-not $ApkFile) { throw "no *.apk found in $apkDir - pass -ApkFile <path>" }
+    $apkFiles = @(Get-ChildItem $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue)
+    if ($apkFiles.Count -eq 0) { throw "no *.apk found in $apkDir - pass -ApkFile <path>" }
+    # ARGENT (2026-12-04): the newest APK wins, not the biggest file. The
+    # 1.26.45.1 APK is larger than the 1.26.66.1 one, so sorting by size
+    # silently staged an older game than the one in apks\.
+    . (Join-Path $PSScriptRoot "release\apk-manager.ps1")
+    Set-StrictMode -Off   # apk-manager.ps1 turns strict mode on for its caller
+    $ApkFile = (Select-NewestApk -ApkPaths @($apkFiles.FullName)).Path
 }
 if (-not (Test-Path $ApkFile)) { throw "APK not found: $ApkFile" }
 
