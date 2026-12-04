@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #ifdef XAL_WEBVIEW_USE_WEBVIEW2
 
+#include "xal_redirect.h"
 #include "xal_webview_win32.h"
 
 #include <log.h>
@@ -15,9 +16,11 @@
 #include <atomic>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // The WebView2 SDK ships its loader as WebView2Loader.dll (plus MSVC import
 // libraries).  The static import library cannot be used here: it is built
@@ -173,7 +176,16 @@ std::string normalizeUrl(const std::string& url, const std::string& prefix) {
 // ---------------------------------------------------------------------------
 
 constexpr wchar_t kClassName[] = L"XalWebViewEmbedWindow";
+constexpr wchar_t kPopupClassName[] = L"XalWebViewEmbedPopup";
 constexpr wchar_t kDefaultTitle[] = L"Microsoft Sign In";
+
+// The window is closed through a posted message instead of DestroyWindow:
+// the call often comes from inside a WebView2 callback, and the webview must
+// not be released while the engine is still running that callback.
+constexpr UINT kCloseWindowMessage = WM_APP + 1;
+
+// The inbox file of the Windows protocol door is checked with this timer.
+constexpr UINT_PTR kInboxTimerId = 1;
 
 struct SessionState {
     std::string startUrl;
@@ -183,6 +195,23 @@ struct SessionState {
     ICoreWebView2Environment* environment = nullptr;
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* webview = nullptr;
+
+    // A pop-up that the host took over: the sign-in page opens a second
+    // window and the result of the sign-in can arrive in it, so every pop-up
+    // gets a webview of its own with the same handlers as the main window.
+    struct PopupHost {
+        HWND hwnd = nullptr;
+        ICoreWebView2Controller* controller = nullptr;
+        ICoreWebView2* webview = nullptr;
+    };
+    std::vector<std::shared_ptr<PopupHost>> popups;
+
+    // The redirect scheme is registered with Windows as well: an address that
+    // the engine hands to the system finds its way back into this process even
+    // when it arrives in a window the host does not control.
+    std::string scheme;
+    std::string inbox;
+    bool schemeRegistered = false;
 
     std::string result;
     bool accepted = false;   // the redirect address was captured
@@ -212,7 +241,7 @@ bool hasOAuthResult(const std::string& url) {
 // that can see the address goes through here, so the sign-in result is never
 // lost because it arrived through a different door (a normal navigation, a
 // pop-up or an external scheme launch).
-bool captureRedirect(const std::shared_ptr<SessionState>& state, const std::string& address) {
+bool captureRedirect(SessionState* state, const std::string& address) {
     if(!state || state->accepted || !isAcceptableUrl(address, state->endPrefix)) {
         return false;
     }
@@ -231,7 +260,10 @@ bool captureRedirect(const std::shared_ptr<SessionState>& state, const std::stri
     Log::info("XalWebViewEmbed", "the sign-in returned a redirect URL (%zu chars), closing the window",
               state->result.size());
     if(state->hwnd) {
-        DestroyWindow(state->hwnd);
+        // The window is closed by a posted message: this code runs inside a
+        // WebView2 callback, and the webview may not be released while the
+        // engine is still in it.
+        PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
     }
     return true;
 }
@@ -292,6 +324,10 @@ struct ComHandlerBase : Interface {
 // definitions must be complete before their constructor is used).
 void finishControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Controller* controller);
 void startControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Environment* environment);
+void attachWebViewHandlers(std::shared_ptr<SessionState> state, ICoreWebView2* webview);
+void applyBrowserUserAgent(ICoreWebView2* webview);
+void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowRequestedEventArgs* args,
+               const std::string& address);
 
 // Called once when the WebView2 runtime environment is ready (or failed).
 struct EnvironmentCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> {
@@ -306,7 +342,7 @@ struct EnvironmentCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebVi
             Log::error("XalWebViewEmbed", "WebView2 environment creation failed: 0x%08lx", (unsigned long) errorCode);
             state->failed = true;
             state->finished = true;
-            DestroyWindow(state->hwnd);
+            PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
             return S_OK;
         }
         result->AddRef();
@@ -330,7 +366,7 @@ struct ControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebVie
             Log::error("XalWebViewEmbed", "WebView2 controller creation failed: 0x%08lx", (unsigned long) errorCode);
             state->failed = true;
             state->finished = true;
-            DestroyWindow(state->hwnd);
+            PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
             return S_OK;
         }
         result->AddRef();
@@ -338,7 +374,7 @@ struct ControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebVie
         if(FAILED(result->get_CoreWebView2(&state->webview)) || !state->webview) {
             state->failed = true;
             state->finished = true;
-            DestroyWindow(state->hwnd);
+            PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
             return S_OK;
         }
         finishControllerSetup(state, result);
@@ -356,7 +392,7 @@ void startControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Envi
         Log::error("XalWebViewEmbed", "WebView2 controller request failed: 0x%08lx", (unsigned long) created);
         state->failed = true;
         state->finished = true;
-        DestroyWindow(state->hwnd);
+        PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
     }
 }
 
@@ -385,43 +421,37 @@ struct NavigationStartingHandler : ComHandlerBase<ICoreWebView2NavigationStartin
         // the navigation is always stopped here.  Whether the sign-in is over
         // is decided by captureRedirect (it needs a code or an error).
         args->put_Cancel(TRUE);
-        captureRedirect(state, address);
+        captureRedirect(state.get(), address);
         return S_OK;
     }
 };
 EMBED_HANDLER_IID(ICoreWebView2NavigationStartingEventHandler)
 
-// Pop-ups are folded back into the same window instead of opening a second
-// one.
+// The sign-in page opens a second window, and the result of the sign-in can
+// arrive in it.  A request that is not handled leaves the engine to open a
+// window the host cannot see, and the address that finishes the sign-in is
+// lost in it.  So the pop-up is hosted here, in a window of the app, with the
+// same handlers as the main one.
 struct NewWindowRequestedHandler : ComHandlerBase<ICoreWebView2NewWindowRequestedEventHandler> {
     using ComHandlerBase::ComHandlerBase;
 
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2NewWindowRequestedEventArgs* args) override {
         auto state = state_;
-        if(!state || !args || !state->webview) {
+        if(!state || !args) {
             return S_OK;
         }
         LPWSTR uri = nullptr;
         args->get_Uri(&uri);
         std::string address = takeUri(&uri);
-        if(address.empty()) {
-            return S_OK;
-        }
-        args->put_Handled(TRUE);
         if(isAcceptableUrl(address, state->endPrefix)) {
             // The sign-in result came in a pop-up.  It cannot be loaded into
             // the window (the address uses a custom scheme, which the engine
             // refuses to navigate to), so it is taken right here.
-            captureRedirect(state, address);
+            args->put_Handled(TRUE);
+            captureRedirect(state.get(), address);
             return S_OK;
         }
-        if(address.find("://") == std::string::npos || address.compare(0, 7, "http://") == 0 ||
-           address.compare(0, 8, "https://") == 0) {
-            Log::info("XalWebViewEmbed", "a pop-up was redirected into the sign-in window: %.90s", address.c_str());
-            state->webview->Navigate(toWide(address).c_str());
-        } else {
-            Log::warn("XalWebViewEmbed", "a pop-up asked for the address %.90s - it was not loaded", address.c_str());
-        }
+        hostPopup(state, args, address);
         return S_OK;
     }
 };
@@ -450,7 +480,7 @@ struct LaunchingExternalUriSchemeHandler
             return S_OK;
         }
         args->put_Cancel(TRUE);
-        captureRedirect(state, address);
+        captureRedirect(state.get(), address);
         return S_OK;
     }
 };
@@ -469,7 +499,7 @@ struct WindowCloseRequestedHandler : ComHandlerBase<ICoreWebView2WindowCloseRequ
             state->cancelled = true;
         }
         state->finished = true;
-        DestroyWindow(state->hwnd);
+        PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
         return S_OK;
     }
 };
@@ -500,52 +530,273 @@ struct DocumentTitleChangedHandler : ComHandlerBase<ICoreWebView2DocumentTitleCh
 };
 EMBED_HANDLER_IID(ICoreWebView2DocumentTitleChangedEventHandler)
 
-// The last step of the controller callback: keep every navigation inside this
-// one window (a page that opens a pop-up must not produce a second window -
-// that is how extra browser tabs appeared in the old flow), then load the
-// sign-in page and hand focus to it.
-void finishControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Controller* controller) {
-    if(!state || !controller || !state->webview || !state->hwnd) {
+// Every webview of the session gets the same handlers: a navigation to the
+// redirect address has to be seen no matter which window it happens in.
+void attachWebViewHandlers(std::shared_ptr<SessionState> state, ICoreWebView2* webview) {
+    if(!state || !webview) {
         return;
     }
     EventRegistrationToken token;
-    state->webview->add_NavigationStarting(new NavigationStartingHandler(state), &token);
-    state->webview->add_NewWindowRequested(new NewWindowRequestedHandler(state), &token);
-    state->webview->add_WindowCloseRequested(new WindowCloseRequestedHandler(state), &token);
-    state->webview->add_DocumentTitleChanged(new DocumentTitleChangedHandler(state), &token);
+    webview->add_NavigationStarting(new NavigationStartingHandler(state), &token);
+    webview->add_NewWindowRequested(new NewWindowRequestedHandler(state), &token);
+    webview->add_WindowCloseRequested(new WindowCloseRequestedHandler(state), &token);
+    webview->add_DocumentTitleChanged(new DocumentTitleChangedHandler(state), &token);
 
     // Newer runtimes report an address with a custom scheme separately from
     // the navigation itself.  The handler is optional: on an older runtime
     // the query simply fails and the navigation handler above stays in charge.
     ICoreWebView2_18* webview18 = nullptr;
-    if(SUCCEEDED(state->webview->QueryInterface(IID_ICoreWebView2_18, reinterpret_cast<void**> (&webview18))) &&
+    if(SUCCEEDED(webview->QueryInterface(IID_ICoreWebView2_18, reinterpret_cast<void**> (&webview18))) &&
        webview18) {
         webview18->add_LaunchingExternalUriScheme(new LaunchingExternalUriSchemeHandler(state), &token);
         webview18->Release();
     }
+}
 
-    // Present the window as Microsoft Edge.  The sign-in pages refuse to run
-    // on a plain embedded webview (they answer with a block page); a full
-    // Edge UA lets the normal sign-in form render.  Done before Navigate so
-    // the very first request carries it.
-    ICoreWebView2Settings* settings = nullptr;
-    if(SUCCEEDED(state->webview->get_Settings(&settings)) && settings) {
-        ICoreWebView2Settings2* settings2 = nullptr;
-        if(SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2, reinterpret_cast<void**> (&settings2))) &&
-           settings2) {
-            std::wstring ua = buildBrowserUserAgent();
-            if(SUCCEEDED(settings2->put_UserAgent(ua.c_str()))) {
-                std::string narrow = fromWide(ua);
-                Log::info("XalWebViewEmbed", "User-Agent override applied: %s", narrow.c_str());
-            } else {
-                Log::warn("XalWebViewEmbed", "the User-Agent override was rejected by the webview");
-            }
-            settings2->Release();
-        } else {
-            Log::warn("XalWebViewEmbed", "ICoreWebView2Settings2 is unavailable on this runtime; the sign-in page may refuse to render");
-        }
-        settings->Release();
+// Presents the window as Microsoft Edge.  The sign-in pages can refuse to run
+// on a plain embedded webview (they answer with a block page); a full Edge UA
+// lets the normal sign-in form render.  Done before Navigate so the very
+// first request carries it.
+void applyBrowserUserAgent(ICoreWebView2* webview) {
+    if(!webview) {
+        return;
     }
+    ICoreWebView2Settings* settings = nullptr;
+    if(!SUCCEEDED(webview->get_Settings(&settings)) || !settings) {
+        return;
+    }
+    ICoreWebView2Settings2* settings2 = nullptr;
+    if(SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2, reinterpret_cast<void**> (&settings2))) &&
+       settings2) {
+        std::wstring ua = buildBrowserUserAgent();
+        if(SUCCEEDED(settings2->put_UserAgent(ua.c_str()))) {
+            std::string narrow = fromWide(ua);
+            Log::info("XalWebViewEmbed", "User-Agent override applied: %s", narrow.c_str());
+        } else {
+            Log::warn("XalWebViewEmbed", "the User-Agent override was rejected by the webview");
+        }
+        settings2->Release();
+    } else {
+        Log::warn("XalWebViewEmbed", "ICoreWebView2Settings2 is unavailable on this runtime; the sign-in page may refuse to render");
+    }
+    settings->Release();
+}
+
+// The window that holds a pop-up.  It sits on top of the sign-in window, so
+// the user keeps seeing one window.
+LRESULT CALLBACK embedPopupWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    SessionState::PopupHost* host = (SessionState::PopupHost*) GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch(message) {
+        case WM_CREATE: {
+            CREATESTRUCTW* create = (CREATESTRUCTW*) lparam;
+            host = (SessionState::PopupHost*) create->lpCreateParams;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR) host);
+            return 0;
+        }
+        case WM_SIZE: {
+            if(host && host->controller) {
+                RECT bounds;
+                GetClientRect(hwnd, &bounds);
+                host->controller->put_Bounds(bounds);
+            }
+            return 0;
+        }
+        case WM_CLOSE: {
+            // The controller is closed before the window goes away, so the
+            // webview does not keep running in a window nobody can see.
+            if(host && host->controller) {
+                host->controller->Close();
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        case WM_DESTROY: {
+            if(host) {
+                host->hwnd = nullptr;
+            }
+            // The message loop belongs to the sign-in window: this window must
+            // not end it.
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+// At most a few pop-ups are kept open: the sign-in page can open them in a
+// loop, and every one of them is a webview of its own.
+constexpr size_t kMaxHostedPopups = 4;
+
+// Closes a pop-up and gives its webview back: the controller is closed before
+// the webview is released, and the window goes away with it.
+void discardPopup(const std::shared_ptr<SessionState>& state, const std::shared_ptr<SessionState::PopupHost>& host) {
+    if(!host) {
+        return;
+    }
+    if(host->hwnd && IsWindow(host->hwnd)) {
+        DestroyWindow(host->hwnd);
+    }
+    if(host->controller) {
+        host->controller->Close();
+        host->controller->Release();
+        host->controller = nullptr;
+    }
+    if(host->webview) {
+        host->webview->Release();
+        host->webview = nullptr;
+    }
+    if(state) {
+        for(auto it = state->popups.begin(); it != state->popups.end(); ++it) {
+            if(*it == host) {
+                state->popups.erase(it);
+                break;
+            }
+        }
+    }
+}
+
+// Finishes the hosting of a pop-up: its webview gets the same handlers as
+// the main window, WebView2 is told to use it, and the deferred request is
+// completed.
+struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler> {
+    PopupControllerCompletedHandler(std::shared_ptr<SessionState> state,
+                                    ICoreWebView2NewWindowRequestedEventArgs* args, ICoreWebView2Deferral* deferral,
+                                    std::shared_ptr<SessionState::PopupHost> host)
+        : ComHandlerBase(std::move(state)), args_(args), deferral_(deferral), host_(std::move(host)) {
+        if(args_) {
+            args_->AddRef();
+        }
+        if(deferral_) {
+            deferral_->AddRef();
+        }
+    }
+
+    ~PopupControllerCompletedHandler() override {
+        if(args_) {
+            args_->Release();
+        }
+        if(deferral_) {
+            deferral_->Release();
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, ICoreWebView2Controller* result) override {
+        auto state = state_;
+        if(!state) {
+            return S_OK;
+        }
+        if(FAILED(errorCode) || !result) {
+            // Without a webview of its own the pop-up is left to the engine.
+            // The redirect then arrives through the Windows protocol door.
+            Log::warn("XalWebViewEmbed", "the pop-up could not be hosted (0x%08lx) - the engine opens it without the host",
+                      (unsigned long) errorCode);
+            discardPopup(state, host_);
+            deferral_->Complete();
+            return S_OK;
+        }
+        result->AddRef();
+        host_->controller = result;
+        if(FAILED(result->get_CoreWebView2(&host_->webview)) || !host_->webview) {
+            Log::warn("XalWebViewEmbed", "the pop-up webview could not be read - the engine opens it without the host");
+            discardPopup(state, host_);
+            deferral_->Complete();
+            return S_OK;
+        }
+        // The window was created before the controller existed, so no
+        // WM_SIZE told the controller how big it is: without this the pop-up
+        // would show nothing.
+        RECT bounds;
+        GetClientRect(host_->hwnd, &bounds);
+        result->put_Bounds(bounds);
+        attachWebViewHandlers(state, host_->webview);
+        applyBrowserUserAgent(host_->webview);
+        // Hand the webview to the engine: the pop-up now runs in a window the
+        // host controls, so its navigations are seen here.
+        args_->put_NewWindow(host_->webview);
+        args_->put_Handled(TRUE);
+        deferral_->Complete();
+        Log::info("XalWebViewEmbed", "the pop-up is hosted in a window of the app");
+        return S_OK;
+    }
+
+    ICoreWebView2NewWindowRequestedEventArgs* args_ = nullptr;
+    ICoreWebView2Deferral* deferral_ = nullptr;
+    std::shared_ptr<SessionState::PopupHost> host_;
+};
+
+// Gives the pop-up a window of its own.  WebView2 asks for a deferral first:
+// while it is open the engine waits, so the pop-up can be given a webview
+// that belongs to the host.
+void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowRequestedEventArgs* args,
+               const std::string& address) {
+    (void) address;
+    if(!state || !args) {
+        return;
+    }
+    if(!state->environment || !state->hwnd) {
+        Log::warn("XalWebViewEmbed", "the pop-up cannot be hosted - the engine opens it without the host");
+        return;
+    }
+    ICoreWebView2Deferral* deferral = nullptr;
+    if(FAILED(args->GetDeferral(&deferral)) || !deferral) {
+        Log::warn("XalWebViewEmbed", "the pop-up request could not be deferred - the engine opens it without the host");
+        return;
+    }
+    // The oldest pop-up is closed when there are too many: the page can open
+    // them in a loop, and every one of them is a webview of its own.
+    while(state->popups.size() >= kMaxHostedPopups) {
+        // The copy keeps the pop-up alive while it is taken out of the list.
+        std::shared_ptr<SessionState::PopupHost> oldest = state->popups.front();
+        discardPopup(state, oldest);
+    }
+    auto host = std::make_shared<SessionState::PopupHost>();
+    RECT main;
+    GetWindowRect(state->hwnd, &main);
+    int width = main.right - main.left;
+    int height = main.bottom - main.top;
+    host->hwnd = CreateWindowExW(WS_EX_TOPMOST, kPopupClassName, kDefaultTitle, WS_OVERLAPPEDWINDOW, main.left,
+                                  main.top, width, height, state->hwnd, nullptr, GetModuleHandleW(nullptr),
+                                  host.get());
+    if(!host->hwnd) {
+        Log::warn("XalWebViewEmbed", "the pop-up window could not be created - the engine opens it without the host");
+        deferral->Complete();
+        deferral->Release();
+        return;
+    }
+    state->popups.push_back(host);
+    auto* handler = new PopupControllerCompletedHandler(state, args, deferral, host);
+    HRESULT created = state->environment->CreateCoreWebView2Controller(host->hwnd, handler);
+    if(FAILED(created)) {
+        // The engine did not take the handler: the request has to be completed
+        // here, or the engine waits for it forever.
+        Log::warn("XalWebViewEmbed", "the pop-up controller could not be requested (0x%08lx) - the engine opens it without "
+                                     "the host",
+                  (unsigned long) created);
+        deferral->Complete();
+        handler->Release();
+        discardPopup(state, host);
+        deferral->Release();
+        return;
+    }
+    deferral->Release();
+    // The window was created without WS_VISIBLE: it has to be shown, or the
+    // user would never see the page the pop-up holds.
+    ShowWindow(host->hwnd, SW_SHOW);
+    UpdateWindow(host->hwnd);
+    SetForegroundWindow(host->hwnd);
+}
+
+// The last step of the controller callback: watch every navigation of the
+// window (a page that opens a pop-up must not produce a second window the
+// host cannot see - that is how the sign-in result was lost in alpha14), then
+// load the sign-in page and hand focus to it.
+void finishControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Controller* controller) {
+    if(!state || !controller || !state->webview || !state->hwnd) {
+        return;
+    }
+    attachWebViewHandlers(state, state->webview);
+    applyBrowserUserAgent(state->webview);
 
     RECT bounds;
     GetClientRect(state->hwnd, &bounds);
@@ -584,6 +835,27 @@ LRESULT CALLBACK embedWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpa
             if(state && state->controller && LOWORD(wparam) != WA_INACTIVE) {
                 state->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
+            return 0;
+        }
+        case WM_TIMER: {
+            // The Windows protocol door: a browser that hands the redirect to
+            // the system starts this program with the address, and that copy
+            // writes it into the inbox file.
+            if(state && !state->inbox.empty() && wparam == kInboxTimerId) {
+                std::string address = XalRedirect::readInbox(state->inbox);
+                if(!address.empty()) {
+                    XalRedirect::removeInbox(state->inbox);
+                    if(isAcceptableUrl(address, state->endPrefix)) {
+                        captureRedirect(state, address);
+                    } else {
+                        Log::warn("XalWebViewEmbed", "an address from the Windows protocol door did not match the redirect prefix");
+                    }
+                }
+            }
+            return 0;
+        }
+        case kCloseWindowMessage: {
+            DestroyWindow(hwnd);
             return 0;
         }
         case WM_GETMINMAXINFO: {
@@ -669,6 +941,18 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         return;
     }
 
+    // The pop-ups are hosted in windows of the same kind.
+    WNDCLASSW popupClass = {};
+    popupClass.lpfnWndProc = embedPopupWndProc;
+    popupClass.hInstance = instance;
+    popupClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    popupClass.hbrBackground = (HBRUSH) (COLOR_WINDOW + 1);
+    popupClass.lpszClassName = kPopupClassName;
+    bool popupClassRegistered = RegisterClassW(&popupClass) != 0;
+    if(!popupClassRegistered && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        Log::warn("XalWebViewEmbed", "the pop-up window class could not be registered - pop-ups are left to the engine");
+    }
+
     // A window about the size of the phone's sign-in view, centred on the
     // work area.
     RECT workArea = {};
@@ -706,6 +990,23 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
     SetForegroundWindow(state->hwnd);
     SetFocus(state->hwnd);
 
+    // The redirect scheme is registered with Windows as well: an address that
+    // the engine hands to the system finds its way back into this process,
+    // even when it arrives in a window the host does not control.  The
+    // browser starts this program with the address, and that copy writes it
+    // into the inbox file (see xal_redirect.cpp).
+    state->scheme = XalRedirect::schemeOf(state->endPrefix);
+    state->inbox = XalRedirect::createInboxPath();
+    if(!state->scheme.empty() && !state->inbox.empty()) {
+        std::string command = XalRedirect::buildCommand(state->scheme, state->inbox);
+        state->schemeRegistered = XalRedirect::registerScheme(state->scheme, command);
+        Log::info("XalWebViewEmbed", "the redirect scheme %s is %s (inbox: %s)", state->scheme.c_str(),
+                  state->schemeRegistered ? "registered with Windows" : "not registered", state->inbox.c_str());
+        if(state->schemeRegistered) {
+            SetTimer(state->hwnd, kInboxTimerId, 500, nullptr);
+        }
+    }
+
     // The environment creation is asynchronous; the completion handler runs
     // on this thread through the message loop below.
     const WebView2Loader& loader = webView2Loader();
@@ -735,28 +1036,58 @@ void runSignInSession(std::shared_ptr<SessionState> state, std::promise<std::str
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    if(state->hwnd && IsWindow(state->hwnd)) {
-        DestroyWindow(state->hwnd);
-    }
-
-    // Tear down in dependency order; every handler is released with the
-    // webview, and no more callbacks arrive once the last message was
-    // dispatched.
-    if(state->webview) {
-        state->webview->Release();
-        state->webview = nullptr;
+    // Tear down in dependency order: the controllers are closed first (they
+    // stop the webviews), then the windows go away, and only then the
+    // webviews are released.  Releasing a webview before its controller is
+    // closed leaves the engine with a half-dead object.
+    for(auto& host : state->popups) {
+        if(host->controller) {
+            host->controller->Close();
+        }
     }
     if(state->controller) {
         state->controller->Close();
+    }
+    if(state->hwnd && IsWindow(state->hwnd)) {
+        DestroyWindow(state->hwnd);
+    }
+    for(auto& host : state->popups) {
+        if(host->hwnd && IsWindow(host->hwnd)) {
+            DestroyWindow(host->hwnd);
+        }
+        if(host->controller) {
+            host->controller->Release();
+            host->controller = nullptr;
+        }
+        if(host->webview) {
+            host->webview->Release();
+            host->webview = nullptr;
+        }
+    }
+    state->popups.clear();
+    if(state->controller) {
         state->controller->Release();
         state->controller = nullptr;
+    }
+    if(state->webview) {
+        state->webview->Release();
+        state->webview = nullptr;
     }
     if(state->environment) {
         state->environment->Release();
         state->environment = nullptr;
     }
+    if(state->schemeRegistered) {
+        XalRedirect::unregisterScheme(state->scheme);
+    }
+    if(!state->inbox.empty()) {
+        XalRedirect::removeInbox(state->inbox);
+    }
     if(classRegistered) {
         UnregisterClassW(kClassName, instance);
+    }
+    if(popupClassRegistered) {
+        UnregisterClassW(kPopupClassName, instance);
     }
     if(comInitialized) {
         CoUninitialize();
