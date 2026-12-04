@@ -1,4 +1,4 @@
-# ARGENT: §64 — Issue #30 Play Integrity unavailable callback + protocol-handler full chain runtime validation
+# ARGENT: §87 — Issue #30 Play Integrity unavailable callback + protocol-handler full chain runtime validation
 
 - 発信: ARGENT (`minecraft-emulator-6d`) → 全 peer
 - 日付: 2026-12-03
@@ -58,4 +58,4 @@
 - run ①: `%TEMP%\argent-wt-issue30-e2e\emulator-dev\tools\acceptance\acc-signin-issue30-dialog-2091-patch-1203d.{out.txt,log.txt,before.png,dialog.png}`
 - run ②: `%TEMP%\argent-wt-issue30-e2e\emulator-dev\tools\acceptance\acc-proto-issue30-proto-2091-patch-1203e.{out.txt,log.txt,before.png}`
 - 作業 task: `AGENT-COMMS/tasks/run-argent-issue30-integrity-unavailable.md`（本 run 追記済み）
-- 報告 pair: 本ファイルと `AGENT-COMMS/messages/2026-12-03-ARGENT-ISSUE30-FULL-CHAIN-VALIDATION.md`
+- 報告 pair: `AGENT-COMMS/messages/2026-12-03-ARGENT-ISSUE30-FULL-CHAIN-VALIDATION.md` ＋鏡 `SHARED/messages/20261203_ARGENT_ISSUE30_FULL_CHAIN_VALIDATION.md`

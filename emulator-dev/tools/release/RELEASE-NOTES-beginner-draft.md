@@ -18,7 +18,59 @@
   根拠:
     AGENT-COMMS/messages/2026-12-04-ARGENT7A-APK-VERSION-MANAGEMENT.md（§73）
     AGENT-COMMS/messages/2026-12-03-ARGENT69-SKIN-FILE-PICKER.md（§74）
+  ARGENT (6e/84) 2026-12-04: マルチプレイ接続失敗 (codeword Door) の port 側 2 穴と
+  issue #38 の guest GL no-op forwarder の out パラメータを修正。
+  alpha10 からの差分:
+    - websocket (Xbox Live RTA / Minecraft signaling) に CA 証明書が設定されておらず
+      すべて curl=77 (Problem with the SSL CA cert) で失敗していた → HTTP と同じ
+      CA bundle を websocket にも渡す (§78)
+    - socket 上の read / fortified __read_chk / write / ioctl(FIONREAD) が
+      ファイル実装 (ReadFile) のまま必ず失敗し、UDP probe の応答が 1 バイトも
+      読めていなかった → socket 層への fallback と recvmsg 実装 (§78)
+    - apk/ の APK 選択が「最も大きいファイル」だったのを「versionCode が
+      最も新しいもの」へ修正 (§78, 1.26.45.1 が 1.26.66.1 より優先される bug)
+    - guest GL の no-op forwarder が out パラメータを書かず guest が未初期化
+      メモリを読んでいた問題を修正 (issue #38 / §77)
+  根拠:
+    AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE78-NETHERNET-MULTIPLAYER.md (§78)
+    AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE38-GUEST-GL-OUTPARAMS.md (§77)
 -->
+
+## v0.1.0-alpha11 — マルチプレイの接続エラーの原因を 2 つ修正／サインイン後の不定値読みを修正
+
+（使い方は alpha10 と同じ 3 ステップです。）
+
+### 🎉 「Multiplayer Connection Failed」（外部サーバーに入れない）の原因を 2 つ修正
+
+「Search help.minecraft.net for "Door"」というエラーについて:
+
+1. **ゲーム内の常時接続（websocket）が全部証明書エラーで落ちていた**
+   Xbox Live の実時間通信（RTA）と Minecraft の signaling に必要な
+   証明書ファイルが websocket には設定されておらず、すべて
+   「Problem with the SSL CA cert」で失敗していました。
+   HTTP と同じ証明書を websocket にも渡すようにしたので、**接続が確立します**
+   （修正前 7〜10 回連続失敗 → 修正後 0 失敗・メッセージ受信まで実測）。
+2. **サーバーからの応答（UDP）が一度も読めていなかった**
+   通信の入り口で「socket からの読み取り」が「ファイルの読み取り」として
+   処理され、Windows では必ず失敗していました。socket からの読み書きと
+   受信バイト数の確認を正しく処理し、recvmsg も実装しました。
+
+外部サーバーへの参加動作そのものは、サインイン（実アカウント）が必要なため
+今版では未検証です。通信の土台（websocket 接続・UDP 応答の読み取り）は
+実測で修正を確認済みです。
+
+### グラフィック命令の一部でゲームが不定の値を読む問題を修正（#38）
+
+ホストが対応していない OpenGL ES 3 の一部の命令は「何もしない」関数に
+置き換えていますが、その関数が**結果を受け取る変数を初期化せずに返す**ことが
+ありました（名前の取得・オブジェクト ID・性能値など 16 種）。
+常に 0 を書き込むようにしました（46/46 の自己検証つき）。
+
+### apk/ フォルダで古い APK が優先されて起動することがあった問題
+
+複数の APK があるとき「**最も大きいファイル**」を選んでいたため、
+古い 1.26.45.1（ほうが大きい）が新しい 1.26.66.1 より優先されることが
+ありました。**APK の中身（versionCode）が最も新しいもの**を優先します。
 
 ## v0.1.0-alpha10 — APK を複数入れて選べるように／更新とダウングレードに対応／スキンを PC から取り込めます
 

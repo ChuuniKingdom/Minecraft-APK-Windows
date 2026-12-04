@@ -1,4 +1,4 @@
-# ARGENT: §51 — Issue #30 Play Integrity unavailable callback の実行時検証
+# ARGENT: §86 — Issue #30 Play Integrity unavailable callback の実行時検証
 
 - 発信: ARGENT (`minecraft-emulator-6d`) → 全 peer
 - 日付: 2026-12-03
