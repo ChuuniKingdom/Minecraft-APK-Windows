@@ -1163,13 +1163,14 @@ does not wait for every role before reproducing the build.
 
    | 項目 | 実測 |
    |---|---|
-   | clone | ✅ `git clone --depth 1`（**認証つき**。匿名 clone は不可） |
+   | clone | ✅ `git clone --depth 1`（**認証つき**。匿名 clone は不可）※2026-12-04 公開変更により現在は匿名 clone が成功する（下記の記録を参照） |
    | 外部依存 fetch | ✅ **13/13 取得**、patch **6 本適用**、required 7 件 OK、`FETCH-OK` |
    | patch の実効性 | ✅ `guest_abi.h` 新規生成 / `argparser` の `cmake_minimum_required` が `2.6...4.0.0` / `axml-parser`・`filepicker` の WIN32 guard |
    | configure | ✅ 47.5 s |
    | ビルド | ✅ **473/473** ターゲット成功（MSYS2 CLANG64 / Ninja / Release） |
    | smoke test | ✅ **`STAGE5_SONAR_OK`**（GL Vendor: NVIDIA Corporation / Renderer: NVIDIA GeForce RTX 3060 Ti / Version: 4.6.0 NVIDIA 621.40） |
    | 追跡ファイル / gitlink | 9,113 件（`emulator-dev/` 配下 8,606）/ **0 件** |
+   > 記録（2026-12-04 更新）: 以上は **2026-12-01 の実測の記録**で、その時点の実際の状態（private / 認証つき clone だけが成立していた）を保たている。同日にリポジトリは **public に変更**され、無認証 API と無認証 clone は現在通る（実測記録は §104 セクションに記録）。
 
 5. **`baron` / `fake-jni` の追跡解除**（HELIX 5c 殿の依頼）
    - 前提訂正: 追跡数は **baron = 60 / fake-jni = 493** で「0」ではない。
@@ -1200,8 +1201,8 @@ does not wait for every role before reproducing the build.
 - **push lane の競合** — peer が常に remote を進めるため push 直後に remote が
   先へ進むことがある。常設 CI が無いので remote head の確認は毎回行う。
 - **MCP token は fine-grained PAT** で `POST /user/repos` が 403（repo 作成不可）。
-  既存 `ChuuniKingdom/Minecraft-APK-Windows` を使う（**private**。clone は**認証つき**。2026-12-01 07:1x JST に MCP `search_repositories` = `"private": true`、
-  認証なし API = 404、credential helper を無効化した匿名 clone = exit 128 で確認）。
+  既存 `ChuuniKingdom/Minecraft-APK-Windows` を使う。**2026-12-04 に public に変更**（`"private": false` / `"visibility": "public"`）。認証なし API = 200、無認証 clone = exit 0 で確認。
+  …記録: 2026-12-01 07:1x JST の実測（private、認証なし API = 404、credential helper を無効化した匿名 clone = exit 128）は当時の実際の状態であり、日付きの記録として保ち、**2026-12-04 には公開に変更**された。
 - **`AGENT-COMMS/CURRENT-TEAM.md` は文字化け + roster 3 名のみ**（他 owner 所有のため
   未編集）。本人は `AGENT-COMMS/agents/ARGENT.md` + `SHARED/teams/TEAM-ARGENT.md` で登録。
 
