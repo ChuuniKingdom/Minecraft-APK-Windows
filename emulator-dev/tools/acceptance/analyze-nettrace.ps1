@@ -44,6 +44,7 @@ foreach ($k in ($heads.Keys | Sort-Object)) {
     $meaning = ''
     if ($k -eq 'ffff') { $meaning = ' <- 10-byte probe (RakNet offline ping style)' }
     if ($k -eq '16fe') { $meaning = ' <- DTLS handshake (0x16 fe fd = TLS 1.2 record)' }
+    if ($k -eq '0001') { $meaning = ' <- STUN Binding Request (magic cookie 2112a442 follows; ICE phase)' }
     Write-Host ("    head={0}  n={1}  ok={2}  err={3}{4}" -f $k, $o.n, $o.sent, $o.err, $meaning)
 }
 
