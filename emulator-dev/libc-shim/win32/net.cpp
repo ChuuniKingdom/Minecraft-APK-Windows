@@ -397,9 +397,18 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
     if (flags & 0x0002) host_flags |= MSG_PEEK;
 
     int address_length = header->name ? static_cast<int>(header->name_length) : 0;
+    bool truncated = false;
     int received = ::recvfrom(socket_of(fd), target, static_cast<int>(target_length),
                               host_flags, static_cast<sockaddr*>(header->name),
                               header->name ? &address_length : nullptr);
+    if (received < 0 && WSAGetLastError() == WSAEMSGSIZE) {
+        // Winsock fills the buffer with the first part of the datagram and
+        // then reports WSAEMSGSIZE instead of a length.  Linux returns the
+        // copied length and raises MSG_TRUNC in msg_flags, so the failure is
+        // translated instead of passed through to the guest.
+        received = static_cast<int>(target_length);
+        truncated = true;
+    }
     if (received < 0) {
         int error = WSAGetLastError();
         if (g_net_trace.enabled) {
@@ -428,7 +437,7 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
     // control buffer is empty: its reader parses whatever is in there
     // otherwise (webrtc looks for a timestamp and the ECN marking).
     header->control_length = 0;
-    header->flags = 0;
+    header->flags = truncated ? 0x0020 /* bionic MSG_TRUNC */ : 0;
     return received;
 }
 

@@ -1778,3 +1778,82 @@
 
 - **報告 pair §76**: `AGENT-COMMS/messages/2026-12-04-ARGENT7A-PUBLIC-READINESS.md` ＋鏡
   `SHARED/messages/20261204_ARGENT7A_PUBLIC_READINESS.md`（byte-identical）。
+
+## §77 (2026-12-04 15:00-15:45 JST, ARGENT-84) - **issue #38**: guest GL の no-op forwarder が out パラメータを書くようにする（commit `bd94abd` / issue closed）
+
+- **やったこと**: GitHub issue #38（host に無い GLES3 symbol の out パラメータが
+  未初期化のまま guest に返る）を修正し、`origin/main` へ push した。issue は
+  commit の `Closes #38` で自動 closed（state_reason `completed` / status `Done`）。
+
+  **(1) no-op forwarder の out パラメータ初期化**（`emulator-dev/mcpelauncher-client/src/guest_gl.cpp`）。
+  `GuestGLOptionalForwarder::invoke` の `host == nullptr` 分岐は、out パラメータを
+  1 度も書かずに `return R()` していた。guest は `eglGetProcAddress` で symbol を
+  解決して NULL チェックなしで呼ぶため、host に無い symbol を呼ぶと guest 側が
+  未初期化メモリを読んでいた。out パラメータを持つ 16 symbol 全部に「どの引数が
+  out パラメータか / そのバッファの capacity はどの引数が持つか」を記述した表
+  `MCPELAUNCHER_GLES3_FOR_EACH_OUT_SPEC` を新設し、no-op 経路で単一値は 0、
+  配列は capacity 要素ぶん、raw バッファは capacity バイトぶんを 0 にする。
+  名前生成 3 個（`glGenVertexArrays` / `glGenSamplers` / `glGenQueries`）は
+  定義済みの id 0（`glIs*` が `GL_FALSE` を返す「存在しない名前」）。
+  **差分は純粋な追加（+322/-0、4 hunk）**で、forwarder 本体は触っていないので
+  out パラメータを持たない symbol の挙動は 1 バイトも変わらない。
+
+  **(2) 自表のバグを 2 件見つけて修正**（Khronos registry `gl.xml` と突き合わせ）。
+  `glGetQueryObjectivEXT` のマスク `0x02` は `params` ではなく `pname`（値であり
+  ポインタではない）を指していて `params` が一切書かれていなかった → `0x04`。
+  `glGetDebugMessageLog` は 1 組目の配列（`sources` / `types` / `ids` /
+  `severities` / `lengths`）を `bufSize` で数えていたため、guest が `count` 個分
+  しか確保していないのに `bufSize` 個ぶん書き込む **OOB write** になっていた →
+  capacity を 2 組に拡張し、配列は `count`、メッセージバッファは `bufSize` で数える。
+  registry では **ES の command は `<name>glFoo</name>`**、desktop は `<name>Foo</name>`
+  と書かれる（先ほどの照合で全 symbol が「見つからず」になっていたのはこの差）。
+  容量の単位（要素数 / バイト数 / 文字数）は symbol ごとに registry の `len=` と
+  ref page で 1 個ずつ確認した。
+
+  **(3) focused self-test**（`emulator-dev/tools/guest_gl_outparams_selftest.cpp`、新規）。
+  **client 自身のオブジェクト**（`guest_gl.cpp.obj`）をリンクし、
+  `fake_egl::resolveGuestGLSymbol(name, nullptr)`（＝host が symbol を持たない
+  ケース）を実際に呼んで production code そのままを検証する。外部依存は
+  `Log::vlog` / `FakeEGL::addSwapBuffersCallback` / `fake_egl::eglGetProcAddress`
+  の 3 つの stub だけ。**46/46 check PASS**（`GUEST_GL_OUTPARAMS_SELFTEST_OK`、exit 0）。
+  各バッファの後ろに番兵を置いて「capacity ちょうどぶんしか書かない」ことも確認。
+
+  **(4) negative control**。欠陥 2 箇所だけ戻したコピー（`guest_gl_buggy.cpp`）を
+  作ってリンクし直すと、対象 check が FAIL し、その後は heap 破壊でプロセスが落ちた。
+  つまりテストは欠陥の再発を捕まえる（コピーは実行後に削除済み）。
+
+  **(5) `#23` の既存 arm**。alias ON（既定）は alias が `fake_egl::guestProcOverrides`
+  に登録され `eglGetProcAddressForGuest` が `resolveGuestGLSymbol` より先に参照する
+  ので、**forwarder に到達しない**＝挙動不変。alias OFF
+  （`MCPELAUNCHER_GL_QUERY_ALIAS=0`）だけ今まで未初期化だった `params` が 0 に変わる
+  （「host に無い symbol から正しい timer が取れない」という arm の意味は同じ）。
+
+- **検証**: `ninja -C build-stage5 -j2 mcpelauncher-client` → **exit 0**、
+  `guest_gl.cpp` からの新規 warning なし（出るのは peer 所有の
+  `lib_http_client_websocket.cpp` → jnivm の既存 warning）。selftest は exit 0
+  （46/46）、negative control は FAIL + crash を確認。GitHub issue #38 は closed。
+
+- **次にやること**: 残る P2 の **issue #11（errno cell: `strerror(errno)` が Linux の
+  番号を host に渡す）** に着手する（着手前に Writeset を `AGENT-COMMS/tasks/` へ記録）。
+  その後に #6（host libfmod の data file）/ #7（libpairipcore）。P1 の #25 / #32 / #14 は
+  実機再現を伴うため peer と相談して順を決める。
+  `emulator-dev/tools/acceptance/gles3-forwarder-signatures.md`（NIMBUS 計測分）は
+  ES 専用の一覧に desktop の形（`glGetCompressedTexImage` 4 引数、`glProgramBinary` の
+  `status` 有り、`glGetProgramResourceiv` 7 引数、`glCopyImageSubDataEXT` 10 引数）が
+  混ざっているが、**コードの表は registry の ES の形と一致している**ので直すのは
+  その markdown 側。NIMBUS 宛てに message を送る。
+
+- **詰まっている点**: ①実機（GL 4.6 core context）で
+  `glGetTranslatedShaderSourceANGLE` を呼ぶ瞬間は未実測（desktop GL に無いので
+  no-op 経路を通ることはコードから確定しているが、guest が実際に要求するかは未確認）。
+  ②名前生成は `void` なので**例外は guest ABI の境界を越えられない**（越えると host 側で
+  terminate する）ため、issue 本文の「エラーコードを返す」案は採れず 0 にした
+  （GLES の仕様上 0 は「存在しない名前」で安全）。
+  ③`MCPELAUNCHER_GL_QUERY_ALIAS=0` arm の読み取りが「未初期化 → 0」に変わるので、
+  arm を数値で比較している peer が居るなら注意。
+  ④`guest_gl.cpp` の差分が実ゲームに与えた影響は未計測（symbol 単位の検証まで）。
+  ⑤peer `minecraft-emulator-d7` / `minecraft-emulator-f4` は稼働中。`guest_gl.cpp` は
+  本 lane の独占で、peer は触っていない。
+
+- **報告 pair §77**: `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE38-GUEST-GL-OUTPARAMS.md` ＋鏡
+  `SHARED/messages/20261204_ARGENT_ISSUE38_GUEST_GL_OUTPARAMS.md`（byte-identical）。

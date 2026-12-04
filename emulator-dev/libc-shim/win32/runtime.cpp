@@ -2,6 +2,7 @@
 #include "abi.h"
 #include "errno_shim.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -49,7 +50,68 @@ SHIM_SYSV char* api_strcat(char* dst, const char* src) { return std::strcat(dst,
 SHIM_SYSV char* api_strchr(const char* text, int c) { return const_cast<char*>(std::strchr(text, c)); }
 SHIM_SYSV char* api_strrchr(const char* text, int c) { return const_cast<char*>(std::strrchr(text, c)); }
 SHIM_SYSV char* api_strstr(const char* text, const char* needle) { return const_cast<char*>(std::strstr(text, needle)); }
-SHIM_SYSV int* api_errno() { return guest_errno::cell(); }
+// ARGENT (2026-12-04): opt-in guest-side errno observation (issue #11,
+// Gap 2, risk 3).  The guest reaches the cell only through the "__errno"
+// symbol, so counting the calls that arrive here observes exactly the
+// criterion the issue asks for: which values the guest sees.  Default is
+// off and the default path is one predictable branch - byte-identical
+// behaviour, same opt-in pattern as MCPELAUNCHER_NET_TRACE.
+bool errno_trace_enabled() {
+    static const bool on = [] {
+        const char* value = std::getenv("MCPELAUNCHER_ERRNO_TRACE");
+        return value && *value && std::strcmp(value, "0") != 0;
+    }();
+    return on;
+}
+
+void errno_trace_tally(const char* label, unsigned long long calls,
+                       const std::atomic<unsigned long long>* slots,
+                       unsigned slot_count) {
+    std::fprintf(stderr, "[errno-trace] %s calls=%llu values:", label,
+                 (unsigned long long)calls);
+    for (unsigned i = 0; i < slot_count; i++) {
+        unsigned long long count = slots[i].load(std::memory_order_relaxed);
+        if (count) std::fprintf(stderr, " %u:%llu", i, (unsigned long long)count);
+    }
+    std::fprintf(stderr, "\n");
+}
+
+// Values 0..141 cover every Linux number the translation table knows
+// (max 131); anything else clamps into the last slot.
+constexpr unsigned kErrnoTraceSlots = 143;
+
+void errno_trace_tick(int value) {
+    static struct ErrnoTrace {
+        std::atomic<unsigned long long> calls{0};
+        std::atomic<unsigned long long> slots[kErrnoTraceSlots]{};
+    } trace;
+    unsigned long long n =
+        trace.calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    unsigned idx = (value >= 0 && value < (int)kErrnoTraceSlots)
+                       ? (unsigned)value
+                       : kErrnoTraceSlots - 1;
+    trace.slots[idx].fetch_add(1, std::memory_order_relaxed);
+    if (n <= 64) {
+        std::fprintf(stderr, "[errno-trace] call %llu cell=%d\n",
+                     (unsigned long long)n, value);
+    }
+    if (n >= 4096 && (n & (n - 1)) == 0) {
+        errno_trace_tally("progress", n, trace.slots, kErrnoTraceSlots);
+    }
+    static const bool final_registered = [] {
+        std::atexit([] {
+            errno_trace_tally("final", trace.calls.load(std::memory_order_relaxed),
+                              trace.slots, kErrnoTraceSlots);
+        });
+        return true;
+    }();
+    (void)final_registered;
+}
+
+SHIM_SYSV int* api_errno() {
+    if (errno_trace_enabled()) errno_trace_tick(*guest_errno::cell());
+    return guest_errno::cell();
+}
 SHIM_SYSV int api_getpid() { return static_cast<int>(GetCurrentProcessId()); }
 SHIM_SYSV int api_gettid() { return static_cast<int>(GetCurrentThreadId()); }
 

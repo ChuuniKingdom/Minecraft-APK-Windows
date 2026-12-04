@@ -570,8 +570,8 @@ SHIM_SYSV char* api_strptime(const char* input, const char* format, BionicTm* ou
 // ----------------------------------------------------------------- file io
 SHIM_SYSV int api_access(const char* path, int mode) {
     // ARGENT 2026-12-03: the guest checks the random device before it opens
-    // it.  The device is always there.
-    if (dev_random::is_random_device_path(path)) return 0;
+    // it.  The emulated /dev entries are always there.
+    if (dev_random::is_virtual_device_path(path)) return 0;
     std::wstring wide = path_to_wide(path);
     if (wide.empty()) { errno = EINVAL; return -1; }
     DWORD attributes = GetFileAttributesW(wide.c_str());
