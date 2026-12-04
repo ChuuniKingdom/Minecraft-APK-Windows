@@ -3,6 +3,7 @@
 #include "dev_random.h"
 #include "path_rewrite.h"
 #include "pipe_trace.h"
+#include "socket_io.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -271,6 +272,14 @@ SHIM_SYSV intptr_t api_read(int fd, void* data, size_t size) {
             break;
         default:
             result = _read(fd, data, static_cast<unsigned>(size));
+            // ARGENT (2026-12-04): a socket is not a file.  ReadFile() on a
+            // Winsock socket fails with ERROR_INVALID_HANDLE, so a guest that
+            // reads its UDP socket with read() - which is what the multiplayer
+            // transport does - never sees a byte.  A failed read on a socket is
+            // the only case that needs the socket layer, so the check stays off
+            // the hot path for the guest's file reads.
+            if (result < 0 && guest_fd_is_socket(fd))
+                result = guest_socket_read(fd, data, size);
             break;
     }
     pipe_trace_io("read", fd, size, result, caller);
@@ -282,7 +291,11 @@ SHIM_SYSV intptr_t api_write(int fd, const void* data, size_t size) {
     // ARGENT 2026-12-02: the guest call site has to be captured here, inside
     // the shim function: a helper's return address would point into the shim.
     const void* caller = SHIM_CALLER_ADDRESS();
-    const intptr_t result = _write(fd, data, static_cast<unsigned>(size));
+    // ARGENT (2026-12-04): the mirror image of the read() case above - a
+    // write() on a socket has to go out as send().
+    intptr_t result = _write(fd, data, static_cast<unsigned>(size));
+    if (result < 0 && guest_fd_is_socket(fd))
+        result = guest_socket_write(fd, data, size);
     pipe_trace_io("write", fd, size, result, caller);
     return result;
 }
