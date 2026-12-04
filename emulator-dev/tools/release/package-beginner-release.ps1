@@ -150,6 +150,17 @@ try {
     if (-not (Test-Path $apkManager)) { throw "apk-manager.ps1 missing: $apkManager" }
     Copy-Item $apkManager $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
+    # The rescue helper for issue #32: it puts a profile back on the playable
+    # offline route ("Get started").  It has to travel with the launcher, or a
+    # user whose profile sits on the main menu has no way back to the route
+    # that starts without a Microsoft account.
+    $resetOffline = Join-Path $here 'reset-to-offline.ps1'
+    if (Test-Path $resetOffline) {
+        Copy-Item $resetOffline $stage
+        Write-Host 'offline-route helper: reset-to-offline.ps1'
+    } else {
+        Write-Warning 'reset-to-offline.ps1 missing: the zip will not ship the offline-route helper'
+    }
 
     # The release notes travel with the zip as well, so a beginner who only
     # has the extracted folder can still read what changed and what to do
