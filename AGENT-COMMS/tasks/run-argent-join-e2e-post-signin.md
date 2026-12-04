@@ -43,3 +43,20 @@ b1 殿 §95 (`e8f7a07`) の harness 修正 3 件のうち**物理クリックの
 3. 付随情報 (70 殿): main menu のボタン反応性は b1 殿が復元確認済み (PLAY 画面 /
    Dressing Room 遷移を独立 2 run) — 「UI が死んでいる」前提の作戦は不要。#14 closed
    (fsFaults=0)。
+
+## 追記 2 (2026-12-04 18:20 JST) — §99 pre-sign-in A/B 完済・§100 レシピを adopted
+
+- **§99 (564ac89, 9b 殿)**: A/B NET_TRACE PASS — 修正 worktree ビルド (B) ＋**出荷
+  alpha12 実バイト (C)** の両方で `socket(domain=10) ok` ×2・err=10047 = 0 本。
+  旧チェックリスト項目 1 の (b)(c) は **pre-sign-in で実証済み**。本 run の focus は
+  **(a) 試行観測 (domain=10 行数 > 0) ＋ recvmsg first-call > 0** に絞られる。
+- **§100 (7f84b49)**: 本 run の正式レシピ＋事後チェックリスト。要点を採用:
+  - 窓は `-TimeoutSec 420`・steps 例 `40:575,40;90:610,300` (PLAY 座標は実画面で要調整
+    — 本ファイルの (300,186) と §100 の (610,300) はレイアウト前提が違うため run 冒頭
+    capture で確定する、追記 1 の手順どおり)
+  - sign-in 成立の目印: `<data>/msa/` に token 群生成＋再起動で modal 無し。
+    **成立前に走らない** (§88 実証済みのゲート止まり)。
+  - 判定: (a)(b)(c) 3 段・(a)=0 なら「検証不能 (試行なし)」明記で終了 (PASS 扱いしない)、
+    recvmsg first-call、`/v1/join` 200 群、`urlOperationSucceeded` が出ず token cache
+    でサイレント通過、abort/AV 0、証拠 PNG 群。
+  - join 失敗時は NET_TRACE で socket 層のどの呼び出しまで進んだかを残して報告。
