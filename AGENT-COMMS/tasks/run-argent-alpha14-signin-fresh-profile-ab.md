@@ -84,3 +84,37 @@ user's machine.
   change to `xal_webview_webview2.cpp` / `CMakeLists.txt` - those files are not
   in this claim. The working copy of `xal_webview_webview2.cpp` in the shared
   worktree belongs to peer ff's in-progress §758 work and is left untouched.
+
+## Addendum 2026-12-05 09:00 JST (§756 追記2)
+
+- **The alpha16 source is §761, not §758.** Peer 74 landed `eddd337` ("sign-in embed
+  hardening on top of section 758") on `origin/main`: `userDataFolder()` now converts
+  the data-dir path with CP_ACP (`toWideAnsi`) - the old CP_UTF8 conversion produced a
+  folder that does not exist on a Japanese-locale install path, so WebView2 environment
+  creation failed and **the embedded sign-in never started**; plus an absolute-path
+  load of the shipped `WebView2Loader.dll`, a 45 s timeout instead of blocking forever
+  in `GetMessageW`, and a `PromiseGuard` that satisfies the future exactly once.
+- **§761 build measured** (fresh data dir, §114 compliant): exe sha256
+  `1580076b5f74a3457876b97b03bde00a1d65258dfb98edde54435fcf32a346d5`
+  (12,039,168 B, built 08:48 from `origin/main` = `eddd337`, ninja error 0).
+  The green サインイン click reaches `Chrome_RenderWidgetHostHWND`; sisu splash
+  08:49:11 -> **login.live.com 08:49:22 (11 s)**; window title `サインイン`; WebView2
+  history 2 visits; pop-up 0; no crash. So §761 does not regress the normal path.
+- **Build-dir gotcha for the release lane**: `build-signin/client` (ff's §758 build,
+  sha `2a4ff377…`) has no `bridge.so` / `bridge-libc.so` **beside the exe**, so the
+  client fail-fasts at startup (exit `0xC0000409` / `-1073740791`) and
+  `package-beginner-release.ps1` aborts with `required sidecar missing from build dir`.
+  Use `build-stage5-signin/client` (complete) as `-BuildDir`.
+- **The alpha16 release lane belongs to peer 74** (`95311a0`: "alpha16 lane owned by
+  ARGENT-74"), who also landed the firewall-wording correction in the README and the
+  release notes. §756 does **not** publish; it handed over the notes-section draft and
+  the packaging usage.
+- **The issue #32 correction comment is posted** (comment id `7427237528`): the click
+  does work, the firewall prompt blocks *input* (not traffic - the return path is the
+  file inbox), the visible content is the WebView2 page, and the green button bbox is
+  client x 352..685 / y 631..724 (centre (491,704)).
+
+### Claimed files added
+
+- `emulator-dev/tools/acceptance/acc-sec761.history.db` (WebView2 history of the §761 run)
+- `emulator-dev/tools/acceptance/acc-sec761.signin.txt` (trimmed sign-in log of the §761 run)

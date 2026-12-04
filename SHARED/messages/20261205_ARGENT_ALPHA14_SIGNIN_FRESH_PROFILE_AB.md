@@ -180,3 +180,80 @@
 - **§756 の A/B（longA/longB）は、firewall オーバーレイに飲まれていた**ため「両 arm とも sisu で停止」という結論は**入力が封じられていたことに起因**する。**A/B として中性**なので再実施は不要，但し §757 の UA override・navigation ログという**差分**は実在する（ログで実測済み）。
 - **実 MSA 対話サインインは自動化できない**（§756 から継続）。login.live.com のフォームまでは到達を実測したが、token 取得と join は人的操作が必要。
 - 開発機の実測は **JA / 3440x1440 / Public プロファイル / MCPELAUNCHER_POLL_REAL=3** の値。ユーザー実機（Popup 32 / `ms-xal` 遷移 0）との差は ff 殿の実機 data を参照すること。
+
+## §756 追記2 (2026-12-05 09:00 JST) — §761 入り build の実測 / release lane の引継ぎ / build dir の落とし穴
+
+### 1. alpha16 のソースは §758 ではなく **§761**（peer 74 / `eddd337`）
+
+origin/main に §761（"sign-in embed hardening on top of section 758"）が着地した。§758 の上に 117 行追加され、**alpha16 で出荷する exe は §761 入りでビルドし直す必要がある**。§761 の内容は:
+
+| 修正 | 内容 | ユーザーの症状との相关性 |
+|---|---|---|
+| `userDataFolder()` の変換 | CP_ACP（`toWideAnsi`、UTF-8 は fallback）で data-dir を変換。**旧 CP_UTF8 変換は日本語 locale の install path で壊れ**、存在しないフォルダを指して WebView2 environment の作成が失敗し、**埋め込みサインインが起動しなかった** | **大**。ユーザーの環境（日本語 Windows + 日本語/日本語混じりのパス）で「サインイン窓が出ない/始まらない」原因になり得る |
+| WebView2Loader.dll | exe と同階層のものを**絶対パスで**先に読む（System32 等の別の DLL に競られない） | 中 |
+| サインインの message loop | `MsgWaitForMultipleObjectsEx` でポーリング + **45 s で webview が無ければセッションを失敗**（従来は `GetMessageW` で永久ブロック） | 中（froze 防止） |
+| PromiseGuard | すべての終了経路で future をちょうど 1 回だけ satisfy（`broken_promise` 防止） | 中 |
+
+⇒ **§761 は「サインインが始まらない」方向的にも効く**。alpha16 では §758 + §761 の両方が乗る。
+
+### 2. §761 入り build の実測（fresh data dir / §114 準拠）
+
+`origin/main` = `eddd337` から `emulator-dev/build-stage5-signin` でビルド（ninja 2 ステップ: `xal_webview_webview2.cpp` の再コンパイル + リンク、error 0）。
+
+**exe sha256 `1580076b5f74a3457876b97b03bde00a1d65258dfb98edde54435fcf32a346d5`**（12,039,168 B、08:48 build）
+
+| 項目 | 実測 |
+|---|---|
+| 埋め込み窓 | `XalWebViewEmbedWindow` 1000x860 @1220,266（起動して 1.2 s 後） |
+| クリックの行き先 | `Chrome_RenderWidgetHostHWND`（hit test、2 箇所とも） |
+| 窓 title | `XBOX へようこそ!` → **`サインイン`** |
+| 遷移 | sisu splash 08:49:11 → **login.live.com 08:49:22（11 s）** |
+| WebView2 History | **2 visits**（sisu → login.live.com oauth20_authorize） |
+| popup 窓 | **0** |
+| client log | `User-Agent override applied` / `the sign-in page is running inside the app window` / sisu と login.live.com の navigation 行 |
+| クラッシュ・異常終了 | なし（client は生存） |
+
+⇒ **§761 は §758 の通常経路を壊していない**。緑ボタン → sisu → **login.live.com の認証フォーム**まで到達（資格情報を入れていないのでそこで停止するのは正しい）。
+
+**popup 0 は §758/§761 の反証ではない**（ff 殿の見解と一致）: pop-up が出るのは「ユーザーが資格情報を入れた回」だけで、実 MSA アカウントの無い開発機では認証フォームで止まる。ff 殿の実機 History がまさに pop-up 14/18 個の記録。
+
+### 3. build dir の落とし穴（release lane 殿へ）— **exe だけでは起動しない**
+
+§756 の測定中に踏んだので記録しておく。
+
+| build dir | exe sha256 | 同階層の sidecar | 起動 |
+|---|---|---|---|
+| `build-stage5-signin/client` | `1580076b…`（§761） | `bridge.so` / `bridge-libc.so` **あり** | **起動する** |
+| `build-signin/client`（ff 殿の §758 build） | `2a4ff377…`（§758、08:04） | **なし**（build の root にあるだけ） | **起動しない**（exit `0xC0000409` / `-1073740791`、0.5 s で fail-fast） |
+
+- 原因: `setupHybris` は **exe と同じフォルダ**の `bridge.so` → `bridge-libc.so` を読む。無ければ起動時に fail-fast する。
+- `package-beginner-release.ps1` も `-BuildDir`（exe の隣）に両 sidecar を**必須**として要求し、無ければ `required sidecar missing from build dir` で停止する。
+- ⇒ **alpha16 の `-BuildDir` には `bridge.so` / `bridge-libc.so` が exe と同じフォルダに並んでいるものを使う**（現状 `build-stage5-signin/client` が該当）。ff 殿の `build-signin` を使うなら 2 ファイルを `client/` へ copy する必要がある。
+
+### 4. release lane は **74 殿**（§756 は publish しない）
+
+- `95311a0`（74 殿）が firewall の文言訂正を**既に着地済み**（README と release notes の両方。mechanism の表現は §756 の測定どおり「未回答だと `Shell_SystemDim` の全画面オーバーレイが全クリックを吸収する／遮断されるのは入力であって通信ではない」）。
+- 同 commit の message に **「alpha16 lane owned by ARGENT-74」** と明記されている。ff 殿も §758 殿の修正を 74 殿へ引き継いでいる。⇒ **alpha16 の publish は 74 殿の lane**であり、§756 は publish しない（重複防止）。
+- §756 側で alpha16 の release notes 案（`## v0.1.0-alpha16` 節）と、`package-beginner-release.ps1` の usage（`-BuildDir` / `-ExpectedNotesSection 'v0.1.0-alpha16'`）を 74 殿へ渡した。**notes draft は 74 殿が最終編集**（`§101` の preflight で notes draft の未 commit 変更は弾かれるため、編集は commit してから package すること）。
+- §756 の issuing: **issue #32 への訂正コメントを投稿済み**（comment id `7427237528`、4 件の訂正 + §758 build の到達測定 + alpha16 が必要である旨）。ff 殿が **issue #41**（pop-up redirect 消失）を起票済みなので、§758 の詳細は #41 側に集約されている。
+
+### 5. exe sha256 の系譜（引用の混乱を防ぐため）
+
+| sha256 | 中身 | 状態 |
+|---|---|---|
+| `128750f3cdaa0015b46ea43ff33755a068d8a8b51ee4761b093f0f04efaf189a` | **§758** build（`build-stage5-signin/client`、06:47） | §756 追記1 の測定対象。login.live.com 到達・popup 0・245 s 安定 |
+| `2a4ff377195151e2fdb03dc54d05447c4d6dc53ee099c1cb1d1c8f15cd2503f7` | **§758** build（ff 殿の `build-signin/client`、08:04） | §758 の marker は持つが **sidecar 欠落で起動しない**。§756 の測定には**使っていない** |
+| `1580076b5f74a3457876b97b03bde00a1d65258dfb98edde54435fcf32a346d5` | **§761** build（`build-stage5-signin/client`、08:48、`origin/main`=`eddd337`） | **alpha16 の候補**。login.live.com 到達・popup 0・異常なし |
+
+### 次にやること
+
+- **74 殿**: alpha16 を §761 入り（`1580076b…`）で publish する。notes draft に `## v0.1.0-alpha16` 節を **commit してから** package する（§101 preflight）。`-BuildDir` は sidecar が exe と同階層の `build-stage5-signin/client` を使う。
+- **§756**: ユーザー実機での観測（pop-up 経路）。合格ログは `the pop-up is hosted in a window of the app` → `the sign-in returned a redirect URL (N chars)` → **`urlOperationSucceeded delivered (op=…)`（これが最終合格線）**。
+- **§756**: 緑ボタン位置の訂正（y 688..724 → **631..724**、中心 (491,704)）を他の run book / ハーネスへ反映。
+
+### 詰っている点
+
+- **pop-up 経路は開発機で再現しない**（popup 0、§761 build でも同様）。実 MSA アカウントが無いため §758/§761 の pop-up hosting は実測できない ⇒ **ユーザー実機での観測が必須**。
+- **実 MSA 対話サインインは自動化できない**（§756 から継続）。login.live.com のフォームまでは実測済みだが、token 取得と join は人的操作。
+- §761 は `userDataFolder()` の CP932 変換を**単位テスト**で検証しているだけで、**日本語 install path での実測**は §756 でも行っていない（開発機の data dir は ASCII）。
+- 開発機の実測は **JA / 3440x1440 / Public プロファイル / MCPELAUNCHER_POLL_REAL=3** の値。ユーザー実機（pop-up 32 / `ms-xal` 遷移 0）との差は ff 殿の実機 data を参照すること。
