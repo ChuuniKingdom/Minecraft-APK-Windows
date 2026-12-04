@@ -5,6 +5,7 @@
 #include "dev_random.h"
 #include "path_rewrite.h"
 #include "guest_tcb.h"
+#include "socket_io.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -138,7 +139,15 @@ SHIM_SYSV char* api_strrchr_chk(const char* text, int c, size_t text_length) {
 SHIM_SYSV intptr_t api_read_chk(int fd, void* buffer, size_t count, size_t buffer_size) {
     if (count > buffer_size) fortify_abort("read buffer overflow");
     if (count > 0x7ffff000) count = 0x7ffff000;
-    return _read(fd, buffer, static_cast<unsigned>(count));
+    // ARGENT (2026-12-04): the fortified read is the read the guest's
+    // networking code uses - libminecraftpe.so imports __read_chk next to
+    // recvfrom()/recvmsg(), and the multiplayer transport reads its UDP
+    // socket through it.  A socket is not a file, so the CRT read fails on
+    // it; the socket layer has to answer instead.
+    intptr_t result = _read(fd, buffer, static_cast<unsigned>(count));
+    if (result < 0 && guest_fd_is_socket(fd))
+        result = guest_socket_read(fd, buffer, count);
+    return result;
 }
 
 // --- CINDER 2026-12-02: the guest stack dump at the canary smash ------------

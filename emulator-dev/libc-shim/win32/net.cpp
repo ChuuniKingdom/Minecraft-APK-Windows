@@ -3,9 +3,11 @@
 // select, read/close) stays uniform with file fds. AF_INET/AF_INET6,
 // SOCK_STREAM/SOCK_DGRAM constants and sockaddr_in/in6/hostent/addrinfo
 // layouts match between Linux and Windows x64, so netdb results pass through
-// directly; only recvmsg (control-data packing) is unimplemented.
+// directly; recvmsg() is served by recvfrom() and drops the (unused)
+// ancillary data.
 #include "abi.h"
 #include "errno_shim.h"
+#include "guest_msg_abi.h"
 #include "guest_tcb.h"
 #include "pipe_trace.h"
 #include "spin_trace.h"
@@ -45,6 +47,7 @@ struct NetTrace {
     unsigned long long connects = 0;
     unsigned long long connect_fail = 0;
     unsigned long long recvs = 0;
+    unsigned long long recvmsgs = 0;
     unsigned long long sends = 0;
     unsigned long long selects = 0;
     unsigned long long binds = 0;
@@ -56,6 +59,13 @@ struct NetTrace {
     unsigned long long poll_socket_fds = 0;
     unsigned long long poll_nosocket_branch = 0;  // "nothing to wait for"
     unsigned long long poll_ready = 0;
+    // ARGENT (2026-12-04): the guest's multiplayer socket is never read from.
+    // These counters tell the two failure modes apart: select() does not put
+    // the socket into its set at all (select_sock stays 0), or the socket is
+    // in the set but the wait never reports it as readable (select_ready
+    // stays 0 while the peers answer - the host can read their replies).
+    unsigned long long select_socket_fds = 0;
+    unsigned long long select_ready = 0;
 
     NetTrace() {
         const char* value = getenv("MCPELAUNCHER_NET_TRACE");
@@ -67,25 +77,44 @@ struct NetTrace {
             return;
         fprintf(stderr,
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
-                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
-                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
-                sockets, socket_fail, connects, connect_fail, recvs, sends,
-                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
-                poll_ready);
+                "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
+                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu "
+                "select=%llu select_sock=%llu select_ready=%llu\n",
+                sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
+                sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                poll_ready, selects, select_socket_fds, select_ready);
         fflush(stderr);
     }
 
     bool enabled = false;
     unsigned int announced = 0;
 
+    // ARGENT (2026-12-04): the counters are dumped on a timer as well. The
+    // acceptance run kills the client instead of shutting it down, so the
+    // destructor's summary never appears - and api_poll() is not the path
+    // the guest uses (it waits in select()), so the summary has to come
+    // from the hot path to be of any use.
+    ULONGLONG last_report_ms = 0;
+
+    void maybe_report() {
+        if (!enabled)
+            return;
+        ULONGLONG now = GetTickCount64();
+        if (last_report_ms && now - last_report_ms < 2000)
+            return;
+        last_report_ms = now;
+        report();
+    }
+
     void report() const {
         fprintf(stderr,
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
-                "recv=%llu send=%llu poll=%llu poll_fds=%llu "
-                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu\n",
-                sockets, socket_fail, connects, connect_fail, recvs, sends,
-                polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
-                poll_ready);
+                "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
+                "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu "
+                "select=%llu select_sock=%llu select_ready=%llu\n",
+                sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
+                sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
+                poll_ready, selects, select_socket_fds, select_ready);
         fflush(stderr);
     }
 
@@ -144,17 +173,57 @@ int fd_of_socket(SOCKET socket) {
     return fd;
 }
 
+// ARGENT (2026-12-04): the peer of a socket call, in a readable form.
+// The counters alone cannot tell a failed AF_INET6 open from a failed
+// AF_NETLINK open, and the guest call site says which subsystem it was.
+void trace_peer(const void* address, uint32_t length) {
+    if (!address) {
+        fprintf(stderr, "peer=<none>");
+        return;
+    }
+    const auto* sa = static_cast<const sockaddr*>(address);
+    if (sa->sa_family == AF_INET && length >= sizeof(sockaddr_in)) {
+        const auto* in = reinterpret_cast<const sockaddr_in*>(address);
+        char ip[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &in->sin_addr, ip, sizeof(ip));
+        fprintf(stderr, "peer=%s:%d", ip, ntohs(in->sin_port));
+    } else if (sa->sa_family == AF_INET6 && length >= sizeof(sockaddr_in6)) {
+        const auto* in6 = reinterpret_cast<const sockaddr_in6*>(address);
+        char ip[INET6_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET6, &in6->sin6_addr, ip, sizeof(ip));
+        fprintf(stderr, "peer=[%s]:%d", ip, ntohs(in6->sin6_port));
+    } else {
+        fprintf(stderr, "peer=family:%d", sa->sa_family);
+    }
+}
+
 SHIM_SYSV int api_socket(int domain, int type, int protocol) {
     ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
     SOCKET socket = ::socket(domain, type, protocol);
     if (socket == INVALID_SOCKET) {
-        if (g_net_trace.enabled) ++g_net_trace.socket_fail;
-        set_errno_from_wsa(WSAGetLastError());
+        int error = WSAGetLastError();
+        if (g_net_trace.enabled) {
+            ++g_net_trace.socket_fail;
+            fprintf(stderr,
+                    "[net-trace] socket(domain=%d type=%d proto=%d) FAILED err=%d caller=%p\n",
+                    domain, type, protocol, error, caller);
+            fflush(stderr);
+        }
+        set_errno_from_wsa(error);
         return -1;
     }
     int fd = fd_of_socket(socket);
     if (fd < 0) { closesocket(socket); errno = ENOMEM; return -1; }
-    if (g_net_trace.enabled) { ++g_net_trace.sockets; ++g_net_trace.ops; g_net_trace.announce(2u, "socket"); }
+    if (g_net_trace.enabled) {
+        ++g_net_trace.sockets;
+        ++g_net_trace.ops;
+        g_net_trace.announce(2u, "socket");
+        fprintf(stderr,
+                "[net-trace] socket(domain=%d type=%d proto=%d) ok fd=%d caller=%p\n",
+                domain, type, protocol, fd, caller);
+        fflush(stderr);
+    }
     return fd;
 }
 
@@ -170,11 +239,25 @@ SHIM_SYSV int api_bind(int fd, const void* address, uint32_t length) {
 
 SHIM_SYSV int api_connect(int fd, const void* address, uint32_t length) {
     ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
     if (g_net_trace.enabled) { ++g_net_trace.connects; ++g_net_trace.ops; g_net_trace.announce(4u, "connect"); }
     if (::connect(socket_of(fd), static_cast<const sockaddr*>(address), length)) {
-        if (g_net_trace.enabled) ++g_net_trace.connect_fail;
-        set_errno_from_wsa(WSAGetLastError());
+        int error = WSAGetLastError();
+        if (g_net_trace.enabled) {
+            ++g_net_trace.connect_fail;
+            fprintf(stderr, "[net-trace] connect(fd=%d) FAILED err=%d ", fd, error);
+            trace_peer(address, length);
+            fprintf(stderr, " caller=%p\n", caller);
+            fflush(stderr);
+        }
+        set_errno_from_wsa(error);
         return -1;
+    }
+    if (g_net_trace.enabled) {
+        fprintf(stderr, "[net-trace] connect(fd=%d) ok ", fd);
+        trace_peer(address, length);
+        fprintf(stderr, " caller=%p\n", caller);
+        fflush(stderr);
     }
     return 0;
 }
@@ -229,11 +312,16 @@ SHIM_SYSV ssize_t api_send(int fd, const void* buffer, uint64_t length, int flag
 SHIM_SYSV ssize_t api_recvfrom(int fd, void* buffer, uint64_t length, int flags,
                                void* address, uint32_t* address_length) {
     ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
     int length_int = address_length ? static_cast<int>(*address_length) : 0;
     int result = ::recvfrom(socket_of(fd), static_cast<char*>(buffer),
                             static_cast<int>(length), flags,
                             static_cast<sockaddr*>(address),
                             address_length ? &length_int : nullptr);
+    if (g_net_trace.enabled) {
+        fprintf(stderr, "[net-trace] recvfrom(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        fflush(stderr);
+    }
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
     if (address_length) *address_length = static_cast<uint32_t>(length_int);
     return result;
@@ -242,16 +330,106 @@ SHIM_SYSV ssize_t api_recvfrom(int fd, void* buffer, uint64_t length, int flags,
 SHIM_SYSV ssize_t api_sendto(int fd, const void* buffer, uint64_t length, int flags,
                              const void* address, uint32_t address_length) {
     ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
     int result = ::sendto(socket_of(fd), static_cast<const char*>(buffer),
                           static_cast<int>(length), flags,
                           static_cast<const sockaddr*>(address), address_length);
+    if (g_net_trace.enabled) {
+        fprintf(stderr, "[net-trace] sendto(fd=%d) -> %d ", fd, result);
+        trace_peer(address, address_length);
+        // The local port is where the answer comes back to, so it is part of
+        // the trace: without it the guest's read path cannot be tested from
+        // the outside.
+        sockaddr_in local_address = {};
+        int local_length = sizeof(local_address);
+        if (::getsockname(socket_of(fd), reinterpret_cast<sockaddr*>(&local_address),
+                          &local_length) == 0)
+            fprintf(stderr, " local=%u", ntohs(local_address.sin_port));
+        // The first bytes of the payload: the guest's RakNet handshake is the
+        // only way to tell what the guest actually put on the wire.
+        const unsigned char* bytes = static_cast<const unsigned char*>(buffer);
+        size_t shown = length < 16 ? static_cast<size_t>(length) : 16;
+        fprintf(stderr, " head=");
+        for (size_t i = 0; i < shown; ++i)
+            fprintf(stderr, "%02x", bytes[i]);
+        fprintf(stderr, " caller=%p\n", caller);
+        fflush(stderr);
+    }
     if (result < 0) { set_errno_from_wsa(WSAGetLastError()); return -1; }
     return result;
 }
 
-SHIM_SYSV ssize_t api_recvmsg(int, void*, int) {
-    errno = guest_errno::from_host(ENOSYS); // guest msg_control packing is not needed by the game
-    return -1;
+SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    if (g_net_trace.enabled) {
+        ++g_net_trace.recvmsgs;
+        ++g_net_trace.ops;
+        g_net_trace.announce(512u, "recvmsg");
+    }
+    auto* header = static_cast<GuestMsghdr*>(message);
+    if (!header) { errno = EFAULT; return -1; }
+
+    const size_t max_iovs = 16;
+    size_t iov_count = header->iov_length;
+    if (iov_count > max_iovs) { errno = EINVAL; return -1; }
+    if (iov_count == 0) return 0;  // a read with no buffer is a zero-length read
+    auto* iov = static_cast<GuestIovec*>(header->iov);
+    if (!iov) { errno = EFAULT; return -1; }
+
+    // recvfrom() takes a single buffer, so a scattered read goes through a
+    // bounce buffer.  The guest only ever hands over one iovec.
+    std::vector<char> bounce;
+    char* target = static_cast<char*>(iov[0].base);
+    size_t target_length = iov[0].length;
+    bool scattered = iov_count > 1;
+    if (scattered) {
+        size_t total = 0;
+        for (size_t i = 0; i < iov_count; ++i) total += iov[i].length;
+        bounce.resize(total);
+        target = bounce.data();
+        target_length = total;
+    }
+
+    // MSG_PEEK is the only receive flag Winsock shares with bionic; the
+    // guest never passes any flag at all.
+    int host_flags = 0;
+    if (flags & 0x0002) host_flags |= MSG_PEEK;
+
+    int address_length = header->name ? static_cast<int>(header->name_length) : 0;
+    int received = ::recvfrom(socket_of(fd), target, static_cast<int>(target_length),
+                              host_flags, static_cast<sockaddr*>(header->name),
+                              header->name ? &address_length : nullptr);
+    if (received < 0) {
+        int error = WSAGetLastError();
+        if (g_net_trace.enabled) {
+            fprintf(stderr, "[net-trace] recvmsg(fd=%d) FAILED err=%d caller=%p\n", fd, error, caller);
+            fflush(stderr);
+        }
+        set_errno_from_wsa(error);
+        return -1;
+    }
+    if (g_net_trace.enabled) {
+        fprintf(stderr, "[net-trace] recvmsg(fd=%d) -> %d caller=%p\n", fd, received, caller);
+        fflush(stderr);
+    }
+    if (header->name) header->name_length = static_cast<uint32_t>(address_length);
+    if (scattered) {
+        size_t left = static_cast<size_t>(received);
+        size_t offset = 0;
+        for (size_t i = 0; i < iov_count && left; ++i) {
+            size_t chunk = left < iov[i].length ? left : iov[i].length;
+            memcpy(iov[i].base, bounce.data() + offset, chunk);
+            offset += chunk;
+            left -= chunk;
+        }
+    }
+    // No ancillary data is produced, so the guest has to be told that the
+    // control buffer is empty: its reader parses whatever is in there
+    // otherwise (webrtc looks for a timestamp and the ECN marking).
+    header->control_length = 0;
+    header->flags = 0;
+    return received;
 }
 
 SHIM_SYSV int api_getsockname(int fd, void* address, uint32_t* length) {
@@ -666,8 +844,7 @@ SHIM_SYSV int api_poll(void* fds, unsigned long count, int timeout) {
         g_net_trace.announce(1u, "poll");
         // The client is killed rather than shut down when the acceptance run
         // ends, so the summary is also printed periodically.
-        if ((g_net_trace.ops % 100) == 0)
-            g_net_trace.report();
+        g_net_trace.maybe_report();
     }
     const int real_mode = poll_real_mode();
     const bool throttle_arm = poll_wait_arm();
@@ -882,7 +1059,12 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     // the shim function: a helper's return address would point into the shim.
     const void* caller = SHIM_CALLER_ADDRESS();
     ensure_wsa();
-    if (g_net_trace.enabled) { ++g_net_trace.selects; ++g_net_trace.ops; g_net_trace.announce(256u, "select"); }
+    if (g_net_trace.enabled) {
+        ++g_net_trace.selects;
+        ++g_net_trace.ops;
+        g_net_trace.announce(256u, "select");
+        g_net_trace.maybe_report();
+    }
     // The guest's fd_set is a POSIX bitmask, Winsock's is a socket array and
     // WSAPoll has no FD_SETSIZE limit, so the bitmask is translated in both
     // directions and the waiting is done with WSAPoll.
@@ -1024,6 +1206,7 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
     }
 
     if (!sockets.empty()) {
+        if (g_net_trace.enabled) g_net_trace.select_socket_fds += sockets.size();
         int wait_ms = timeout_ms;
         if (real_mode && !pipe_index.empty() && timeout_ms < 0)
             wait_ms = static_cast<int>(poll_real_cap_ms());
@@ -1036,6 +1219,7 @@ SHIM_SYSV int api_select(int nfds, void* readfds, void* writefds, void* exceptfd
         for (size_t i = 0; i < sockets.size(); ++i) {
             if (!sockets[i].revents)
                 continue;
+            if (g_net_trace.enabled) ++g_net_trace.select_ready;
             for (size_t j = 0; j < all.size(); ++j) {
                 if (all[j] == socket_fd[i])
                     ready[j] = true;
@@ -1338,6 +1522,99 @@ SHIM_SYSV int api_fcntl(int fd, int command, uint64_t argument) {
 }
 
 } // namespace
+
+// ARGENT (2026-12-04): read()/write() on a socket, and ioctl(FIONREAD).
+//
+// See socket_io.h for the whole story: the guest reads its UDP socket with
+// read(), which the CRT cannot do, so the file layer hands the descriptor
+// over to this one.
+bool guest_fd_is_socket(int fd) {
+    if (fd < 0)
+        return false;
+    SOCKET socket = socket_of(fd);
+    if (socket == INVALID_SOCKET)
+        return false;
+    int type = 0;
+    int length = sizeof(type);
+    // A Winsock socket answers SO_TYPE; a file handle does not.
+    return getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type),
+                      &length) == 0;
+}
+
+intptr_t guest_socket_read(int fd, void* data, size_t size) {
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    SOCKET socket = socket_of(fd);
+    if (socket == INVALID_SOCKET) {
+        errno = EBADF;
+        return -1;
+    }
+    int result = ::recv(socket, static_cast<char*>(data), static_cast<int>(size), 0);
+    if (g_net_trace.enabled) {
+        // The counter is the same one api_recv() uses: from the outside a
+        // read() on a socket and a recv() are the same event.
+        ++g_net_trace.recvs;
+        ++g_net_trace.ops;
+        g_net_trace.announce(64u, "read(socket)");
+        fprintf(stderr, "[net-trace] read(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        fflush(stderr);
+    }
+    if (result < 0) {
+        set_errno_from_wsa(WSAGetLastError());
+        return -1;
+    }
+    return result;
+}
+
+intptr_t guest_socket_write(int fd, const void* data, size_t size) {
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    SOCKET socket = socket_of(fd);
+    if (socket == INVALID_SOCKET) {
+        errno = EBADF;
+        return -1;
+    }
+    int result = ::send(socket, static_cast<const char*>(data), static_cast<int>(size), 0);
+    if (g_net_trace.enabled) {
+        ++g_net_trace.sends;
+        ++g_net_trace.ops;
+        g_net_trace.announce(128u, "write(socket)");
+        fprintf(stderr, "[net-trace] write(fd=%d) -> %d caller=%p\n", fd, result, caller);
+        fflush(stderr);
+    }
+    if (result < 0) {
+        set_errno_from_wsa(WSAGetLastError());
+        return -1;
+    }
+    return result;
+}
+
+int guest_socket_pending(int fd, unsigned long* pending) {
+    ensure_wsa();
+    SOCKET socket = socket_of(fd);
+    if (socket == INVALID_SOCKET) {
+        errno = EBADF;
+        return -1;
+    }
+    // The Windows spelling of FIONREAD.
+    u_long count = 0;
+    if (ioctlsocket(socket, FIONREAD, &count) != 0) {
+        if (g_net_trace.enabled) {
+            fprintf(stderr, "[net-trace] FIONREAD(fd=%d) FAILED err=%d\n", fd,
+                    WSAGetLastError());
+            fflush(stderr);
+        }
+        set_errno_from_wsa(WSAGetLastError());
+        return -1;
+    }
+    if (pending)
+        *pending = count;
+    if (g_net_trace.enabled) {
+        fprintf(stderr, "[net-trace] FIONREAD(fd=%d) -> %lu\n", fd, count);
+        fflush(stderr);
+    }
+    return 0;
+}
 
 // ALPHA (Stage 5): the guest's view of a descriptor's status flags.
 //
