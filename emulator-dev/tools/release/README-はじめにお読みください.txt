@@ -147,6 +147,28 @@
     ワールドを作って遊べます。
 
 
+【「Get started」の画面に戻したいとき（reset-to-offline.ps1）】
+
+  - 「メニュー（Play / Settings / Marketplace）が反応しない」
+    「最初の「Get started」の画面に戻したい」ときは、同じフォルダの
+    **reset-to-offline.ps1** を使えます。設定ファイル
+    （data\games\com.mojang\minecraftpe\options.txt）の
+    **has_dismissed_new_player_flow** を 0 に戻し、既存のワールドは
+    フォルダごと別の場所へ **移動** します（**削除はしません**）。
+
+      - 使い方（解凍したフォルダで PowerShell を開いて）:
+          powershell -ExecutionPolicy Bypass -File .\reset-to-offline.ps1
+        data フォルダを別の場所に置いている場合:
+          powershell -ExecutionPolicy Bypass -File .\reset-to-offline.ps1 -DataDir <data フォルダ>
+      - 変更前の options.txt は **options.txt.bak-<日付時刻>** として残ります。
+        ワールドは **minecraftWorlds.offline-backup-<日付時刻>** へ移動します。
+        元に戻すには、そのフォルダを元の場所へ戻すだけです
+        （スクリプトが元に戻すコマンドを表示します）。
+      - ワールドを残したまま切り替えたい場合は **-KeepWorlds** を付けてください。
+        ただしワールドが 1 個でもあると、起動時にゲームが設定を 1 へ
+        書き戻すため、メニュー画面に戻ることがあります。
+
+
 【マルチプレイ（外部サーバーに接続）について】
 
   - alpha11 で「Multiplayer Connection Failed / Search help.minecraft.net
