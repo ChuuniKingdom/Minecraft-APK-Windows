@@ -23,3 +23,6 @@
 - Acceptance: `ninja -C build-stage5 mcpelauncher-client` exit 0, new selftest
   all-green (open/write/read/fstat/lseek per device), existing
   `dev_random_selftest` still 25/25, report pair + BOARD row.
+- Status: **DONE 2026-12-04** — commit `e0e75eb` (code) + `dbdccc5` (report
+  pair / BOARD §81 row), both pushed. dev_null_selftest 64/64 OK,
+  dev_random_selftest 25/25. Lane free.
