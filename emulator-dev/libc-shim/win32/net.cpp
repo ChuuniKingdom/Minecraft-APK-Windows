@@ -5,8 +5,9 @@
 // Linux and Windows x64, so netdb results pass through directly.  One
 // constant does NOT match: AF_INET6 is 10 in bionic and 23 in Winsock
 // (AF_INET=2 is the same), so every family/domain value crossing the
-// boundary is translated here (ARGENT 2026-12-04, §92 defect); recvmsg()
-// is served by recvfrom() and drops the (unused) ancillary data.
+// boundary is translated here (ARGENT 2026-12-04, §92 defect); the sockopt
+// level/option constants differ too (SOL_SOCKET 1 vs 0xffff, §110), and
+// recvmsg() is served by recvfrom() and drops the (unused) ancillary data.
 #include "abi.h"
 #include "errno_shim.h"
 #include "guest_msg_abi.h"
@@ -68,6 +69,14 @@ struct NetTrace {
     // stays 0 while the peers answer - the host can read their replies).
     unsigned long long select_socket_fds = 0;
     unsigned long long select_ready = 0;
+    // ARGENT (2026-12-04, §110): sockopt calls were invisible to the trace,
+    // and their bionic constants were passed to Winsock untranslated (every
+    // SOL_SOCKET option failed with err=10022 (WSAEINVAL; §103 erratum d05197e).
+    // Both counters are
+    // appended at the end of the summary line so existing parsers keep working.
+    unsigned long long setsockopts = 0;
+    unsigned long long getsockopts = 0;
+    unsigned long long sockopt_fail = 0;
 
     NetTrace() {
         const char* value = getenv("MCPELAUNCHER_NET_TRACE");
@@ -81,10 +90,12 @@ struct NetTrace {
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
                 "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
                 "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu "
-                "select=%llu select_sock=%llu select_ready=%llu\n",
+                "select=%llu select_sock=%llu select_ready=%llu "
+                "setsockopt=%llu getsockopt=%llu (fail=%llu)\n",
                 sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
                 sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
-                poll_ready, selects, select_socket_fds, select_ready);
+                poll_ready, selects, select_socket_fds, select_ready,
+                setsockopts, getsockopts, sockopt_fail);
         fflush(stderr);
     }
 
@@ -113,10 +124,12 @@ struct NetTrace {
                 "[net-trace] socket=%llu (fail=%llu) connect=%llu (fail=%llu) "
                 "recv=%llu recvmsg=%llu send=%llu poll=%llu poll_fds=%llu "
                 "poll_socket_fds=%llu poll_nosocket_branch=%llu ready=%llu "
-                "select=%llu select_sock=%llu select_ready=%llu\n",
+                "select=%llu select_sock=%llu select_ready=%llu "
+                "setsockopt=%llu getsockopt=%llu (fail=%llu)\n",
                 sockets, socket_fail, connects, connect_fail, recvs, recvmsgs,
                 sends, polls, poll_fds, poll_socket_fds, poll_nosocket_branch,
-                poll_ready, selects, select_socket_fds, select_ready);
+                poll_ready, selects, select_socket_fds, select_ready,
+                setsockopts, getsockopts, sockopt_fail);
         fflush(stderr);
     }
 
@@ -142,22 +155,42 @@ void ensure_wsa() {
     });
 }
 
-void set_errno_from_wsa(int error) {
+// ARGENT (2026-12-04, §110): the same WSA -> guest (Linux) errno mapping as
+// the one set_errno_from_wsa applies, but as a plain return value.  Needed
+// for getsockopt(SO_ERROR), whose result value (not the errno slot) carries
+// the error to the guest.
+int guest_errno_from_wsa(int error) {
     // errno is the guest's errno (see api_errno), so it has to carry the
     // guest's (Linux) numbering. The host's symbolic names are translated
     // instead of being used directly.
     switch (error) {
-        case 0: errno = 0; break;
-        case WSAEWOULDBLOCK: errno = guest_errno::from_host(EAGAIN); break;
-        case WSAECONNREFUSED: errno = guest_errno::from_host(ECONNREFUSED); break;
-        case WSAECONNRESET: errno = guest_errno::from_host(ECONNRESET); break;
-        case WSAENETUNREACH: errno = guest_errno::from_host(ENETUNREACH); break;
-        case WSAETIMEDOUT: errno = guest_errno::from_host(ETIMEDOUT); break;
-        case WSAEADDRINUSE: errno = guest_errno::from_host(EADDRINUSE); break;
-        case WSAEACCES: errno = guest_errno::from_host(EACCES); break;
-        case WSAEMSGSIZE: errno = guest_errno::from_host(EMSGSIZE); break;
-        default: errno = guest_errno::from_host(EIO); break;
+        case 0: return 0;
+        case WSAEWOULDBLOCK: return guest_errno::from_host(EAGAIN);
+        case WSAECONNREFUSED: return guest_errno::from_host(ECONNREFUSED);
+        case WSAECONNRESET: return guest_errno::from_host(ECONNRESET);
+        case WSAENETUNREACH: return guest_errno::from_host(ENETUNREACH);
+        case WSAETIMEDOUT: return guest_errno::from_host(ETIMEDOUT);
+        case WSAEADDRINUSE: return guest_errno::from_host(EADDRINUSE);
+        case WSAEACCES: return guest_errno::from_host(EACCES);
+        case WSAEMSGSIZE: return guest_errno::from_host(EMSGSIZE);
+        // §110 additions observed in the join5sockopt A/B run: getsockopt on a
+        // non-socket fd (guest pipes) and IPv6 multicast options surfaced
+        // errnos the table above mapped to EIO, hiding the guest's real cause.
+        case WSAENOTSOCK: return guest_errno::from_host(ENOTSOCK);
+        case WSAENOPROTOOPT: return guest_errno::from_host(ENOPROTOOPT);
+        case WSAEINVAL: return guest_errno::from_host(EINVAL);
+        case WSAEAFNOSUPPORT: return guest_errno::from_host(EAFNOSUPPORT);
+        case WSAEADDRNOTAVAIL: return guest_errno::from_host(EADDRNOTAVAIL);
+        case WSAENETDOWN: return guest_errno::from_host(ENETDOWN);
+        case WSAEPROTONOSUPPORT: return guest_errno::from_host(EPROTONOSUPPORT);
+        case WSAEISCONN: return guest_errno::from_host(EISCONN);
+        case WSAENOTCONN: return guest_errno::from_host(ENOTCONN);
+        default: return guest_errno::from_host(EIO);
     }
+}
+
+void set_errno_from_wsa(int error) {
+    errno = guest_errno_from_wsa(error);
 }
 
 SOCKET socket_of(int fd) {
@@ -215,6 +248,97 @@ void guest_address(void* address, uint32_t length) {
     auto* sa = static_cast<sockaddr*>(address);
     if (sa->sa_family == kHostAfInet6)
         sa->sa_family = kGuestAfInet6;
+}
+
+// ARGENT (2026-12-04, §110, defect reported in §103): bionic and Winsock
+// number the sockopt levels and options differently.  SOL_SOCKET is 1 in
+// bionic and 0xffff in Winsock, so an untranslated level=1 made EVERY
+// SOL_SOCKET option fail with WSAEINVAL (10022) - including SO_ERROR,
+// which the webrtc stack uses to check a connect() result on the ICE/DTLS
+// path of an external-server join.  The IPPROTO_* level values (0/6/17/41)
+// are the same on both sides; only SOL_SOCKET and the option numbers differ.
+constexpr int kGuestSolSocket = 1;  // bionic; Winsock's SOL_SOCKET is 0xffff
+
+// The host's value for a guest sockopt level.
+int host_sock_level(int level) {
+    return level == kGuestSolSocket ? SOL_SOCKET : level;
+}
+
+// The host's value for a guest sockopt option number, given the guest level.
+// Unknown options pass through unchanged and fail exactly as before.
+int host_sock_option(int level, int option) {
+    if (level == kGuestSolSocket) {
+        switch (option) {
+            case 1: return SO_DEBUG;        // 1 == 1
+            case 2: return SO_REUSEADDR;    // 2 -> 4
+            case 3: return SO_TYPE;         // 3 -> 0x1008
+            case 4: return SO_ERROR;        // 4 -> 0x1007
+            case 5: return SO_DONTROUTE;    // 5 -> 0x0010
+            case 6: return SO_BROADCAST;    // 6 -> 0x0020
+            case 7: return SO_SNDBUF;       // 7 -> 0x1001
+            case 8: return SO_RCVBUF;       // 8 -> 0x1002
+            case 9: return SO_KEEPALIVE;    // 9 -> 8
+            case 10: return SO_OOBINLINE;   // 10 -> 0x0100
+            case 13: return SO_LINGER;      // 13 -> 0x0080
+            case 18: return SO_RCVLOWAT;    // 18 -> 0x1004
+            case 19: return SO_SNDLOWAT;    // 19 -> 0x1003
+            case 20: return SO_RCVTIMEO;    // 20 -> 0x1006
+            case 21: return SO_SNDTIMEO;    // 21 -> 0x1005
+            default: return option;
+        }
+    }
+    if (level == 0 /* IPPROTO_IP */) {
+        switch (option) {
+            case 1: return IP_TOS;             // 1 -> 3
+            case 2: return IP_TTL;             // 2 -> 4
+            case 3: return IP_HDRINCL;         // 3 -> 2
+            case 4: return IP_OPTIONS;         // 4 -> 1
+            case 32: return IP_MULTICAST_IF;   // 32 -> 9
+            case 33: return IP_MULTICAST_TTL;  // 33 -> 10
+            case 34: return IP_MULTICAST_LOOP; // 34 -> 11
+            case 35: return IP_ADD_MEMBERSHIP; // 35 -> 12
+            case 36: return IP_DROP_MEMBERSHIP;// 36 -> 13
+            default: return option;
+        }
+    }
+    if (level == 41 /* IPPROTO_IPV6 */) {
+        if (option == 26) return IPV6_V6ONLY;       // 26 -> 27
+        // join5sockopt A/B: the guest joins a multicast group (level 41,
+        // option 20 = bionic IPV6_JOIN_GROUP); Windows numbers it
+        // IPV6_ADD_MEMBERSHIP=12 (leave: 21 -> 13).
+        if (option == 20) return IPV6_ADD_MEMBERSHIP;   // 20 -> 12
+        if (option == 21) return IPV6_DROP_MEMBERSHIP;  // 21 -> 13
+        return option;
+    }
+    return option;
+}
+
+// Guest (bionic x86_64) sockopt option numbers that carry a timeval value.
+// bionic's struct timeval is { int64 tv_sec; int64 tv_usec } (16 bytes),
+// while Winsock takes/returns a DWORD of milliseconds for the same options.
+constexpr int kGuestSoRcvtimeo = 20;
+constexpr int kGuestSoSndtimeo = 21;
+
+bool guest_sockopt_is_timeo(int level, int option) {
+    return level == kGuestSolSocket &&
+           (option == kGuestSoRcvtimeo || option == kGuestSoSndtimeo);
+}
+
+// bionic timeval (16 bytes) -> Winsock DWORD milliseconds.
+DWORD guest_timeval_to_ms(const void* value) {
+    int64_t parts[2] = {0, 0};
+    memcpy(parts, value, sizeof(parts));
+    long long ms = parts[0] * 1000LL + parts[1] / 1000;
+    if (ms < 0) ms = 0;
+    if (ms > 0x7FFFFFFFLL) ms = 0x7FFFFFFFLL;  // DWORD, and INFINITE is reserved
+    return static_cast<DWORD>(ms);
+}
+
+// Winsock DWORD milliseconds -> bionic timeval (16 bytes).
+void ms_to_guest_timeval(DWORD ms, void* out) {
+    auto* parts = static_cast<int64_t*>(out);
+    parts[0] = ms / 1000;
+    parts[1] = static_cast<int64_t>(ms % 1000) * 1000;
 }
 
 // ARGENT (2026-12-04): the peer of a socket call, in a readable form.
@@ -527,20 +651,108 @@ SHIM_SYSV int api_getpeername(int fd, void* address, uint32_t* length) {
 
 SHIM_SYSV int api_getsockopt(int fd, int level, int option, void* value, uint32_t* length) {
     ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    // §110: translate the guest's level/option numbers (§103 defect: an
+    // untranslated SOL_SOCKET=1 made every option fail with err=10022).
+    const int host_level = host_sock_level(level);
+    const int host_option = host_sock_option(level, option);
+    const bool timeo = guest_sockopt_is_timeo(level, option);
+    const bool want_error = level == kGuestSolSocket && option == 4 /* SO_ERROR */;
+    // SO_RCVTIMEO/SO_SNDTIMEO: Winsock returns a DWORD of milliseconds, the
+    // guest expects a 16-byte bionic timeval, so read into a scratch DWORD.
+    DWORD timeout_ms = 0;
+    void* host_value = value;
     int length_int = length ? static_cast<int>(*length) : 0;
-    if (::getsockopt(socket_of(fd), level, option, static_cast<char*>(value),
-                     length ? &length_int : nullptr)) {
-        set_errno_from_wsa(WSAGetLastError());
+    int host_length = length_int;
+    if (timeo && value) {
+        host_value = &timeout_ms;
+        host_length = sizeof(timeout_ms);
+    } else if (value && length && *length >= 1) {
+        // §106: some Winsock options are returned as a 1-byte BOOL (e.g.
+        // IPV6_V6ONLY) while the guest reads a 4-byte int, so the tail bytes
+        // of the caller's buffer would stay stale.  Zero the scalar prefix;
+        // options with a real struct (linger, ip_mreq) are overwritten by
+        // the host call anyway.
+        memset(value, 0, *length < 4 ? *length : 4);
+    }
+    const int result = ::getsockopt(socket_of(fd), host_level, host_option,
+                                    static_cast<char*>(host_value),
+                                    length ? &host_length : nullptr);
+    const int wsa = result ? WSAGetLastError() : 0;
+    if (g_net_trace.enabled) {
+        ++g_net_trace.getsockopts;
+        if (result) ++g_net_trace.sockopt_fail;
+        ++g_net_trace.ops;
+        fprintf(stderr, "[net-trace] getsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
+                fd, level, option, result, wsa, caller);
+        fflush(stderr);
+    }
+    if (result) {
+        set_errno_from_wsa(wsa);
         return -1;
     }
-    if (length) *length = static_cast<uint32_t>(length_int);
+    if (timeo && value && length) {
+        // Write the bionic timeval back, honouring the caller's buffer size.
+        const uint32_t room = *length;
+        const uint32_t written = room < 16 ? room : 16;
+        char converted[16] = {0};
+        ms_to_guest_timeval(timeout_ms, converted);
+        memcpy(value, converted, written);
+        *length = written;
+    } else if (want_error && value && host_length >= 4) {
+        // SO_ERROR carries a WSA code; the guest reads a Linux errno.
+        int wsa_error = 0;
+        memcpy(&wsa_error, value, sizeof(wsa_error));
+        const int guest_error = guest_errno_from_wsa(wsa_error);
+        memcpy(value, &guest_error, sizeof(guest_error));
+        if (length) *length = static_cast<uint32_t>(host_length);
+    } else if (length) {
+        // §110: some Windows boolean options write only 1 byte and report
+        // optlen=1 (measured on IPV6_V6ONLY: getsockopt writes a single 0x01
+        // and len=1), while Linux writes the full 4-byte integer.  Zero-extend
+        // the short write so an int read-back is valid (the guest's bytes
+        // above the written prefix are stale otherwise: a -1 sentinel reads
+        // back as 0xFFFFFF01 = -255).
+        if (value && host_length > 0 && host_length < 4 && length_int >= 4) {
+            memset(static_cast<char*>(value) + host_length, 0,
+                   static_cast<size_t>(4 - host_length));
+            host_length = 4;
+        }
+        *length = static_cast<uint32_t>(host_length);
+    }
     return 0;
 }
 
 SHIM_SYSV int api_setsockopt(int fd, int level, int option, const void* value, uint32_t length) {
     ensure_wsa();
-    if (::setsockopt(socket_of(fd), level, option, static_cast<const char*>(value), length)) {
-        set_errno_from_wsa(WSAGetLastError());
+    const void* caller = SHIM_CALLER_ADDRESS();
+    // §110: translate the guest's level/option numbers (§103 defect).
+    const int host_level = host_sock_level(level);
+    const int host_option = host_sock_option(level, option);
+    // SO_RCVTIMEO/SO_SNDTIMEO: the guest passes a 16-byte bionic timeval,
+    // Winsock takes a DWORD of milliseconds.
+    DWORD timeout_ms = 0;
+    const char* host_value = static_cast<const char*>(value);
+    int host_length = static_cast<int>(length);
+    if (guest_sockopt_is_timeo(level, option) && value && length >= 16) {
+        timeout_ms = guest_timeval_to_ms(value);
+        host_value = reinterpret_cast<const char*>(&timeout_ms);
+        host_length = sizeof(timeout_ms);
+    }
+    const int result = ::setsockopt(socket_of(fd), host_level, host_option,
+                                    host_value, host_length);
+    const int wsa = result ? WSAGetLastError() : 0;
+    if (g_net_trace.enabled) {
+        ++g_net_trace.setsockopts;
+        if (result) ++g_net_trace.sockopt_fail;
+        ++g_net_trace.ops;
+        g_net_trace.announce(1024u, "setsockopt");
+        fprintf(stderr, "[net-trace] setsockopt(fd=%d level=%d opt=%d) -> %d err=%d caller=%p\n",
+                fd, level, option, result, wsa, caller);
+        fflush(stderr);
+    }
+    if (result) {
+        set_errno_from_wsa(wsa);
         return -1;
     }
     return 0;

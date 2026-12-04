@@ -31,6 +31,13 @@
 //      checks that family 10 is what crosses into the shim and what the
 //      guest sees written back - and that the shim never modifies the
 //      caller's sockaddr on the way in.
+//   9. the sockopt level/option translation (ARGENT 2026-12-04, §106 fix of
+//      the §103 defect): bionic's SOL_SOCKET is 1 and Winsock's is 0xffff,
+//      so every SOL_SOCKET option used to fail with WSAENOPROTOOPT (10042)
+//      and the calls were invisible to net-trace.  The section drives
+//      setsockopt/getsockopt with bionic constants (SO_REUSEADDR, SO_RCVBUF,
+//      SO_TYPE, SO_ERROR, SO_RCVTIMEO as a 16-byte timeval, IP_TTL,
+//      IPV6_V6ONLY) and checks they succeed and read back correctly.
 //
 // IMPORTANT (ABI): every shim entry point is compiled with
 // __attribute__((sysv_abi)) (libc-shim/win32/abi.h) because the guest is an
@@ -81,6 +88,8 @@ using close_fn = int (SHIM_SYSV*)(int fd);
 using connect_fn = int (SHIM_SYSV*)(int fd, const sockaddr* address, uint32_t length);
 using getpeername_fn = int (SHIM_SYSV*)(int fd, sockaddr* address, uint32_t* length);
 using inet_pton_fn = int (SHIM_SYSV*)(int family, const char* text, void* destination);
+using setsockopt_fn = int (SHIM_SYSV*)(int fd, int level, int option, const void* value, uint32_t length);
+using getsockopt_fn = int (SHIM_SYSV*)(int fd, int level, int option, void* value, uint32_t* length);
 
 int failures = 0;
 
@@ -105,6 +114,8 @@ int main() {
     connect_fn shim_connect = nullptr;
     getpeername_fn shim_getpeername = nullptr;
     inet_pton_fn shim_inet_pton = nullptr;
+    setsockopt_fn shim_setsockopt = nullptr;
+    getsockopt_fn shim_getsockopt = nullptr;
     for (const auto& symbol : shim::get_shimmed_symbols()) {
         if (std::strcmp(symbol.name, "socket") == 0) shim_socket = reinterpret_cast<socket_fn>(symbol.value);
         if (std::strcmp(symbol.name, "bind") == 0) shim_bind = reinterpret_cast<bind_fn>(symbol.value);
@@ -115,6 +126,8 @@ int main() {
         if (std::strcmp(symbol.name, "connect") == 0) shim_connect = reinterpret_cast<connect_fn>(symbol.value);
         if (std::strcmp(symbol.name, "getpeername") == 0) shim_getpeername = reinterpret_cast<getpeername_fn>(symbol.value);
         if (std::strcmp(symbol.name, "inet_pton") == 0) shim_inet_pton = reinterpret_cast<inet_pton_fn>(symbol.value);
+        if (std::strcmp(symbol.name, "setsockopt") == 0) shim_setsockopt = reinterpret_cast<setsockopt_fn>(symbol.value);
+        if (std::strcmp(symbol.name, "getsockopt") == 0) shim_getsockopt = reinterpret_cast<getsockopt_fn>(symbol.value);
     }
     check(shim_socket != nullptr, "the shim publishes socket");
     check(shim_bind != nullptr, "the shim publishes bind");
@@ -337,6 +350,88 @@ int main() {
         shim_close(v6_tx);
     } else {
         check(false, "the shim publishes connect/getpeername/inet_pton (v6 section skipped)");
+    }
+
+    // ---- 8. sockopt level/option translation (§106, §103 defect) ---------
+    // bionic numbers SOL_SOCKET=1 and its options differently from Winsock
+    // (SOL_SOCKET=0xffff, SO_ERROR 4 vs 0x1007, SO_RCVTIMEO 20 vs 0x1006...),
+    // so before the fix every SOL_SOCKET option failed with err=10042/10022
+    // and the calls were invisible to net-trace.  All constants below are
+    // the guest's (bionic) values.
+    if (shim_setsockopt && shim_getsockopt) {
+        constexpr int kSolSocket = 1;      // bionic SOL_SOCKET (Winsock 0xffff)
+        constexpr int kSoReuseaddr = 2;    // Winsock 4
+        constexpr int kSoType = 3;         // Winsock 0x1008
+        constexpr int kSoError = 4;        // Winsock 0x1007
+        constexpr int kSoRcvbuf = 8;       // Winsock 0x1002
+        constexpr int kSoRcvtimeo = 20;    // Winsock 0x1006
+        constexpr int kIpProtoIp = 0;      // IPPROTO_IP, same on both sides
+        constexpr int kIpTtl = 2;          // bionic IP_TTL (Winsock 4)
+        constexpr int kIpProtoIpv6 = 41;   // IPPROTO_IPV6, same on both sides
+        constexpr int kIpv6V6only = 26;    // bionic IPV6_V6ONLY (Winsock 27)
+
+        int one = 1;
+        check(shim_setsockopt(rx, kSolSocket, kSoReuseaddr, &one, sizeof(one)) == 0,
+              "setsockopt(SOL_SOCKET=1, SO_REUSEADDR=2) succeeds (was err 10042, §103)");
+        int bufsize = 65536;
+        check(shim_setsockopt(rx, kSolSocket, kSoRcvbuf, &bufsize, sizeof(bufsize)) == 0,
+              "setsockopt(SOL_SOCKET, SO_RCVBUF=8) succeeds");
+        uint32_t out_length = sizeof(int);
+        int out = -1;
+        check(shim_getsockopt(rx, kSolSocket, kSoRcvbuf, &out, &out_length) == 0 && out >= bufsize,
+              "getsockopt(SOL_SOCKET, SO_RCVBUF) reads the buffer size back");
+        out_length = sizeof(int);
+        out = -1;
+        check(shim_getsockopt(rx, kSolSocket, kSoType, &out, &out_length) == 0 && out == SOCK_DGRAM,
+              "getsockopt(SOL_SOCKET, SO_TYPE=3) reports SOCK_DGRAM");
+        out_length = sizeof(int);
+        out = -1;
+        check(shim_getsockopt(rx, kSolSocket, kSoError, &out, &out_length) == 0 && out == 0,
+              "getsockopt(SOL_SOCKET, SO_ERROR=4) succeeds, value 0 in Linux numbering");
+
+        // SO_RCVTIMEO: the guest passes a 16-byte bionic timeval
+        // { int64 tv_sec; int64 tv_usec }; Winsock takes DWORD milliseconds.
+        int64_t timeo[2] = {1, 500000};  // 1.5 s
+        check(shim_setsockopt(rx, kSolSocket, kSoRcvtimeo, timeo, sizeof(timeo)) == 0,
+              "setsockopt(SOL_SOCKET, SO_RCVTIMEO=20, timeval{1,500000}) succeeds");
+        int64_t timeo_out[2] = {-1, -1};
+        uint32_t timeo_length = sizeof(timeo_out);
+        check(shim_getsockopt(rx, kSolSocket, kSoRcvtimeo, timeo_out, &timeo_length) == 0 &&
+                  timeo_length == sizeof(timeo_out) && timeo_out[0] == 1 && timeo_out[1] == 500000,
+              "getsockopt(SO_RCVTIMEO) writes the bionic timeval 1.5 s back");
+
+        // IPPROTO_IP level: IP_TTL is 2 in bionic, 4 in Winsock.
+        int ttl = 64;
+        check(shim_setsockopt(rx, kIpProtoIp, kIpTtl, &ttl, sizeof(ttl)) == 0,
+              "setsockopt(IPPROTO_IP=0, IP_TTL=2) succeeds");
+        out_length = sizeof(int);
+        out = -1;
+        check(shim_getsockopt(rx, kIpProtoIp, kIpTtl, &out, &out_length) == 0 && out == ttl,
+              "getsockopt(IPPROTO_IP, IP_TTL) reads 64 back");
+
+        // An unknown option still fails (pass-through unchanged).
+        check(shim_setsockopt(rx, kSolSocket, 0x7777, &one, sizeof(one)) == -1,
+              "an unknown SOL_SOCKET option is still rejected (-1)");
+
+        // IPV6_V6ONLY on a v6 socket: 26 in bionic, 27 in Winsock.
+        const int v6o = shim_socket(kGuestAfInet6, SOCK_DGRAM, 0);
+        check(v6o >= 0, "socket(AF_INET6=10) opens for the V6ONLY check");
+        if (v6o >= 0) {
+            check(shim_setsockopt(v6o, kIpProtoIpv6, kIpv6V6only, &one, sizeof(one)) == 0,
+                  "setsockopt(IPPROTO_IPV6=41, IPV6_V6ONLY=26) succeeds");
+            out_length = sizeof(int);
+            out = -1;
+            // Windows may normalise the read-back value (dual-mode sockets),
+            // so the check is that the translated call succeeds and returns a
+            // boolean, not a specific one.
+            check(shim_getsockopt(v6o, kIpProtoIpv6, kIpv6V6only, &out, &out_length) == 0 &&
+                      (out == 0 || out == 1),
+                  "getsockopt(IPV6_V6ONLY) succeeds and returns a boolean");
+            fprintf(stderr, "  IPV6_V6ONLY read-back = %d\n", out);
+            shim_close(v6o);
+        }
+    } else {
+        check(false, "the shim publishes setsockopt/getsockopt (sockopt section skipped)");
     }
 
     shim_close(rx);
