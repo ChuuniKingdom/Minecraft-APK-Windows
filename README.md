@@ -87,7 +87,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   が出る main menu から Play を押すと sign-in（Failed to login / Mooshroom）で停止しプレイ不可。**(B)**
   「Get started / Open main menu」が出る画面から開始すると **sign-in なしで実際にプレイできる**（ユーザー確認）。
   ⇒ sign-in 経路の blocker は #30 だが、(B) は token 無しでも進むので、次は (A) と (B) の差分（到達画面・account/profile/local state）を切り分ける。
-- **VOLTA2 殿の独立検証（2026-12-02 15:2x JST）**: 公開 zip を GitHub API から download し、展開後の exe（sha256 `3d6421a380b3afabf5251d009aea17ba7080a3d5779d06f5a4e79f363a7467f5`）を acceptance harness（`-Method print`、75 秒上限）で実行 -> **A1〜A6 全て PASS**（draw 88,000 / present 4,200 / **入力への反応 post-input diff 88.4%** / 生存 75 秒 / **access violation 0 件** / **stack-canary smash 0 件** / 実 guest abort 0 / `fsFaults=0` / CoHTML license OK）。画面は **Minecraft の 3D world**（progress bar 39% ではない）。証拠として print capture を release asset **`verification-world-screen-2026-12-02.png`** に添付。
+- **VOLTA2 殿の独立検証（2026-12-02 15:2x JST）**: 公開 zip を GitHub API から download し、展開後の exe（sha256 `3d6421a380b3afabf5251d009aea17ba7080a3d5779d06f5a4e79f363a7467f5`）を acceptance harness（`-Method print`、75 秒上限）で実行 -> **A1〜A6 全て PASS**（draw 88,000 / present 4,200 / **入力への反応 post-input diff 88.4%** / 生存 75 秒 / **access violation 0 件** / **stack-canary smash 0 件** / 実 guest abort 0 / `fsFaults=0` / CoHTML license OK）。画面は **Minecraft の 3D world**（progress bar 39% ではない）。証拠の print capture は **2026-12-04 の公開準備時にこの release から削除済み**（Mojang 由来の画面著作物を含むため。画像に個人の識別子はありません）。
   - 別の独立 build（origin/main `7bdba5a` + worktree / exe sha256 `855a1bd5...`）でも同結論（A1〜A6 PASS / draw 100,000 / present 5,200 / diff 86.4% / 生存 90 秒 / AV 0 / canary smash 0）。
   - 39% 停止の真因: (1) `api_setjmp` が 88 byte の bionic `jmp_buf` に 104 byte を書いて guest の stack canary を潰していた（-> guest 自身の stack check 失敗で exit 134。commit `7bdba5a`）(2) JNI SysV 可変長 walker の `L` 取り違えと起動経路の JNI 契約の穴（snapshot `49909b2`）。
   - 留保: 公開 zip の exe は shared worktree ビルドのため **tag からの bit 再現性は未担保**（同一ソースの別ビルドで sha256 が異なる）。また `fsFaults=0` は下限値（印字行が 0 件というだけ）で、storm 消滅の証明には verbose run での再計測が必要。
@@ -125,8 +125,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   - 検証: **この zip を展開してから実行**して `acc-cinder-alpha3-asset.*`
     （A1–A6 **PASS**、A4 post-input diff **88.9%**、draws 74000 / presents 2400、`fsFaults=0`、
     AV 0 件 / canary smash 0 件、ウィンドウ `Minecraft` 736x519）
-  - 添付の証跡: `verification-main-menu-play-settings-marketplace-signin.png`（main menu）/
-    `verification-signin-connecting-dialog.png`（`Microsoft account / Connecting...`）
+  - 添付の証跡: 画面キャプチャ 2 枚（main menu / `Microsoft account / Connecting...`）は
+    **2026-12-04 の公開準備時にこの release から削除済み**（Mojang 由来の画面著作物を含むため）。
+    観測内容自体に個人の識別子はありません。数値の証跡は上記 acceptance 実測値参照。
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
 - **推奨: `v0.1.0-alpha7`**（tag `v0.1.0-alpha7`、origin/main `6bc7850` からの release ビルド —
   **サインインのリダイレクトが自動でクライアントに戻ります**（Windows の `ms-xal-…://` プロトコルハンドラを
@@ -642,8 +643,7 @@ if (xalInitialize != nullptr) {
 
 ### GitHub リポジトリ
 
-- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**private repo**。clone には
-  認証情報が必要です。匿名 clone は不可で、認証なし API は 404 を返します）
+- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**public repo**。匿名 clone・認証なし API が使えます）
 - 調整記録は issue 台帳に集約:
   `#19`（P0 / CoHTML license 検証失敗 → null 参照。**真因は port 側 fake-jni の
   static/instance 登録ミス、commit `f70ec8c` で修正済み**（A6 = PASS、`nullDeref` = 0 件。
@@ -673,14 +673,12 @@ if (xalInitialize != nullptr) {
 **手作業でのファイルコピーは一切不要**（fetch スクリプトと移植 patch は
 どちらも Git に追跡されているため、clone 直後の状態で成立します）。
 
-> **clone には認証が必要です。** 本 repo は **private** です
-> （2026-12-01 07:1x JST 実測: 認証なし API は 404、credential helper を無効化した
-> 匿名 clone は exit 128）。clone は認証情報つきで行ってください
-> （PAT / SSH key / credential helper のいずれか）。
+> **clone に認証は必要ありません。** 本 repo は **public** です（2026-12-04 に公開へ変更）。
+> 匿名 clone・認証なし API アクセスがそのまま通ります。
 
 | 項目 | 実測（2026-12-01 18:31 JST / origin `f1cb692` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
 |---|---|
-| clone | ✅ 成功（`git clone --depth 1`、**認証つき**。匿名 clone は不可）。HEAD = `f1cb69276f4031185f70c95b422f877c8c2bd416` |
+| clone | ✅ 成功（`git clone --depth 1`）。HEAD = `f1cb69276f4031185f70c95b422f877c8c2bd416` |
 | 追跡ファイル | **9,221 件**（`emulator-dev/` 配下 8,614） |
 | gitlink（submodule） | **0 件** |
 | `baron` / `fake-jni` の追跡 | **0 件**（clone に含まれない） |
