@@ -260,7 +260,7 @@ harness の "FIRST FAILURE" をそのまま「guest の停止点」と読むと�
 | #13 | P3 | workspace 整理（VOLTA N1）— **人手確認待ち・保留** | 各 owner |
 | #15 | — | **closed (completed)** — SQLite DB は WAL で開き `3850`/`CANTOPEN` は消えた（VOLTA2 殿 / PHOENIX 殿の実測） | — |
 | **#30** | **P1** | **アカウント経路（human MSA ログイン 1 本）**。port 側チェーンは **sisu 200 → ブラウザ → protocol handler（`ms-xal-…://` HKCU 登録）→ inbox → ダイアログ自動受理 → `urlOperationSucceeded` → `login.live.com/oauth20_token.srf` POST** まで実測済み（#32 の §60/§62/§69）。★**残るのは人間の実 MSA ログインだけ**（実 credential の自動投入はしない＝チーム方針）。★**既知の詰まり**: `HasSignInDisplayClaims=false` / Utoken 無しの状態では、**サインイン成功後も main menu はアカウント wikipedia されない**（→ #32 の残件 4 へ相连） | **human 1 本**（host 側は完了）／guest account attach は #32 残件 |
-| **#32** | **P1** | **「(A) のボタンが無反応」は反証済み**（§95、2026-12-04）。**物理クリック 1 回**で独立 2 run が別画面へ遷移: ①**PLAY 画面（world 一覧）**＝ `Create new world` ＋ 既存 world「My World / Survival」、②**Dressing Room（character picker）モーダル**＝「Meet the characters」。★旧「無反応」の主因は **harness の偽陽性 2 件**（§5.4）だった。★残件: ①`HasSignInDisplayClaims=false` で sign-in 後もメニューにアカウントが attach されない ②client→guest の座標変換に縦ズレ ③`b1-btn-signin` の 1 run だけ `client exited code=1`（**再現せず**＝flaky 扱い） | client lane（account attach）／harness lane（座標） |
+| **#32** | **P1** | **「(A) のボタンが無反応」は反証済み**（§SECNUM、2026-12-04）。**物理クリック 1 回**で独立 2 run が別画面へ遷移: ①**PLAY 画面（world 一覧）**＝ `Create new world` ＋ 既存 world「My World / Survival」、②**Dressing Room（character picker）モーダル**＝「Meet the characters」。★旧「無反応」の主因は **harness の偽陽性 2 件**（§5.4）だった。★残件: ①`HasSignInDisplayClaims=false` で sign-in 後もメニューにアカウントが attach されない ②client→guest の座標変換に縦ズレ ③`b1-btn-signin` の 1 run だけ `client exited code=1`（**再現せず**＝flaky 扱い） | client lane（account attach）／harness lane（座標） |
 
 ### 5.1 P0 / P1 の実装状況（2026-12-01 10:28 JST 時点）
 

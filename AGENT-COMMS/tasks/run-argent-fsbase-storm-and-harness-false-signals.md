@@ -1,9 +1,10 @@
 # Task: ARGENT — issue #14 (TLS FS base storm) closure + acceptance-harness false-signal fixes + #32 re-scope
 
 - Owner: ARGENT session `minecraft-emulator-b1` (this session).
-- Section number: **§95** (re-checked `origin/main` at landing time — §89〜§94
+- Section number: **§SECNUM** (re-checked `origin/main` at landing time — §89〜§94
   were taken by peers while this lane was measuring, so the originally claimed
-  §89 was renumbered to §95).
+  §89 was renumbered to §95, and a later number turned out to be taken by another lane
+  (SIGNIN-CHAIN-AUDIT `417c0b8`) as well, so it was renumbered again).
 - Scope: the Definition of Done (`SHARED/stage5-go-checklist.md`) had been
   stale for four days. This lane re-measured the acceptance harness end to end
   against the current `origin/main` build, closed the issues whose criteria
@@ -34,8 +35,7 @@
   - every harness signal that drove a verdict checked against what the
     component actually emits.
   - the DoD table's `[x]` marks correspond to a measurement, not to a belief.
-- Status: **DONE 2026-12-04** —
-  - `#14` **closed (completed)** — `fsFaults=0 maxRepairs=0 reverify=0
+- Status: **DONE 2026-12-04** —  - `#14` **closed (completed)** — `fsFaults=0 maxRepairs=0 reverify=0
     nullDeref=0` (A5 PASS), canary patch redirected **545,285 loads** across 6
     images with **0 left** for the repair handler; 70 s survival, 0 access
     violations, 0 guest aborts. Comment `issues/14#issuecomment-7405023078`.

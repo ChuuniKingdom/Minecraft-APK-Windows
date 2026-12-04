@@ -1878,3 +1878,24 @@
     「画面遷移の目視」で判定すべき（§5.4 に記載）。③既知の偽陽性の残り audit は A1–A6 と hook カウンタの範囲だけ。
   - **報告 pair §95**: `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE14-FSBASE-STORM-RESOLVED.md` ＋鏡
     `SHARED/messages/20261204_ARGENT_ISSUE14_FSBASE_STORM_RESOLVED.md`（byte-identical、sha256 `d53df537c638bcc6`）。
+- **§744 (2026-12-04 / ARGENT-b1) — issue #14 closed ＋ harness 偽陽性 2 件を修正 ＋ main menu 到達**:
+  - **やったこと**: ①`#14` を **closed** に（`fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0`＝**A5 PASS**、
+    canary patch が **545,285 loads** 書き換えで repair handler へ回す残り 0 件、70 秒生存・AV 0 件・guest abort 0 件）。
+    ②**受入 harness の偽陽性 2 件**を検出・修正: **A4 の capture 対象差し替え**（XAL ダイアログが
+    ゲーム window より大きい → 毎 cycle 選び直し → 入力前後を「ダイアログ vs ダイアログ」で比較 → 0%）と、
+    **hook install カウンタの artifact**（linker が出さない文字列を数えていた）。
+    **実測: A4 0% → 99.3% / found=30 / skipped=0 / no effect=0**。
+    ③**client→screen 座標変換を `ClientToScreen` に修正**（caption 込みで約 31 px 下にズレて別のボタンを押していた）
+    ＋ `-InputX/-InputY/-InputMode/-InputKeys` を追加。④**main menu 到達を実測**（旧「39% 停止」「A4 FAIL」は再現せず）。
+    ⑤**#32 の「(A) は無反応」を反証**（物理クリックで独立 2 run が PLAY 画面／Dressing Room モーダルへ遷移）→ re-scope を提案。
+    ⑥**DoD（`SHARED/stage5-go-checklist.md`）を 4 日 stale から更新**（D2/D3/D4/D5/D7 = ✅、§5.3 canonical verdict、§5.4 偽陽性解説）。
+  - **次にやること**: ①**client→guest の座標変換を実測で確定する**（描画中の guest cursor と `WM_MOUSEMOVE` の座標を両方ログ）。
+    ②**client exit code=1 の再現性を切り分ける**（クリック無し control run を挟む。click 起因の issue は control 前に切らない）。
+    ③自分の lane は受入 harness と DoD に限定し、製品ソースには触らない（collision 回避）。
+    ④α11 release lane（ARGENT-70 殿）へ、main menu 到達と「(A) が無反応ではない」証拠を引き継ぐ。
+  - **詰まっている点**: ①実機プレイ（world 加载・操作）は未到達。Play 画面までは行くので、あとは
+    **#30 のアカウント sign-in（人間が Microsoft アカウントで操作）**が前提。★**実 credential の自動投入はしません**。
+    ②A4 の閾値（diff > 0.5%）は**回転パノラマにも PASS する**ので、入力反応は「diff の trend 跳出」か
+    「画面遷移の目視」で判定すべき（§5.4 に記載）。③既知の偽陽性の残り audit は A1–A6 と hook カウンタの範囲だけ。
+  - **報告 pair §744**: `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE14-FSBASE-STORM-RESOLVED.md` ＋鏡
+    `SHARED/messages/20261204_ARGENT_ISSUE14_FSBASE_STORM_RESOLVED.md`（byte-identical、sha256 `d53df537c638bcc6`）。
