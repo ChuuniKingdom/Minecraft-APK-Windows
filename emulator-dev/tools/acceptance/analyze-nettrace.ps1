@@ -83,10 +83,16 @@ Write-Host ("[6] guest abort lines={0}  access violation lines={1}" -f $ab, $av)
 foreach ($m in ($lines | Select-String -SimpleMatch '[net-trace] first call:')) { Write-Host ("[7] {0}" -f $m.Line.Trim()) }
 foreach ($m in ($lines | Select-String 'socket=\d+ \(fail=')) { Write-Host ("[7] SUMMARY: {0}" -f $m.Line.Trim()) }
 
-# --- 8. FAILED error histogram ----------------------------------------------
+# --- 8. FAILED error histogram (incl. §110 sockopt per-call lines) ----------
 $errs = @{}
 foreach ($m in ($lines | Select-String 'FAILED err=(\d+)')) { $e = $m.Matches[0].Groups[1].Value; if ($errs.ContainsKey($e)) { $errs[$e]++ } else { $errs[$e] = 1 } }
-if ($errs.Count) { Write-Host ("[8] FAILED err histogram: {0}" -f (($errs.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "err=$($_.Key) x$($_.Value)" }) -join '  ')) }
+$soFail = 0
+foreach ($m in ($lines | Select-String 'sockopt\(fd=\d+ level=\d+ opt=\d+\) -> -1 err=(\d+)')) {
+    $e = $m.Matches[0].Groups[1].Value
+    $soFail++
+    if ($errs.ContainsKey($e)) { $errs[$e]++ } else { $errs[$e] = 1 }
+}
+if ($errs.Count) { Write-Host ("[8] FAILED err histogram (sockopt per-call incl.): {0}" -f (($errs.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "err=$($_.Key) x$($_.Value)" }) -join '  ')) }
 
 # --- 9. tail for context ------------------------------------------------------
 Write-Host "[9] last 12 lines:"
