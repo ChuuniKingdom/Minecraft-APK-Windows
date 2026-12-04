@@ -8,6 +8,7 @@
 #include "guest_futex.h"
 #include "guest_msg_abi.h"
 #include "guest_tcb.h"
+#include "socket_io.h"
 #include "syscall_census.h"
 #include "wait_trace.h"
 #include "path_rewrite.h"
@@ -923,6 +924,16 @@ SHIM_SYSV int api_ioctl(int fd, unsigned long long request, void* argument) {
     if (request == dev_random::kRndGetEntropy && argument && dev_random::is_random_device(fd)) {
         *static_cast<int*>(argument) = 128;
         return 0;
+    }
+    // ARGENT 2026-12-04: FIONREAD on a socket.
+    //
+    // The guest asks how many bytes are waiting on its UDP socket before it
+    // reads the datagram - that is the pattern the multiplayer transport
+    // uses to pick up the answers to its service probes.  Linux answers the
+    // count; ENOTTY made the guest treat the socket as broken.
+    if (request == 0x541b && argument) {
+        if (guest_fd_is_socket(fd))
+            return guest_socket_pending(fd, static_cast<unsigned long*>(argument));
     }
     errno = ENOTTY;
     return -1;

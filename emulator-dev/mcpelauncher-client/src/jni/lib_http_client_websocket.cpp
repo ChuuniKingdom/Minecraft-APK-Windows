@@ -45,8 +45,39 @@ HttpClientWebSocket::HttpClientWebSocket(FakeJni::JLong owner) {
     HttpClientWebSocket::owner = owner;
 
 #ifdef ENABLE_WEBSOCKETS
+    // The libcurl global state has to exist before the first easy handle is
+    // created, and the guest opens its first websocket (the Xbox Live RTA
+    // channel) before it makes any HTTP request.
+    static std::once_flag curlInitFlag;
+    std::call_once(curlInitFlag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
+
     curl = curl_easy_init();
     curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
+
+    // ARGENT (2026-12-04): TLS trust for the websocket handle.
+    //
+    // The HTTP request path points libcurl at the CA bundle that ships next
+    // to the executable (see HttpClientRequest's constructor), but this
+    // handle was created without it.  The shipped libcurl is the MSYS2
+    // OpenSSL build: without CURLOPT_CAINFO it falls back to a CA path that
+    // does not exist in the release layout, and every websocket then failed
+    // with CURLE_SSL_CACERT_BADFILE (77) "Problem with the SSL CA cert
+    // (path? access rights?)" before a single byte was exchanged.
+    //
+    // That killed the two websockets the multiplayer session needs:
+    //   wss://signaling-*.minecraft-services.net/ws/v1.0/messaging/connect
+    //   wss://rta.xboxlive.com/connect
+    // so the session could never be established and the client reported
+    // "Multiplayer Connection Failed".
+    std::string caBundle = FindCaBundlePath();
+    if(!caBundle.empty()) {
+        curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle.c_str());
+    }
+    // A handshake that never completes must not hold the thread forever.
+    // There is no overall timeout here: the websocket stays open for as long
+    // as the guest keeps it.
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 #endif
 
     jvm = (void*)&FakeJni::JniEnvContext().getJniEnv().getVM();
