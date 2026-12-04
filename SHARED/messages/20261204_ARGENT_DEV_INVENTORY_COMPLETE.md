@@ -47,7 +47,14 @@ libc++_shared / libfmod / libpairipcore）は **`/dev` 参照ゼロ**。
 
 ## 次にやること
 
-- issue #6（host libfmod 提供）が起動時例外 3 件のうち 1 件の正体 — P2 のまま。
+- ~~issue #6（host libfmod 提供）が起動時例外 3 件のうち 1 件の正体 — P2 のまま。~~
+  **訂正 (2026-12-04 20:05 JST)**: issue #6 は**同日 16:03 JST に close (completed) 済み**
+  （執筆時に再確認漏れ）。`loadFMod()` が `PathHelper::findGameFile()` を使うように
+  なり（commit `16e179c`）、本文の「Failed to find data file」は消滅。残る
+  `[FMOD] Failed to load host libfmod: 'Failed to load fmod', use pulseaudio/sdl3
+  backend` は **by design**（Windows には FMOD の SysV shim が無く skip される＝
+  host audio は将来の別 issue の機能要望）。guest 側 `libfmod.so` は LYRA 殿の
+  `_ZdlPv` provider bridge で動作済み（FMOD hooks 装着済み）。
 - alpha11 publish 後、`MCPELAUNCHER_NET_TRACE=1` の短窓 run で guest の
   multiplayer socket 要求の実測（claim は tasks ファイルで取ってから）。
 
