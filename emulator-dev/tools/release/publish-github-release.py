@@ -107,7 +107,16 @@ class GitHub:
         return payload
 
     def find_release_by_tag(self, tag):
-        payload = self.api("GET", "/releases/tags/" + tag)
+        # A first-time publish legitimately gets HTTP 404 here (no release for
+        # the tag yet), so this lookup must not go through api(), which exits
+        # on any status >= 400.  Any non-200 means "no existing release".
+        status, payload = self.request(
+            "GET",
+            "https://api.github.com/repos/%s/%s/releases/tags/%s"
+            % (self.owner, self.repo, tag),
+        )
+        if status != 200:
+            return None
         try:
             return json.loads(payload.decode("utf-8"))
         except ValueError:
