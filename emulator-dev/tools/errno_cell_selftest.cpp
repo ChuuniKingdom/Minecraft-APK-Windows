@@ -72,6 +72,14 @@ ErrnoFn resolveGuestErrno() {
     return nullptr;
 }
 
+// MinGW's strerror hands out a pointer into a static buffer, so the text has
+// to be copied before the next call overwrites it.
+void copyMessage(char* out, size_t size, int code) {
+    const char* text = strerror(code);
+    std::strncpy(out, text, size - 1);
+    out[size - 1] = '\0';
+}
+
 }  // namespace
 
 // The other symbol groups of the shim are not part of this test.  They are
@@ -160,19 +168,68 @@ int main() {
     check(ge::from_host(0) == 0, "no error stays no error");
 
     // --- D. strerror has to be given a host number (issue #11, gap 1) -------
+    //
+    // MinGW's strerror returns a pointer into a static buffer, so every
+    // message is copied out before the next call overwrites it.
 
     errno = 110;
-    const char* direct = strerror(errno);
-    const char* converted = strerror(ge::to_host(errno));
+    char direct[128];
+    char converted[128];
+    char hostEtimedout[128];
+    copyMessage(direct, sizeof(direct), errno);
+    copyMessage(converted, sizeof(converted), ge::to_host(errno));
+    copyMessage(hostEtimedout, sizeof(hostEtimedout), ETIMEDOUT);
     printf("     strerror(110) = \"%s\"\n", direct);
     printf("     strerror(to_host(110)) = \"%s\"\n", converted);
     check(std::strcmp(direct, converted) != 0,
           "a Linux errno number makes the host's strerror report the wrong error");
-    check(std::strcmp(converted, strerror(ETIMEDOUT)) == 0,
+    check(std::strcmp(converted, hostEtimedout) == 0,
           "the converted errno gives the host's own ETIMEDOUT message");
+
+    errno = 38;  // ENOSYS on Linux
+    copyMessage(direct, sizeof(direct), errno);
+    copyMessage(converted, sizeof(converted), ge::to_host(errno));
+    printf("     strerror(38) = \"%s\"\n", direct);
+    printf("     strerror(to_host(38)) = \"%s\"\n", converted);
+    check(std::strcmp(direct, converted) != 0,
+          "ENOSYS also gets the wrong message without the conversion");
+
+    errno = 84;  // EILSEQ on Linux
+    copyMessage(direct, sizeof(direct), errno);
+    copyMessage(converted, sizeof(converted), ge::to_host(errno));
+    printf("     strerror(84) = \"%s\"\n", direct);
+    printf("     strerror(to_host(84)) = \"%s\"\n", converted);
+    check(std::strcmp(direct, converted) != 0,
+          "EILSEQ also gets the wrong message without the conversion");
+
+    // How many of the numbers the guest uses actually change their message
+    // when the number is translated first.  The host's table is indexed by the
+    // host's numbering, so a Linux number lands on a different entry.
+    const int guestCodes[] = {0, 1, 2, 4, 5, 9, 11, 12, 13, 14, 16, 22, 24, 32, 33,
+                               34, 35, 36, 37, 38, 39, 40, 42, 75, 84, 88, 95, 98,
+                               104, 110, 111, 113, 115, 125, 130, 131};
+    const int guestCodeCount = (int)(sizeof(guestCodes) / sizeof(guestCodes[0]));
+    int changed = 0;
+    for (int i = 0; i < guestCodeCount; ++i) {
+        char raw[128];
+        char mapped[128];
+        copyMessage(raw, sizeof(raw), guestCodes[i]);
+        copyMessage(mapped, sizeof(mapped), ge::to_host(guestCodes[i]));
+        if (std::strcmp(raw, mapped) != 0)
+            ++changed;
+    }
+    printf("     %d of %d Linux numbers change their message without the conversion\n",
+           changed, guestCodeCount);
+    check(changed * 2 > guestCodeCount,
+          "more than half of the guest's errno numbers need the conversion");
+
     errno = 0;
-    check(std::strcmp(strerror(ge::to_host(errno)), "Success") == 0,
-          "no error still reads as 'Success'");
+    copyMessage(direct, sizeof(direct), errno);
+    copyMessage(converted, sizeof(converted), ge::to_host(errno));
+    check(std::strcmp(direct, converted) == 0,
+          "no error still reads as the host's 'no error'");
+    check(std::strcmp(converted, "Invalid argument") != 0,
+          "no error is not turned into an error message");
 
     // --- E. divergence risk 1: the force-include vs the host CRT ------------
     //
