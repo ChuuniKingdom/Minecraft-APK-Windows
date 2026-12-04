@@ -192,6 +192,21 @@ SHIM_SYSV int api_open(const char* path, int android_flags, int mode) {
         trace_path("open", path, fd);
         return fd;
     }
+    // ARGENT 2026-12-04: the rest of the guest's /dev area.  /dev/null is
+    // referenced by libmaesdk and by bionic's libc_init_common; a literal
+    // open would go looking for a file called "dev\null" next to the
+    // executable (or worse, create one).  /dev/zero has no reference in this
+    // guest but is answered anyway (see dev_random.h).
+    if (dev_random::is_null_device_path(path)) {
+        int fd = dev_random::open_null_device();
+        trace_path("open", path, fd);
+        return fd;
+    }
+    if (dev_random::is_zero_device_path(path)) {
+        int fd = dev_random::open_zero_device();
+        trace_path("open", path, fd);
+        return fd;
+    }
     int flags = _O_BINARY | _O_NOINHERIT;
     switch (android_flags & 3) {
         case 0: flags |= _O_RDONLY; break;
@@ -226,9 +241,9 @@ SHIM_SYSV int api_close(int fd) {
     // ARGENT 2026-12-02: the opt-in pipe tracer forgets the descriptor too,
     // because the number can be reused for a different kind of handle.
     pipe_trace_close(fd);
-    // ARGENT 2026-12-03: the virtual random device is forgotten as well,
+    // ARGENT 2026-12-03: the virtual devices are forgotten as well,
     // because the descriptor number can be handed out again afterwards.
-    if (dev_random::is_random_device(fd)) dev_random::forget_random_device(fd);
+    if (dev_random::is_virtual_device(fd)) dev_random::forget_device(fd);
     return _close(fd);
 }
 
@@ -238,11 +253,25 @@ SHIM_SYSV intptr_t api_read(int fd, void* data, size_t size) {
     // the shim function: a helper's return address would point into the shim.
     const void* caller = SHIM_CALLER_ADDRESS();
     intptr_t result;
-    if (dev_random::is_random_device(fd)) {
-        // The device has no content: every read returns fresh entropy.
-        result = dev_random::fill_random(data, size);
-    } else {
-        result = _read(fd, data, static_cast<unsigned>(size));
+    switch (dev_random::device_kind(fd)) {
+        case dev_random::DeviceKind::Random:
+            // The device has no content: every read returns fresh entropy.
+            result = dev_random::fill_random(data, size);
+            break;
+        case dev_random::DeviceKind::Zero:
+            // ARGENT 2026-12-04: /dev/zero reads are an endless run of zero
+            // bytes.
+            result = dev_random::fill_zero(data, size);
+            break;
+        case dev_random::DeviceKind::Null:
+            // /dev/null reads report end of file, like Linux's does (the
+            // host "NUL" device would report the same thing, but the read
+            // goes through this hook for every registered kind).
+            result = 0;
+            break;
+        default:
+            result = _read(fd, data, static_cast<unsigned>(size));
+            break;
     }
     pipe_trace_io("read", fd, size, result, caller);
     return result;
@@ -259,17 +288,17 @@ SHIM_SYSV intptr_t api_write(int fd, const void* data, size_t size) {
 }
 
 SHIM_SYSV int64_t api_lseek(int fd, int64_t offset, int whence) {
-    // ARGENT 2026-12-03: the random device has no position.  Linux accepts
+    // ARGENT 2026-12-03: the virtual devices have no position.  Linux accepts
     // a seek on /dev/urandom and ignores it, and the guest's libc++ seeks
     // to the start of the device before it reads.
-    if (dev_random::is_random_device(fd)) return 0;
+    if (dev_random::is_virtual_device(fd)) return 0;
     return _lseeki64(fd, offset, whence);
 }
 
 SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
-    // ARGENT 2026-12-03: the random device has no file behind it, but the
-    // guest is allowed to stat it.
-    if (dev_random::is_random_device_path(path)) {
+    // ARGENT 2026-12-03: the virtual devices have no file behind them, but
+    // the guest is allowed to stat them.
+    if (dev_random::is_virtual_device_path(path)) {
         copy_random_device_stat(output);
         return 0;
     }
@@ -287,9 +316,9 @@ SHIM_SYSV int api_stat(const char* path, bionic_stat* output) {
 }
 
 SHIM_SYSV int api_fstat(int fd, bionic_stat* output) {
-    // ARGENT 2026-12-03: the random device reports itself as a character
-    // device, exactly like the Linux one does.
-    if (dev_random::is_random_device(fd)) {
+    // ARGENT 2026-12-03: the virtual devices report themselves as character
+    // devices, exactly like their Linux counterparts do.
+    if (dev_random::is_virtual_device(fd)) {
         copy_random_device_stat(output);
         return 0;
     }

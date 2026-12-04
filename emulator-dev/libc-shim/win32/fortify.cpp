@@ -263,6 +263,13 @@ SHIM_SYSV int api_open_2(const char* path, int flags) {
         trace_open_2(path, flags, random_fd);
         return random_fd;
     }
+    // ARGENT 2026-12-04: the rest of the guest's /dev area, same reasoning.
+    if (dev_random::is_null_device_path(path) || dev_random::is_zero_device_path(path)) {
+        int device_fd = dev_random::is_null_device_path(path) ? dev_random::open_null_device()
+                                                              : dev_random::open_zero_device();
+        trace_open_2(path, flags, device_fd);
+        return device_fd;
+    }
     if (flags & 0x40) {
         errno = EINVAL;
         trace_open_2(path, flags, -1);

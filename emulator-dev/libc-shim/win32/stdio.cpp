@@ -191,9 +191,27 @@ SHIM_SYSV void* api_fopen(const char* path, const char* mode) {
         int random_fd = dev_random::open_random_device();
         if (random_fd < 0) return nullptr;
         auto* random_file = static_cast<ShimFILE*>(std::malloc(sizeof(ShimFILE)));
-        if (!random_file) { _close(random_fd); dev_random::forget_random_device(random_fd); errno = ENOMEM; return nullptr; }
+        if (!random_file) { _close(random_fd); dev_random::forget_device(random_fd); errno = ENOMEM; return nullptr; }
         *random_file = {stream_flags_for(flags), random_fd, -1, kGuestWEOF};
         return random_file;
+    }
+    // ARGENT 2026-12-04: the rest of the guest's /dev area.  A FILE* on
+    // /dev/null must open (bionic's init and libmaesdk reference the path)
+    // and its writes are discarded by the host "NUL" device itself; reads on
+    // /dev/zero are answered by the fread hook below.
+    if (dev_random::is_null_device_path(path) || dev_random::is_zero_device_path(path)) {
+        const bool null_path = dev_random::is_null_device_path(path);
+        int device_fd = null_path ? dev_random::open_null_device() : dev_random::open_zero_device();
+        if (device_fd < 0) return nullptr;
+        auto* device_file = static_cast<ShimFILE*>(std::malloc(sizeof(ShimFILE)));
+        if (!device_file) {
+            _close(device_fd);
+            dev_random::forget_device(device_fd);
+            errno = ENOMEM;
+            return nullptr;
+        }
+        *device_file = {stream_flags_for(flags), device_fd, -1, kGuestWEOF};
+        return device_file;
     }
     int host = _O_BINARY | _O_NOINHERIT | flags;
     if (truncate) host |= _O_CREAT | _O_TRUNC;
@@ -232,10 +250,10 @@ SHIM_SYSV int api_fclose(void* handle) {
         result = EOF;
     } else {
         if (file->fd >= 0) {
-            // ARGENT 2026-12-03: the virtual random device is forgotten
-            // before its descriptor is closed, because the number can be
+            // ARGENT 2026-12-03: the virtual devices are forgotten
+            // before their descriptor is closed, because the number can be
             // handed out again afterwards.
-            if (dev_random::is_random_device(file->fd)) dev_random::forget_random_device(file->fd);
+            if (dev_random::is_virtual_device(file->fd)) dev_random::forget_device(file->fd);
             result = _close(file->fd);
         }
         file->fd = -1;
@@ -268,7 +286,19 @@ SHIM_SYSV void* api_freopen(const char* path, const char* mode, void* handle) {
     int host = _O_BINARY | _O_NOINHERIT | flags;
     if (truncate) host |= _O_CREAT | _O_TRUNC;
     if (append) host |= _O_CREAT | _O_APPEND;
-    int new_fd = _wopen(wide.c_str(), host, _S_IREAD | _S_IWRITE);
+    // ARGENT 2026-12-04: the emulated /dev entries are freopen targets as
+    // well - redirecting a stream to /dev/null is the classic way to silence
+    // it, and a literal open would go looking for a file called "dev\null".
+    int new_fd = -1;
+    if (dev_random::is_random_device_path(path)) {
+        new_fd = dev_random::open_random_device();
+    } else if (dev_random::is_null_device_path(path)) {
+        new_fd = dev_random::open_null_device();
+    } else if (dev_random::is_zero_device_path(path)) {
+        new_fd = dev_random::open_zero_device();
+    } else {
+        new_fd = _wopen(wide.c_str(), host, _S_IREAD | _S_IWRITE);
+    }
     if (new_fd < 0) return nullptr;
 
     int old_fd = file->fd;
@@ -276,7 +306,13 @@ SHIM_SYSV void* api_freopen(const char* path, const char* mode, void* handle) {
     file->flags = stream_flags_for(flags);
     file->ungetch = -1;
     file->ungetwch = kGuestWEOF;
-    if (old_fd >= 0 && old_fd != new_fd) _close(old_fd);
+    // ARGENT 2026-12-04: forget a replaced virtual device before its
+    // descriptor number can be handed out again - a stale registration would
+    // hijack the reads of whichever file reuses the number.
+    if (old_fd >= 0 && old_fd != new_fd) {
+        dev_random::forget_device(old_fd);
+        _close(old_fd);
+    }
     if (append) _lseeki64(file->fd, 0, SEEK_END);
     return file;
 }
@@ -300,10 +336,20 @@ SHIM_SYSV size_t api_fread(void* output, size_t size, size_t count, void* handle
     }
     // ARGENT 2026-12-03: a read from the random device never reaches end of
     // file: every byte is fresh entropy.
-    if (dev_random::is_random_device(file->fd)) {
+    if (dev_random::device_kind(file->fd) == dev_random::DeviceKind::Random) {
         int filled = dev_random::fill_random(static_cast<char*>(output) + done, total - done);
         if (filled < 0) { file->flags |= kError; return done / size; }
         done += static_cast<size_t>(filled);
+        return done / size;
+    }
+    // ARGENT 2026-12-04: /dev/zero reads are an endless run of zero bytes,
+    // and /dev/null reads report end of file like Linux's does.
+    if (dev_random::device_kind(file->fd) == dev_random::DeviceKind::Zero) {
+        dev_random::fill_zero(static_cast<char*>(output) + done, total - done);
+        return total / size;
+    }
+    if (dev_random::device_kind(file->fd) == dev_random::DeviceKind::Null) {
+        file->flags |= kEof;
         return done / size;
     }
     while (done < total) {
