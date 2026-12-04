@@ -107,6 +107,19 @@ try {
     }
     Write-Host ("DLL closure: {0} files" -f $dllCount)
 
+    # WebView2Loader.dll (section 120): the embedded sign-in window loads it
+    # at runtime with LoadLibraryW, so the import closure above cannot see it
+    # and it has to be copied explicitly.  Without it the sign-in still
+    # works, but it falls back to the external browser.
+    $webview2Loader = Join-Path $BuildDir 'WebView2Loader.dll'
+    if (Test-Path $webview2Loader) {
+        Copy-Item $webview2Loader (Join-Path $stage 'WebView2Loader.dll')
+        [void]$dllList.Add('WebView2Loader.dll')
+        Write-Host 'sign-in window support: WebView2Loader.dll'
+    } else {
+        Write-Warning 'WebView2Loader.dll not in build dir - the sign-in page opens in the browser instead of the app window'
+    }
+
     # ---- 2. required runtime sidecars -------------------------------------
     # setupHybris loads bridge.so from the exe's own directory, then
     # bridge-libc.so from the same dir - without them the guest libc/log
@@ -116,20 +129,6 @@ try {
         if (-not (Test-Path $src)) { throw "required sidecar missing from build dir: $src" }
         Copy-Item $src (Join-Path $stage $sidecar)
     }
-    # WebView2Loader.dll is NOT part of the import table: the sign-in
-    # window loads it at run time with LoadLibraryW (the MSVC static import
-    # library cannot be linked into this MinGW build), so the closure
-    # collector above never sees it.  Without the DLL next to the exe the
-    # sign-in page falls back to the system browser.
-    $webview2Loader = Join-Path $BuildDir 'WebView2Loader.dll'
-    if (Test-Path $webview2Loader) {
-        Copy-Item $webview2Loader (Join-Path $stage 'WebView2Loader.dll')
-        [void]$dllList.Add('WebView2Loader.dll')
-        Write-Host 'added WebView2Loader.dll (in-app sign-in window)'
-    } else {
-        Write-Warning 'WebView2Loader.dll not in build dir (sign-in falls back to the browser)'
-    }
-
     $patchTool = Join-Path $BuildDir 'mcpelauncher-pe-stack-patch.exe'
     if (Test-Path $patchTool) {
         Copy-Item $patchTool (Join-Path $stage 'mcpelauncher-pe-stack-patch.exe')
