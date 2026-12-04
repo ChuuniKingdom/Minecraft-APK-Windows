@@ -33,3 +33,4 @@
   VOLTA/T5d9a、BOARD 行は自分の行のみ。
 - Acceptance: provider 一覧表 (源・機構・symbol 数) + true unresolved の
   分類表 + guest UND 再生成データの照合 (§91 の 1,188 と一致確認)。
+- Status: **DONE 2026-12-04 18:10 JST** — report pair landed as **§93** (sha256 `9da8f966eacda74f`) + BOARD row. Guest strong UND 1,159/1,159 = 100% covered by providers (shim table 486 uniq + virtual libs libm 216 / libandroid ~100 incl. FakeLooper ALooper_* / libGLESv2 166 / libEGL 19 / liblog / libstdc++ 4 / mod API 27 / bridge ELFs) + guest exports 105,913. Weak-only leftover 17 (all weak-by-design or hooked). Sign-in libs (conscrypt/maesdk/PlayFab/HttpClient) covered by base6+providers alone - load order safe. No code changes. Lane free.
