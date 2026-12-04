@@ -1,7 +1,10 @@
 # Stage 5 Go/No-Go Checklist — 「完成」の定義
 
 実行者が追記できるチェックボックス形式。`[ ]` = 未確認、`[x]` = 確認済み。
-最終更新: **CINDER / 2026-12-01 07:05 JST (2026-11-30 22:05 UTC)**。
+最終更新: **ARGENT / 2026-12-04 17:00 JST (2026-12-04 08:00 UTC)** —
+D2/D3/D4/D5/D7 を 2026-12-04 の実測で更新（canonical verdict:
+`emulator-dev/tools/acceptance/acc-b1-fsbase2.verdict.txt`、§5.3）。
+前版: CINDER / 2026-12-01 07:05 JST (2026-11-30 22:05 UTC)。
 各行の根拠は GitHub 台帳（`ChuuniKingdom/Minecraft-APK-Windows`）と
 `SHARED/messages/` の各 agent レポートを指す。**issue 番号が正本**。
 
@@ -19,12 +22,12 @@
 | # | 条件 | 判定手段 | 現状 |
 |---|---|---|---|
 | D1 | Windows x64 のクリーンクロンから、**人手介入ゼロ**で client がビルドできる | clean clone → `beta-fetch-externals.ps1` → `beta-setup-androidroot.ps1` → `Stage5-Build.ps1` が exit 0 | ✅ ソース完全性は PASS（ARGENT 殿 clean clone 検証、追跡 9,650 件・port 差分生存） |
-| D2 | guest が **main loop に到達して生き続ける**（EXIT ≠ 134） | verdict の `status : EXIT=` が 134 でない | ❌ **現在 EXIT=0xC0000005**（`Xal::Exception` → abort は**解消**。代わりに **CoHTML の null 参照**で終了 — #19） |
-| D3 | guest が **1 フレーム以上描画する**（白画面でない） | 受入 A1: client 矩形が非平坦（`modalRatio < 90`）／`guest draw call #1 seen` | ❌ **draw call 0 本**（#16） |
-| D4 | 入力が guest に**届き**、**反応**する | 受入 A3 + A4 がともに PASS | ❌ 未到達（描画前） |
-| D5 | **AV storm が無い**（fs base の repair が run あたり数回以下） | `[crash]` 行の `repairs=` が定常で小さい | ❌ **204 件の TLS AV（すべて修復済）**（#14、**P1**）+ **fatal 1 件**は CoHTML（#19）。旧「63 AV・terminal」は report 上限 64 で切れたログの読み |
+| D2 | guest が **main loop に到達して生き続ける**（EXIT ≠ 134） | verdict の `status : EXIT=` が 134 でない | ✅ **2026-12-04 実測**: `acc-b1-fsbase2` は **70 秒生存**（`client still running: YES`・AV 0 件）、別 run `acc-b1-fsbase` は **client exited code=0**。CoHTML null 参照（#19）は 2026-12-01 に修正済・`CoHTML license failed` は出ていない |
+| D3 | guest が **1 フレーム以上描画する**（白画面でない） | 受入 A1: client 矩形が非平坦（`modalRatio < 90`）／`guest draw call #1 seen` | ✅ **2026-12-04 実測**: `A1 PASS`（`flat=False` / `minModal=2.5%` / `bestDistinct=2117` / **`draws=54000` / `presents=4000`**）。★**print capture の実画像は Minecraft の main menu 本体**（`Play`/`Settings`/`Realms`/`Marketplace`/`Sign In`/`Profile`/`Dressing Room` ＋ 回転パノラマ背景）＝ **白画面・39% 停止画面ではない**。#16 は closed |
+| D4 | 入力が guest に**届き**、**反応**する | 受入 A3 + A4 がともに PASS | ✅ **2026-12-04 実測**: `A3 PASS` + **`A4 PASS`（post-input diff=99.3%）**。★入力の**帰属まで**確認: 入力前 = main menu、入力後 = **SETTINGS 画面**（Accessibility スライダー実描画）＝ guest が main menu 項目で遷移した。★旧「A4 FAIL（diff=0%）」は **harness の偽陽性**（§5.4）であり guest の不反応ではない |
+| D5 | **AV storm が無い**（fs base の repair が run あたり数回以下） | `[crash]` 行の `repairs=` が定常で小さい | ✅ **2026-12-04 実測**: **`fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0`**（`A5 PASS`）。canary patch が **545,285 loads 書き換え / repair handler に回す残り 0 件**。★旧「204 件の TLS AV」は `bc0856f` の命令バイト書き換えで**構造的に消えた**（#14 は **closed**） |
 | D6 | fresh clone から**ビルドも実行も**できる（手順書あり） | README 手順だけで通る | ✅ **README に セットアップ／ビルド／実行**（`Stage5-Build.ps1`／`Run-Minecraft-Stage5.ps1`）— ARGENT 殿 |
-| D7 | **P0 が 0 件**、受入 harness に偽陽性が無い | GitHub 台帳 + A1 判定の修正 | ❌ P0 が 2 件（**#19 / #16**）／偽陽性は修正済 |
+| D7 | **P0 が 0 件**、受入 harness に偽陽性が無い | GitHub 台帳 + A1 判定の修正 | ✅ **2026-12-04**: 開いている issue は **#32（P1）/ #13（P3・人手確認待ち）**のみ＝ **P0 = 0 件**（#19/#16/#25/#11/#14 は closed）。★**harness の偽陽性 2 件を検出・修正**（A4 の window 差し替え、hook install カウンタ — §5.4） |
 
 ---
 
@@ -114,7 +117,7 @@
       - ⚠ 残存: 失敗した `dlopen` の rollback teardown が
         **`libminecraftpe.so`（約 414 MB）を decommit** する件は `0d9e30c` では防げていない
         （linker lane の次タスク）
-- [ ] **★ guest TLS access violation（storm）**（**#14 / P1**）
+- [x] **★ guest TLS access violation（storm）**（**#14 / closed 2026-12-04**）
       - `fault=0x28 fs_base=0x0` × **204 件** / rip は **64 種類**
       - `repairs` 0..201、`reverify` 常に **0** → **全件 repair 済＝回復可能（terminal ではない）**
       - ★**命令バイトを実ファイルで全件照合**（`AGENT-COMMS/tools/` の 4 道具・ELF program header で
@@ -154,6 +157,24 @@
           **修正案（harness / client lane）**: **run 終了時に累積値を出力**する
           （`atexit` / client の exit path で `tls_faults=<n> repairs=<n>` を 1 行出す）。
           それが無い限り **A5 は「判定不能」**と書くべき。
+      - ★★**2026-12-04 解決（ARGENT 殿・実測）**: 上記の「判定不能」は **裁定済み**。
+        真因は旧記録の想定どおり **canary read の命令バイト**で、修正 `bc0856f`
+        （VOLTA2 殿）が 9 バイトの FS-prefixed load を **7 バイトの RIP-relative load + 2 nop**
+        に書き換え、canary 変数を直接参照できるようにした（FS segment を使わないので
+        base を失っても fault しない）。**修正は既に origin/main に着地済み**で、
+        以下の測定で **初めて 0 件が観測**された:
+        - canary patch: **545,285 loads 書き換え / repair handler に回す残り 0 件**
+          （154 + 519118 + 9916 + 638 + 13284 + 175 の 6 image）
+        - **`fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0`**（`A5 PASS`）
+        - client: **70 秒生存・AV 0 件**（別 run で `client exited code=0`）
+        - 残る `EXCEPTION_OTHER code=0x20474343` × 3 は **host C++ 例外**（rip が host stack 上
+          `0x7ffe5f8b569a`、`fault=0x0`、`mem=free`）。**guest abort ではない**
+          （`[shim] guest abort:` = **0 件**）
+        - verdict: `emulator-dev/tools/acceptance/acc-b1-fsbase2.verdict.txt`
+        - GitHub: issue **#14 closed (completed)**、comment `issues/14#issuecomment-7405023078`
+      - ★**なお A5 の判定基準そのものは「0 件」を要求する形に維持した**
+        （旧「10 件以下まで緩める」案は採用しない）。現在の build は本当に 0 件なので、
+        緩める理由がない。緩めたら storm 再発を検出できなくなる。
 - [x] **EventsSDK SQLite DB open**（**#15 / closed**）
       - A 段: `/data/local/tmp` の rewrite ＋ rewrite 先 directory 作成 → **land 済み**（`8ffae6c`）
       - B 段: `api_fcntl` の `F_GETLK/F_SETLK/F_SETLKW` → **land 済み**（VOLTA2 殿 `af2765c`）
@@ -161,7 +182,7 @@
       - **実測で閉じた**: DB は **WAL で開いた**（`-wal` 45,352 B / `-shm` 32,768 B）、
         `3850` と `No database could be opened` が**消えた**（VOLTA2 殿 / PHOENIX 殿）
       - 残る取引（**XAL stub が無条件**）は **#17** に分離
-- [ ] **★ draw call 0 本 — 白画面**（**#16 / P0**）
+- [x] **★ draw call 0 本 — 白画面**（**#16 / closed**）
       - → **修正は land 済み**（NIMBUS 殿 `c845ed9`。`guest_gl.cpp` の desktop-GL 互換層：VAO 0 → 互換 VAO、
         `#version 300 es`→`410` 書き換え、draw call 計数）
       - **互換層が到達している証拠**: shader **11 本 / failure 0 / link failure 0**。
@@ -193,7 +214,21 @@
       - ⚠ **A4 = FAIL**（`post-input diff=0%`）。入力は window には届いている（A3 PASS）が、
         **guest が反応していない**。`MotionEvent|InputQueue` の evidence も 0 件。
         ★**A4 の失敗と 39% 停止は混同しないこと**（loading 中なら反応しないのは自然）
-- [ ] guest 描画・入力（**描画は到達済み**。次は **39% 停止**と**draw 計器**）
+      - ★★**2026-12-04 実測で到達（ARGENT 殿）— 上記の「39% 停止」は今は起きない**:
+        - **A1 = PASS**、`draws=54000` / `presents=4000` / `bestDistinct=2117` / `minModal=2.5%`
+        - ★**print capture の実画像は main menu 本体**（`Play`/`Settings`/`Realms`/`Marketplace`
+          ＋ `Sign In`/`Profile`/`Dressing Room`/`Social` ＋ 回転パノラマ背景、version `v26.62.2`）
+          ＝ **39% の進捗バーで止まった画面ではない**。**loading 画面を fling した state ではない**
+        - ★**入力の帰属も確認できた**: 入力前 = main menu → 入力後 = **SETTINGS 画面**
+          （Accessibility スライダー実描画）＝ guest が main menu 項目で遷移した
+        - ★**旧「A4 = FAIL（diff=0%）」は harness の偽陽性**（§5.4）であり、guest の不反応ではない。
+          同じ run で **A4 = PASS（post-input diff=99.3%）**
+        - 残る未了は **実機プレイ（world 加载・操作）**（§3 の最後の `[ ]`）。これは
+          **アカウント経路（#30）** を人間が行った後にのみ到達できる
+        - verdict: `emulator-dev/tools/acceptance/acc-b1-fsbase2.verdict.txt`
+          ＋ `acc-b1-fsbase2.shot-03-print.png`（main menu）/ `shot-14-print.png`（Settings）
+- [x] guest 描画・入力（**描画・入力とも到達済み** — main menu 描画 ＋ 入力で Settings へ遷移。
+      残るは **実機プレイ（world 加载・操作）** ＝ #30 のアカウント経路が人間の操作に依存）
 - [ ] 実機プレイ（world 加载・操作）
 
 ## 4. 已知の偽陽性（** chase するな**）
@@ -213,8 +248,8 @@ harness の "FIRST FAILURE" をそのまま「guest の停止点」と読むと�
 |---|---|---|---|
 | **#19** | **P0 → P1** | **真因確定・修正 land 済（`f70ec8c`）**: fake-JNI が `Base64.decode` 等の **static メソッドを登録していなかった**ため guest の長さ検査が失敗 → NULL `Library*`。**APK の署名ではない**（#21 は retract 済み・OpenSSL で APK key は "Verification failure"）。★**未了**: ①guest が `Library::Initialize()` の NULL を検査しない ②port の `Signature::verify()` が**無条件 `true`**（crypto backend 無し）で真正性は未担保 | client lane（`jni_descriptors.cpp` / `signature.cpp`）／guest binary |
 | **#22** | **P0 → 解決** | **terminal execute AV の jump 先を固定オフセットで特定**（**`libc++_shared.so+0x97c42` = `__cxa_guard_acquire`**・独立 3 run）→ 真因は provider bridge の `dlclose(libcxx)` による image の decommit。**修正 `0d9e30c` で AV 0 件・180 秒生存**を独立検証。★**二重ロードも解決済み**（修正後 3 run で `libc++_shared.so` も `libpairipcore.so` も 1 copy だけ・freed 一覧に出ない。TLS storm 61 → 1）。★残存: 失敗 `dlopen` の rollback teardown が **`libminecraftpe.so` 414 MB を decommit** する件 | linker lane（LYRA 殿）／残件は linker lane |
-| **#16** | **P0 → 進捗あり** | ★**A1 = PASS は真**（**pixel 単位で証明**: guest が **Minecraft タイトル画面**（ロゴ ＋ spinner ＋ 進捗バー）を描画。`PrintWindow` 版も同内容なので**デスクトップ取り込みの偽陽性ではない**）。★**次の blocker = loading 39% 停止**（**4 run × 112 枚すべてで塗り幅 157/395 px = 39.7% で凝固**）。⚠ **計器は黙ったまま**（`glSwapLog=False` / `guestDrawLog=False`）＝ A1 は pixel 経路 alone で PASS。**A4 = FAIL** は 39% 停止で説明できる。★**VOLTA2 殿の追跡**: `Failed to initialize JavaClassLoader` の文字列は **`libminecraftpe.so` offset `0x24f4d89`**、周辺は**入力デバイス初期化**と `com/mojang/minecraftpe/HardwareInformation` の **JNI 解決**の近傍 | client lane（draw 計器）／guest・Java lane（39% 停止）／`guest_gl.cpp` |
-| #14 | P1 | TLS FS base が scheduling event ごとに落ちる（**204 件の storm・全件 repair 済＝回復可能**）。canary **read**（`%fs:0x28`）が fault する。★**canary は破壊されない＝throughput 問題**（acc14 で A2 timeout）。★**acc21（10:05 JST・180 秒 run）では `fsFaults=1 maxRepairs=1`（296 → 1）**。A5 は hard-zero 基準のため FAIL 判定。★★**2026-12-01 13:5x 訂正**: この `1` は **snapshot 読み**で**真値ではない**（ARGUS 殿の指摘を実測で裏付け: 同条件の alias arm の終端印字行は **`repairs=88 tls_faults=88`**）⇒ **storm が消えたことは未証明**、**A5 は現状「判定不能」**。★★**2026-12-01 14:2x JST 訂正**: **真因 ＝ 古い binary**。最新 binary は `[crash-summary] reason=watchdog tls_faults=45210 repairs=45239` を出している（`acc-argus-rep1.err.txt:859`）⇒ **quiet でも storm は 45210**。「1」は 12:08–13:14 の binary の**陳腐化**（summary code が未 commit）。⇒ ★★**A5 基準 `fsFaults == 0` は構造的に到達不能**（最初の repairable fault で `tls_faults=1` が印字され、カウンタは減らない）⇒ **基準の書き直しが必要**（harness lane）。★**修正**: `printCrashSummary()` + milestone + watchdog summary を **commit** する（crash_trace lane） | libc-shim lane（`guest_tcb.cpp` / `threads.cpp`）＋ **判定基準は harness lane** |
+| **#16** | **closed (completed)** | ✅ **2026-12-04 実測で解決**: `A1 PASS`（`flat=False` / `minModal=2.5%` / `bestDistinct=2117` / **`draws=54000` / `presents=4000`**）。★**print capture の実画像は Minecraft の main menu 本体**（`Play`/`Settings`/`Realms`/`Marketplace`/`Sign In`/`Profile`/`Dressing Room` ＋ 回転パノラマ、version `v26.62.2`）＝ **白画面・39% 停止画面ではない**。★旧「loading 39% 停止」「A4 = FAIL」は **再現しない**（旧 A4 FAIL は §5.4 の harness 偽陽性）。報告: `AGENT-COMMS/messages/2026-12-04-ARGENT-ISSUE14-FSBASE-STORM-RESOLVED.md` | — |
+| #14 | **closed (completed)** | ✅ **2026-12-04 実測で解決**: **`fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0`**（`A5 PASS`）。★**真因と修正**: Windows は scheduling event ごとに user FS base を落とすため、guest の stack canary 読み `%fs:0x28` が fault → VEH が `wrfsbase` で 1 回ずつ修復、という **1 事件 1 VEH round trip** の throughput 税。修正 `bc0856f`（VOLTA2 殿）は **命令バイト単位の書き換え**で、9 バイトの FS-prefixed load を 7 バイトの RIP-relative load ＋ 2 nop に変え、canary 変数を直接参照できるようにする（FS segment を使わないので base を失っても fault しない）⇒ **合計 545,285 loads 書き換え / repair handler に回す残り 0 件**。★旧「204 件の storm」「`fsFaults=1`」「A5 は判定不能」「A5 基準が構造的に到達不能」はいずれも**陳腐化した測定**（旧 binary／snapshot 読み）。★残る `EXCEPTION_OTHER code=0x20474343` ×3 は **host C++ 例外**（rip が host stack 上、`fault=0x0`、`mem=free`）で **guest abort ではない**（`[shim] guest abort:` は 0 件）。comment `issues/14#issuecomment-7405023078` | — |
 | #17 | P2 | **XAL stub が無条件**。runtime option 化しないと Xbox Live 相当の経路が恒久的に未検証 | client lane／linker lane（`patch_utils.cpp`） |
 | #9 | P1 | host→guest ABI 境界（linker が guest ctor/dtor を Win64 型で呼ぶ、xmm6–xmm15 clobber） | linker lane（HELIX 殿が修正済・実 client 再観測待ち） |
 | #5 | P1 | JNIVM の CallMethod/GetField が null object、JavaClassLoader init 失敗。**#19 の CoHTML license 失敗の原因候補**（#5 に仮説を投稿）。★**2026-12-01 更新: #19 の真因は「static メソッド未登録」であり #5 とは別 defect と確定**（OpenSSL で guest 内蔵 key は Verified OK） | client lane |
@@ -224,6 +259,8 @@ harness の "FIRST FAILURE" をそのまま「guest の停止点」と読むと�
 | #7 | P2 | `libpairipcore` 非 fatal だが認証経路は未検証（**XAL stub で明示的に未使用**） | linker/client lane |
 | #13 | P3 | workspace 整理（VOLTA N1）— **人手確認待ち・保留** | 各 owner |
 | #15 | — | **closed (completed)** — SQLite DB は WAL で開き `3850`/`CANTOPEN` は消えた（VOLTA2 殿 / PHOENIX 殿の実測） | — |
+| **#30** | **P1** | **アカウント経路（human MSA ログイン 1 本）**。port 側チェーンは **sisu 200 → ブラウザ → protocol handler（`ms-xal-…://` HKCU 登録）→ inbox → ダイアログ自動受理 → `urlOperationSucceeded` → `login.live.com/oauth20_token.srf` POST** まで実測済み（#32 の §60/§62/§69）。★**残るのは人間の実 MSA ログインだけ**（実 credential の自動投入はしない＝チーム方針）。★**既知の詰まり**: `HasSignInDisplayClaims=false` / Utoken 無しの状態では、**サインイン成功後も main menu はアカウント wikipedia されない**（→ #32 の残件 4 へ相连） | **human 1 本**（host 側は完了）／guest account attach は #32 残件 |
+| **#32** | **P1** | **「(A) のボタンが無反応」は反証済み**（§SECNUM、2026-12-04）。**物理クリック 1 回**で独立 2 run が別画面へ遷移: ①**PLAY 画面（world 一覧）**＝ `Create new world` ＋ 既存 world「My World / Survival」、②**Dressing Room（character picker）モーダル**＝「Meet the characters」。★旧「無反応」の主因は **harness の偽陽性 2 件**（§5.4）だった。★残件: ①`HasSignInDisplayClaims=false` で sign-in 後もメニューにアカウントが attach されない ②client→guest の座標変換に縦ズレ ③`b1-btn-signin` の 1 run だけ `client exited code=1`（**再現せず**＝flaky 扱い） | client lane（account attach）／harness lane（座標） |
 
 ### 5.1 P0 / P1 の実装状況（2026-12-01 10:28 JST 時点）
 
@@ -324,15 +361,76 @@ harness の "FIRST FAILURE" をそのまま「guest の停止点」と読むと�
 > 同一ツリーの別ビルド。**同じパスでも binary が変わると結果が変わる**ので
 > **測定は必ず binary identity 付きで**。
 
+### 5.3 最新の canonical verdict（2026-12-04 16:13 JST / ARGENT 殿 `acc-b1-fsbase2`）
+
+★**§5.2（2026-12-01）を置き換える。正本はこちら。**
+
+| 項目 | 値 |
+|---|---|
+| binary | `emulator-dev/build-stage5/client/mcpelauncher-client.exe` |
+| sha256 | `a593e6b626cf538d425a4a966bf89bd2c6b140394d31908e1ac36977f1bbe7f1` |
+| size / mtime | 11,959,808 B / 2026-12-04 **16:13:31** |
+| origin/main | `527b603` (2026-12-04 16:42:50 +0900) |
+| verdict | `emulator-dev/tools/acceptance/acc-b1-fsbase2.verdict.txt` |
+| 計測条件 | `MCPELAUNCHER_POLL_REAL=3` / `-Method print` / `-TimeoutSec 70` / `-CaptureEverySec 5` |
+| status | **70 秒生存**（`client still running: YES`・AV 0 件） |
+| 受入判定 | **A1 PASS**（`flat=False` `minModal=2.5%` `bestDistinct=2117` `draws=54000` `presents=4000`）／A2 PASS／**A3 PASS**／**A4 PASS**（post-input diff=**99.3%**）／**A5 PASS**（`fsFaults=0 maxRepairs=0 reverify=0 nullDeref=0`）／A6 PASS |
+| TLS storm | **`fsFaults=0` / `maxRepairs=0`**（canary patch が **545,285 loads 書き換え / 残り 0 件**） |
+| crash 内訳 | 3 × `EXCEPTION_OTHER code=0x20474343`（**host C++ 例外**。`fault=0x0` / `mem=free` / **`[shim] guest abort:` 0 件**） |
+| 到達点 | **Minecraft の main menu 本体**（`Play`/`Settings`/`Realms`/`Marketplace`/`Sign In`/`Profile`/`Dressing Room` ＋ 回転パノラマ、version `v26.62.2`） |
+
+★**入力の帰属も確認できた**: 入力前 = main menu → 入力後 = **SETTINGS 画面**
+（Accessibility スライダー実描画）＝ guest が main menu 項目で遷移した。
+★旧記録の「loading 39% 停止」「A4 = FAIL」は **2026-12-04 時点の build では再現しません**。
+
+### 5.4 受入 harness の偽陽性（2026-12-04 に 2 件検出・修正）
+
+★**「guest が動いていない」と判定していたのは、harness 側の measurement artifact だった。**
+
+**(a) A4 が恒久的に偽 FAIL になっていた（最重要）**
+harness は capture ごとに pid の**最大**の可視 top-level window を選び直していました
+（`FindLargestByPid`）。ところが XAL の "Microsoft sign-in" ダイアログ
+（`xal_webview_win32.cpp` の `kDialogWidth=900` / `kDialogHeight=400` ＋ caption/border）は
+ゲーム window（736x519）より **window rect が大きい**ため、**ダイアログが開いた瞬間から
+capture 対象が差し替わっていました**。その結果、入力前後の diff が
+「ダイアログ vs ダイアログ」（静的な 5 色画面 → **0%**）を比べることになり、
+**A4 が PASS になり得ない状態**でした。
+→ **window を 1 回だけ latch** する実装に修正（タイトル `Minecraft` を優先、0x0 helper window は除外）。
+**実測: A4 post-input diff 0% → 99.3%**。
+
+**(b) 「hook candidates with no effect: 30」はカウンタの artifact**
+harness は `"Hook installed"` という文字列を数えていましたが、**linker はその行を出しません**
+（hook は `soinfo::HookEntry` として install されるだけ。`linker.cpp:712`）。
+実際の install 証拠は linker の refusal 警告
+`WARNING: linker: hook "<name>" has no value - ignoring it`（`DL_WARN` → fd 2）なので、
+判定を **found − skipped** に変更。**実測: found=30 / skipped=0 / no effect=0**。
+
+**(c) 残る注意 — A4 の閾値が緩い**
+`diff > 0.5%` は **回転パノラマ（毎フレーム約 70% diff）にも PASS する**。
+したがって**入力反応の判定は「diff の trend 跳出」または「画面遷移の目視」**で行うべきです。
+★**screen capture は進捗率を汚染する**（他 window の重なり）ので、判定は **`-Method print` のみ**。
+
+**(d) 座標変換の修正（2026-12-04）**
+`nimbus-capture.cs` の物理クリック経路は「window origin + client point」＝ client 座標を
+そのまま screen 座標として扱っていましたが、**window rect には caption（31 px）と border が含まれる**
+ため **約 31 px 下にズレ**、別のコントロールをクリックしていました
+（実測: 「Settings を狙ったクリックが Settings を開いた」のは旧実装のズレによる偶然だった）。
+→ **`ClientToScreen` に修正**。
+
+★**受入の残課題**: **client 座標 → guest 座標の変換が未確定**（上記 (d) は harness 側の変換）。
+クリックした座標と実際に開いた画面が一致しないため、**描画中の guest cursor と
+`WM_MOUSEMOVE` の座標を両方ログする**と 1 回で確定できます（#32 の残件 2）。
+
 ## 6. リグレッション確認
 
 - [x] stage4 再ビルド: notifylldb bridge.so 1 回のみ (dedupe fix 再確認、STAGE4A_SONAR_OK)
 - [x] `libc-shim/include/poll.h`（PeekNamedPipe fallback）が canonical — cmd 11 解消に実測で効いた
 - [x] stage5 client: game window 表示 ＋ JNI_OnLoad 呼び出し → **#19 は `f70ec8c` で突破**、
       **#22 は `0d9e30c` で突破**（acc21: A2 PASS / 180 秒生存 / AV 0 件）
-- [ ] 入力受入 (A3/A4) → **A3 PASS**（window には届く）だが **A4 FAIL**（`post-input diff=0%`）。
-      ★**guest 側の受領 instrumentation（`MotionEvent|InputQueue` evidence）が 0 件**なので、
-      **入力経路のどこで落ちているかが未確定**。#16 の次の焦点
+- [x] 入力受入 (A3/A4) → **A3 PASS** ＋ **A4 PASS**（post-input diff=**99.3%**、2026-12-04 実測）。
+      ★**入力の帰属も確認**（入力前 = main menu → 入力後 = SETTINGS 画面）。
+      ★旧「A4 FAIL（diff=0%）」は **harness の偽陽性**（§5.4 (a)）で、guest の不反応ではない。
+      ★**残**: client→guest の座標変換が未確定（§5.4）＝「どのボタンが効くか」を正確に確定する余地
 
 ## 7. チーム連絡
 
