@@ -34,7 +34,8 @@ param(
     [int]$CaptureEverySec = 6,
     [string]$Steps = "",
     [string]$Method = "print",
-    [string]$ExtraArg = ""
+    [string]$ExtraArg = "",
+    [switch]$PinWindow = $false
 )
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
@@ -211,14 +212,21 @@ while (((Get-Date) - $start).TotalSeconds -lt $TimeoutSec) {
     # Re-find the window every iteration: the port creates its real window a
     # few seconds in, and a 0x0 placeholder window of the same pid can be
     # found first (clicking into that one silently does nothing).
-    $found = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
-    if ($found -ne [IntPtr]::Zero) {
-        $geom = [FlowInput]::Geometry($found)
-        if ($geom -notmatch "win=0x0 ") {
-            if ($found -ne $hwnd) {
-                $hwnd = $found
-                Say "t=$([math]::Round($elapsed,1)) window: $([NimbusCapture]::Inventory([uint32]$pid0))"
-                Say "t=$([math]::Round($elapsed,1)) geometry: $geom"
+    # -PinWindow keeps the first real window instead: the guest's XAL
+    # "Microsoft sign-in" browser window is LARGER than the game window, so
+    # FindLargestByPid silently retargets every later click/capture at the
+    # sign-in dialog (observed 2026-12-04 in the lan-beacon1 run).  With
+    # -PinWindow the game window keeps the input even while that dialog is up.
+    if (-not $PinWindow -or $hwnd -eq [IntPtr]::Zero) {
+        $found = [NimbusCapture]::FindLargestByPid([uint32]$pid0)
+        if ($found -ne [IntPtr]::Zero) {
+            $geom = [FlowInput]::Geometry($found)
+            if ($geom -notmatch "win=0x0 ") {
+                if ($found -ne $hwnd) {
+                    $hwnd = $found
+                    Say "t=$([math]::Round($elapsed,1)) window: $([NimbusCapture]::Inventory([uint32]$pid0))"
+                    Say "t=$([math]::Round($elapsed,1)) geometry: $geom"
+                }
             }
         }
     }

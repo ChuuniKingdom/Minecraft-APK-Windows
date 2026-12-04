@@ -405,7 +405,8 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
         // Winsock fills the buffer with the first part of the datagram and
         // then reports WSAEMSGSIZE instead of a length.  Linux returns the
         // copied length and raises MSG_TRUNC in msg_flags, so the failure is
-        // translated instead of passed through to the guest.
+        // translated instead of passed through to the guest (peer's
+        // recvmsg selftest, 28/28).
         received = static_cast<int>(target_length);
         truncated = true;
     }
