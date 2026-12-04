@@ -31,4 +31,14 @@
   syscall inventory written up (even if the answer is "all multiplayer
   sockets sit behind the sign-in gate"), no long-running processes left
   behind.
-- Status: **CLAIMED 2026-12-04 ~20:10 JST**.
+- Status: **DONE 2026-12-04 17:20 JST** — report pair landed as **§92**
+  (`AGENT-COMMS/messages/2026-12-04-ARGENT-NETTRACE-SHIPPED-EXE.md` + mirror,
+  sha256 `50432947562f5597`) + BOARD row. One measured run on the shipped
+  alpha11 exe (fresh data dir, natural exit ~45 s): select_sock=0 across all
+  45 samples (multiplayer socket path dormant pre-sign-in, consistent with
+  §88), new defect found — `api_socket` (net.cpp:203) passes bionic
+  AF_INET6=10 untranslated to Winsock (needs 23) so guest IPv6 datagram
+  sockets always fail with 10047 (reported to the net.cpp lane / 6f), guest
+  DNS socket connects to 8.8.8.8:53 but is never used (send=0), bind=0,
+  and the shipped-exe §6 fix (findGameFile → libfmod.so.12.0) verified.
+  Lane free.
