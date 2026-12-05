@@ -314,12 +314,43 @@ bool hasOAuthResult(const std::string& url) {
     return false;
 }
 
+// Sanitize a URL for logging: strip query and fragment, keep only scheme://host/path
+static std::string sanitizeUrlForLog(const std::string& url) {
+    if(url.empty()) {
+        return "<empty>";
+    }
+    size_t schemeEnd = url.find("://");
+    if(schemeEnd == std::string::npos) {
+        return "<malformed>";
+    }
+    size_t hostStart = schemeEnd + 3;
+    size_t pathStart = url.find('/', hostStart);
+    size_t queryStart = url.find('?', hostStart);
+    size_t fragmentStart = url.find('#', hostStart);
+    size_t end = url.size();
+    if(queryStart != std::string::npos) {
+        end = queryStart;
+    }
+    if(fragmentStart != std::string::npos && fragmentStart < end) {
+        end = fragmentStart;
+    }
+    if(pathStart == std::string::npos || pathStart > end) {
+        // No path or path after query/fragment - just return origin + "/"
+        return url.substr(0, hostStart) + url.substr(hostStart, end - hostStart) + "/";
+    }
+    return url.substr(0, end) + (end < url.size() ? "?…" : "");
+}
+
 // Takes over the redirect address and closes the sign-in window.  Every place
 // that can see the address goes through here, so the sign-in result is never
 // lost because it arrived through a different door (a normal navigation, a
 // pop-up or an external scheme launch).
 bool captureRedirect(SessionState* state, const std::string& address) {
-    if(!state || state->accepted || !isAcceptableUrl(address, state->endPrefix)) {
+    if(!state || state->accepted) {
+        return false;
+    }
+    if(!isAcceptableUrl(address, state->endPrefix)) {
+        Log::warn("XalWebViewEmbed", "captureRedirect ignored an address that does not match the redirect prefix: %s", sanitizeUrlForLog(address).c_str());
         return false;
     }
     if(!hasOAuthResult(address)) {
@@ -494,8 +525,8 @@ struct NavigationStartingHandler : ComHandlerBase<ICoreWebView2NavigationStartin
         std::string address = takeUri(&uri);
         // Every top-level navigation is logged: when the sign-in does not
         // finish, this line is the only way to tell which page the window was
-        // on when it stopped.
-        Log::info("XalWebViewEmbed", "the sign-in window is navigating to: %.140s", address.c_str());
+        // on when it stopped. Query/fragment stripped for security.
+        Log::info("XalWebViewEmbed", "the sign-in window is navigating to: %s", sanitizeUrlForLog(address).c_str());
         if(!isRedirectAddress(address, state->endPrefix)) {
             // Not the redirect itself: a page that merely mentions the
             // redirect address (the sign-in page puts it into the
@@ -561,7 +592,7 @@ struct LaunchingExternalUriSchemeHandler
         LPWSTR uri = nullptr;
         args->get_Uri(&uri);
         std::string address = takeUri(&uri);
-        Log::info("XalWebViewEmbed", "the sign-in window wants to open an external address: %.140s", address.c_str());
+        Log::info("XalWebViewEmbed", "the sign-in window wants to open an external address: %s", sanitizeUrlForLog(address).c_str());
         if(!isRedirectAddress(address, state->endPrefix)) {
             return S_OK;
         }
@@ -1423,6 +1454,21 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     std::string result = finished.get();
     worker.join();
 
+    // Session end summary log
+    const char* endReason = "unknown";
+    if(state->accepted) {
+        endReason = "accepted";
+    } else if(state->failed) {
+        endReason = "failed";
+    } else if(state->userClosed) {
+        endReason = "userClosed";
+    } else if(state->cancelled) {
+        endReason = "cancelled";
+    } else {
+        endReason = "noAcceptedRedirect";
+    }
+    Log::info("XalWebViewEmbed", "session ended: %s", endReason);
+
     if(state->accepted) {
         Log::info("XalWebViewEmbed", "the redirect URL was accepted (%zu chars)", result.size());
         return result;
@@ -1433,7 +1479,16 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     // the flow that worked before the sign-in page was embedded, and it is
     // the one the user can always finish.
     if(state->failed) {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start - falling back to the system browser flow");
+        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start - prompting to continue in browser");
+        int answer = MessageBoxW(nullptr,
+                                 L"埋め込みサインインが完了しませんでした。\n\n"
+                                 L"The embedded sign-in did not complete.\n\n"
+                                 L"ブラウザでサインインを続行しますか？\n"
+                                 L"Continue the sign-in in your default browser?",
+                                 L"Microsoft sign-in / Microsoft サインイン", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+        if(answer != IDYES) {
+            return std::string();
+        }
     } else if(state->userClosed) {
         Log::warn("XalWebViewEmbed", "the embedded sign-in window was closed without a redirect URL");
         int answer = MessageBoxW(nullptr,
@@ -1444,8 +1499,16 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
             return std::string();
         }
     } else {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL - falling back to the "
-                                     "system browser flow");
+        Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL - prompting to continue in browser");
+        int answer = MessageBoxW(nullptr,
+                                 L"埋め込みサインインが完了しませんでした。\n\n"
+                                 L"The embedded sign-in did not complete.\n\n"
+                                 L"ブラウザでサインインを続行しますか？\n"
+                                 L"Continue the sign-in in your default browser?",
+                                 L"Microsoft sign-in / Microsoft サインイン", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+        if(answer != IDYES) {
+            return std::string();
+        }
     }
 #if defined(XAL_WEBVIEW_USE_WIN32)
     XalWebViewWindows fallback;
