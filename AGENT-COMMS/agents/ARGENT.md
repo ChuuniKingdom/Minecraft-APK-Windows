@@ -2375,3 +2375,47 @@
      **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
   2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
   3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
+
+## §766 (2026-12-05, ARGENT-ff / sign-in lane) — 起動前提を read-only で監査し、メモを最終形に
+
+- **やったこと**:
+
+  1. **ユーザーの起動前提を read-only で監査した**（**実行はしていない** / §114 準拠）:
+     - `bridge.so` / `bridge-libc.so` / `WebView2Loader.dll` は**両フォルダで exe の隣に存在**
+       → `0xC0000409` の fail-fast なし。
+     - **PE スタック patch は適用済み**:
+       `emulator-dev/mcpelauncher-client/CMakeLists.txt` 247〜249 行の POST_BUILD が
+       `mcpelauncher-pe-stack-patch <exe> 0x4000000 0x4000000` を実行し、
+       配置した exe を `llvm-readobj --file-headers` で読むと
+       `SizeOfStackReserve: 67108864` / `SizeOfStackCommit: 67108864`（64 MiB）。
+       同梱の `mcpelauncher-pe-stack-patch.exe` は付随ツールで**ユーザーの操作は不要**。
+     - 起動経路: `run-with-nettrace.bat` → `cd /d "%~dp0"` → `launch.ps1` →
+       `Set-Location $root` → `& $exe --game-dir $gameDir --data-dir $dataDir`
+       （CWD = パッケージ直下。**alpha16 がこの経路で到達済み**なので実証済み）。
+  2. **メモを最終形に整えた**: 「うまく進まないとき」の対処（`data\xal\webview2` を
+     **削除せず名前だけ変えて**退避してから再起動）を追加し、見出しの仮日付 `11:2x` を
+     実時刻に直した。**最終 sha256
+     `00c8735dc9c7fa36438cadce028abba752f60e929f20e96fcd0b1bd355018cfa`** /
+     alpha14 / alpha15 一致（§764 の `4ee47369…`・§765 の `8f2bbd45…` は過去版の値）。
+  3. **`data\xal` の中身を read-only で見た**（**ファイルは一切変更していない**）:
+     未完了の `WelcomeBackSisu` flow（flow id + `msaUserId: ab419f7f4606b96d`）、
+     アカウントキャッシュ、`webview2/` 210 ファイル / 19.7 MB。
+     実 MSA トークン（UHS）は依然として無い（issue #41 と同じ状態）。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**のみ（本 sign-in lane の残件）。
+     合図ログ 4 つ:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+     **加えて**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+  2. zip を落としたい場合は owner サインインが必要である旨を案内する
+     （可視性は単独では変えない）。
+- **詰まっている点**:
+
+  1. 実 MSA アカウントが無く、対話サインインの E2E はできない。
+     **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
+  2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
+  3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
+  4. メモの sha256 は編集のたびに変わる。最終版は §766 の `00c8735d…`。

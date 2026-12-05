@@ -124,6 +124,26 @@
     exit 134 は 9c 殿が issue #42 として切り離した（当方の lane とは無関係。
     issue を重複作成していない）。
 
+19. §766: **ユーザーの起動前提を read-only で監査した**（実行なし / §114 準拠）。
+    - `bridge.so` / `bridge-libc.so` / `WebView2Loader.dll` は**両フォルダで exe の隣に存在**
+      → `0xC0000409` の fail-fast なし。
+    - PE スタック patch は**適用済み**：`CMakeLists.txt` 247〜249 行の POST_BUILD が
+      `mcpelauncher-pe-stack-patch <exe> 0x4000000 0x4000000` を実行し、配置した exe の
+      `llvm-readobj --file-headers` は `SizeOfStackReserve: 67108864` /
+      `SizeOfStackCommit: 67108864`。同梱の `mcpelauncher-pe-stack-patch.exe` は付随ツールで
+      **ユーザーの操作は不要**。
+    - 起動経路: `run-with-nettrace.bat` → `launch.ps1` → `& $exe --game-dir … --data-dir …`
+      （CWD = パッケージ直下。alpha16 が到達済みなので実証済み）。
+20. §766: **メモを最終形に整えた**。「うまく進まないとき」の対処
+    （`data\xal\webview2` を**削除せず名前だけ変えて**退避してから再起動）を追加し、
+    見出しの仮日付 `11:2x` を実時刻に直した。**最終 sha256
+    `00c8735dc9c7fa36438cadce028abba752f60e929f20e96fcd0b1bd355018cfa`** /
+    alpha14 / alpha15 一致（§764 の `4ee47369…`・§765 の `8f2bbd45…` は過去版の値）。
+21. §766: **`data\xal` を read-only で確認**（**変更なし**）。未完了の
+    `WelcomeBackSisu` flow とアカウントキャッシュ `ab419f7f4606b96d`、
+    `webview2/` 210 ファイル / 19.7 MB（alpha14・alpha16 の失敗試行の痕跡）。
+    実 MSA トークン（UHS）は依然として無い（issue #41 と同じ）。
+
 ## 次にやること
 
 - alpha16 の release lane に §758 を引き継ぐ → **済** (74 殿へ伝達)。
@@ -171,6 +191,11 @@
 - ユーザーが zip を落としたい場合は owner アカウントでのサインインが必要である旨を
   案内する（可視性は単独では変えない）。
 
+- **§766 で確定**: 起動前提（sidecar・PE スタック patch・起動経路）はすべて問題なしと
+  read-only で確認済み。残件は「ユーザー実機での観測」1 件のみ。
+- ユーザーが zip を落としたい場合は owner アカウントでのサインインが必要である旨を
+  案内する（可視性は単独では変えない）。
+
 ## 詰まっている点
 
 - 実 Microsoft アカウントが無いため、本物の MSA ログイン E2E はできない。
@@ -205,3 +230,9 @@
   **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
 - repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
 - zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
+- 実 MSA アカウントが無く E2E 完走はできない（§762 / §763 / §764 / §765 と同じ）。
+  **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
+- repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
+- zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
+- メモの sha256 は編集のたびに変わる。最終版は §766 の `00c8735d…`（§764 / §765 に
+  残る `4ee47369…` / `8f2bbd45…` は過去版）。
