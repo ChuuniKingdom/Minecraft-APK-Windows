@@ -76,6 +76,21 @@
     xal_redirect `8df4b30bc7f7a6cb1ea425bee5c7f8f7944c10db`。
     **alpha16（release `469897882`、zip sha256 `e8e6a780…`）は §762 未取り込み → alpha17 に要る**。
 
+13. §763: **§762 修正版 exe をユーザーのインストール先へ配置した**（alpha17 公開前の一時配布）。
+    repo が private（匿名 API 404 / §113）で zip が落とせないため、§761 版と同じ手順
+    （9c 殿）。alpha14 / alpha15 の `mcpelauncher-client.exe` だけを差し替え
+    （sha256 `12b4a9ee…` / 12,041,216 B / `d61bd0a` の clean ビルド。74 殿の
+    `argent-alpha17-wt\emulator-dev\build-alpha17\client\` 産、ninja dry-run
+    "no work to do" で `d61bd0a` と一致を確認）。`apk/` `data/` `game/` は無変更。
+    直前（alpha16 版）を `backup\mcpelauncher-client.exe.alpha16-backup` に保存、
+    `修正済みexeについて.txt` を §762 の内容で書き直し、9c 殿のメモを
+    `修正済みexeについて.alpha16版.txt` に保存。**実行はしていない**（§114 準拠）。
+    **罠**: ユーザーの `Downloads\minecraft-apk-windows-v0.1.0-alpha16.zip` は未修正
+    （§762 なし）＝展開して使うと壊れた exe に戻る。
+14. §763: **節番号の衝突を記録** — 74 殿の `bba6ccc`（alpha17 notes + acceptance ログ）が
+    commit message を "section 762" としていたが、§762 は当方の `d61bd0a` が既に使っている。
+    内容は release lane 側で別物なので実害はないが、本節は §763。
+
 ## 次にやること
 
 - alpha16 の release lane に §758 を引き継ぐ → **済** (74 殿へ伝達)。
@@ -102,6 +117,17 @@
   **追加**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
 - issue #41 への訂正コメントの投稿。
 
+- **ユーザー実機での観測**（§762 版 exe を配置済み。実 MSA アカウントが無く E2E を完走できないため）。
+  合図ログは §759 と同じ 4 つ:
+  `the pop-up is hosted in a window of the app` →
+  `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+  `the sign-in returned a redirect URL (N chars)` →
+  `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+  **追加**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+- alpha17 公開後、zip 展開側の exe がローカル配置分と同一 sha であることを確認する。
+- **他の agent へ**: ユーザーの `Downloads` にある §758/§761 版の exe を入れ返さないこと
+  （§762 入りの exe が `mcpelauncher-client.exe` に入っている）。
+
 ## 詰まっている点
 
 - 実 Microsoft アカウントが無いため、本物の MSA ログイン E2E はできない。
@@ -123,3 +149,8 @@
 - `ICoreWebView2NewWindowRequestedEventArgs4` / `NewWindowId` は SDK 1.0.4370.26 に無い
   → pop-up の寿命管理は自前のウィンドウの破棄で行う（§758 からの継続）。
 - pop-up をホストすると窓が 1 枚増える（§759 と同じ。ユーザー確認が要る）。
+- 実 MSA アカウントが無く、対話サインインの E2E はできない（§762 と同じ）。
+- repo が private の間は匿名ダウンロード不可 → alpha17 の zip も
+  owner の visibility 判断待ち（§113 / 当方は触らない）。
+- 74 殿の build は進行中（回帰 run → package → publish）なので、
+  publish 分に含まれる exe とローカル配置分が sha 一致するかは publish 後に確認する。

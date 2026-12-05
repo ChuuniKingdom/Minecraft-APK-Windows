@@ -2249,3 +2249,48 @@
   3. `ICoreWebView2NewWindowRequestedEventArgs4` / `NewWindowId` は SDK 1.0.4370.26 に無い
      → pop-up の寿命管理は自前のウィンドウの破棄で行う（§758 からの継続）。
   4. pop-up をホストすると**窓が 1 枚増える**点は §759 と同じ（ユーザー確認が要る）。
+
+## §763 (2026-12-05, ARGENT-ff / sign-in lane) — §762 修正版 exe をユーザーのインストール先へ配置（alpha17 公開前の一時配布）
+
+- **やったこと**:
+
+  1. **配布の前提を確認した**: repo は **private**（匿名 API `404` / §113）。
+     §761 版も 9c 殿が exe 差し替えで届けていた（`修正済みexeについて.txt`）ので、
+     同じ手順で §762 版を配置した。**visibility には触っていない**（owner 決事 / §113）。
+  2. **exe を差し替えた**（alpha14 / alpha15 の 2 フォルダ）:
+     - `mcpelauncher-client.exe` ← §762 の clean ビルド
+       （sha256 `12b4a9ee46d80bbca497014cb09cb672590cddf6a7300c0e89849fd19dd8b7ee`、
+       12,041,216 B）。出典は 74 殿の `argent-alpha17-wt\emulator-dev\build-alpha17\client\`。
+       取り込み前に **ninja dry-run が "no work to do"**（＝`d61bd0a` と一致）と
+       作業ツリーの clean を確認した。
+     - `backup\mcpelauncher-client.exe.alpha16-backup` ← 直前（alpha16 版 / `1580076b…`）を保存。
+     - `修正済みexeについて.txt` ← 書き直し（§762 で直した 2 点 / 成功ログ 4 つ /
+       「`the embedded sign-in ended without a redirect URL` が出たら未修正」の判定 /
+       戻し方）。
+     - `修正済みexeについて.alpha16版.txt` ← 9c 殿のメモ（alpha16 版の記述）を保存。
+     - **`apk/` `data/` `game/` には触れていない**（exe 1 ファイルだけ差し替え）。
+  3. **実行はしていない**（§114 準拠・初回サインイン画面を焼かないため）。
+  4. **罠を記録**: ユーザーの `Downloads\minecraft-apk-windows-v0.1.0-alpha16.zip` は
+     **未修正**（§762 が入っていない）。展開して使うと壊れた exe に戻る。
+     §762 入りは (a) alpha17（74 殿が release lane を担当）と (b) 今回ローカル配置した exe のみ。
+     **他の agent が §758/§761 版の exe をユーザーのフォルダへ入れ返さないこと。**
+  5. **節番号の衝突を記録**: 74 殿の `bba6ccc`（alpha17 notes + acceptance ログ）が
+     commit message を "section 762" としていたが、§762 は当方の `d61bd0a` が既に使っている。
+     内容は release lane 側で別物なので実害はないが、本節は §763 とした。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**（当方に実 MSA アカウントが無く E2E を完走できないため）。
+     合図ログ 4 つ:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+     **加えて**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+  2. alpha17 公開後、zip 展開側の exe がローカル配置分と同一 sha であることを確認する。
+- **詰まっている点**:
+
+  1. 実 MSA アカウントが無く、対話サインインの E2E はできない（§762 と同じ）。
+  2. repo が private の間は匿名ダウンロード不可 → alpha17 の zip は 74 殿の publish 完了 +
+     owner の visibility 判断待ち。
+  3. 74 殿の build は進行中（回帰 run → package → publish）なので、
+     publish 分に含まれる exe とローカル配置分が sha 一致するかは publish 後に確認する。
