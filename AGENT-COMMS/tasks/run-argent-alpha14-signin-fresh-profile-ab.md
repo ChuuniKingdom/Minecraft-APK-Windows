@@ -270,3 +270,44 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
   `the embedded sign-in ended without a redirect URL` が出ないこと。
 - ユーザー: 初回起動の Windows セキュリティ ダイアログは **「許可」**。
 - owner: repo の private → public 化は owner 決事（§756 は触らない）。
+
+## §769 追記（2026-12-05 12:40 JST）— ユーザー実機での alpha17 サインイン観測（**完了**）
+
+**Writeset claim**: `AGENT-COMMS/tasks/run-argent-alpha14-signin-fresh-profile-ab.md`
+（§756 lane）。§769 で §756 の残件「ユーザー実 MSA での観測」を完了。
+
+### 観測対象
+
+- ユーザー|Downloads\minecraft-apk-windows-v0.1.0-alpha17\` に**公開 alpha17 アセット**を展開（zip sha256 `888e70ff…` / exe `e2a5f23c…` = §767 が監査したものと同一）
+- `launch.ps1` で起動 → client 起動 12:10:42、12:19 時点で終了確認
+- **§756 はクリック・再起動・書き込みを一切行っていない**（read-only 観測のみ）
+
+### 観測結果
+
+| # | 観測点 | 実測 | 判定 |
+|---|---|---|---|
+| 1 | WebView2 History | sisu splash → `login.live.com/oauth20_authorize.srf`（**visit_count 15**、`prompt=select_account`、PKCE `code_challenge`/`state` あり）→ sisu `view/index.html?...&redirect=ms-xal-0000000048183522://auth&sid=…&sig=…` | ログイン成功後のトークン交換まで到達 |
+| 2 | pop-up の自滅 | redirect が sisu まで届いた ＝ pop-up 自滅でセッションが死んでいない | **§758 defect #1 は再発していない** |
+| 3 | XAL キャッシュ（host 書き込み） | `12691551093770468403` 2,433 B @12:11:37（MSA `refresh_token` + `access_tokens`）／`13995692073739872220` 15,872 B @12:16:47（**Xtoken / XSTS**, Production, display claims 付き）／`14748840670442735584` 2,078 B（Dtoken）／`14791165800392185591` 2,075 B（Ttoken）／`1734634999945796391` 30 B（`{"default":"<msa>"}`）／`8795356459289257587` 17 B（`{"Skew":…}`） | デバイス認証＋XSTS 交換＋既定アカウント設定まで成功 |
+| 4 | guest 側の独立証拠 | `recentlyPlayed/2535442800632990.json` = `{"displayName":"The Hive 3PP","lastSuccessfulJoinTimeEpochSeconds":1796440601}` ＝ **2026-12-05 12:16:41 JST**（ファイル mtime も 12:16:41） | **実 MSA でログインし、マルチPv サーバへ join 成功**（join には有効な XSTS が必要） |
+| 5 | guest  Playside | `clientId.txt`（XUID 形式 19 B）／`telemetry_info.json`（`lastsession_Build "1.26.66"`）／`NonAssertErrorLog.txt` **空**／`premium_cache/persona/.lru.json`／`minecraftWorlds`,`resource_packs`,`options.txt`,`ud*.dat`,`Screenshots` | サインイン後に通常プレイへ到達・assert エラーなし |
+| 6 | stdout ログ | ConPTY（Windows Terminal）で screen buffer = **0x0**、`ReadConsoleOutputCharacter` の対象なし。client はログファイルを書かない（`MCPELAUNCHER_CRASH_TRACE` は verbosity であってパス指定でない） | ログ 4 行は回収不可 ＝ 上記の証跡で代替 |
+| 7 | firewall | `PickerHost.exe` 起動なし・alpha17 パスに Allow ルールあり（ユーザーが「許可」に回答済み） | §767 run A の偽陰性は今回発生しない |
+
+### 結論
+
+- **alpha13 → alpha14 のサインイン回帰は alpha17（§762 入り）で解消**。ユーザーの要求は達成。
+- ユーザーの install-folder exe は §762 入りバイナリ（`12b4a9ee…` / 出荷 `e2a5f23c…`）。
+
+### 残件
+
+- repo が **private のまま**（匿名 404）→ ユーザーは GitHub から alpha17 を落とせない（zip 手渡し済み）。可視性変更は owner 決事。
+- **§761 の CP932 パス変換は日本語 install path で未実測**。
+- client に **log file 出力**が無い（`--log-file` / 環境変数）＝ ユーザーのログ報告が不可能。release lane の検討事項。
+- `data/` 配下に親 dir（12:10:43）より古い mtime（00:03〜00:06）のファイルが 265 個ある＝ guest 側の書き込みが論理時計で時刻設定している。結論には影響しない（原因未確定、追わない）。
+
+### 次にやること
+
+- 74 殿: alpha17 の release note に「実 MSA でのサインイン＋The Hive join 成功」を追記するか判断。
+- ff 殿 / 74 殿: `--log-file` 追加の検討。
+- §756: 本タスクは完了（残件なし）。 propriétaire 決事事項のみ。

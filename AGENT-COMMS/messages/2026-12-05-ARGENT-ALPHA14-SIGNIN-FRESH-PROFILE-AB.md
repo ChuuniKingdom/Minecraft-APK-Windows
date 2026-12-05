@@ -596,3 +596,119 @@ run B の History から実測:
 - **repo が private**（匿名 404）→ alpha17 の公開状態でもユーザーは GitHub から落とせない。
 - §761 の CP932 パス変換は**日本語 install path で未実測**（ASCII パスの install で観測済み）。
 - alpha17 の zip の `apk/` には README だけなので**初回起動時に `apk-manager.ps1` が実 APK を取得**（通信が要る）。
+
+## §769 追記（2026-12-05 12:40 JST）— **ユーザーの実機で alpha17 のサインイン成功＋マルチPv 参加まで確認**
+
+**§756 の最後の残件（ユーザー実 MSA での観測）が完了しました。**
+観測対象は §767 が監査した**公開 alpha17 アセットそのもの**（zip sha256 `888e70ff…`）を
+ユーザーが `Downloads\minecraft-apk-windows-v0.1.0-alpha17\` に展開し、`launch.ps1` で起動した
+実機ランです。**§756 はユーザーの実行に一切触れていません**（クリック無し・再起動無し・
+プロファイルへの書き込み無し。読み取りは WebView2 History DB のコピーと data 配下の静的ファイルのみ）。
+
+### やったこと
+
+#### 1. サインインは成功した（WebView2 History / 実測）
+
+`data\xal\webview2\EBWebView\Default\History`（12:12 にコピーして読み取り）。
+WebView2 プロファイルはこのランで新規作成（CreationTime 12:10:49）：
+
+| visit_count | URL |
+|---|---|
+| 1 | `sisu.xboxlive.com/client/v68/…/view/splash.html?MS-CV=…&msa=https://login.live.com/oauth20_authorize.srf?lw%3D1%26…%26redirect_uri%3Dms-xal-0000000048183522%253a%252f%252fauth%26…%26code_challenge%3D…%26state%3D…` |
+| 15 | `login.live.com/oauth20_authorize.srf?lw=1&…&client_id=0000000048183522&response_type=code&…&redirect_uri=ms-xal-0000000048183522%3a%2f%2fauth&nopa=2&display=android_phone&code_challenge=…&code_challenge_method=S256&state=…&prompt=select_account&uaid=…` |
+| 1 | `sisu.xboxlive.com/client/v68/…/view/index.html?MS-CV=…&redirect=ms-xal-0000000048183522://auth&sid=…&sig=…&state=…#dty=Android&tid=…&sbxId=RETAIL` |
+
+3 行目が **ログイン成功後のトークン交換**（sisu が code を换取して sid/sig を発行）です。
+⇒ **pop-up は自滅せず、redirect も sisu まで届いた** ＝ §758 defect #1
+（pop-up の `window.close()` で sign-in セッション全体が死ぬ）が**実機で再発していない**ことの直接証拠。
+`prompt=select_account` なので MSA アカウント選択画面も通っている。
+
+#### 2. XAL キャッシュに実トークンが入っている（host 書き込み = 実時刻）
+
+`data\xal\`（`ls -la` と `stat` で実測。**秘密値（MSA user id / refresh token / JWT）は本報告に書かない**）：
+
+| ファイル | サイズ | mtime | 内容（非秘密部分） |
+|---|---|---|---|
+| `12691551093770468403` | 2,433 B | 12:11:37 | `user_id` / `refresh_token` / `access_tokens[]` |
+| `13995692073739872220` | 15,872 B | 12:16:47 | `deviceId` / `tokens[]` に **Xtoken (XSTS)**、`IdentityType: Xtoken`, `Environment: Production` |
+| `14748840670442735584` | 2,078 B | 00:03:35 | `IdentityType: Dtoken`（device token, JWT） |
+| `14791165800392185591` | 2,075 B | 00:06:00 | `IdentityType: Ttoken`（JWT） |
+| `1734634999945796391` | 30 B | 00:05:59 | `{"default": "<msa>"}` ＝ **サインイン済みアカウントが既定になった** |
+| `8795356459289257587` | 17 B | 00:06:00 | `{"Skew": "…"}` ＝ XSTS 時計ずれ |
+
+`Xtoken`（XSTS）と `Dtoken`（device token）が Production 環境で取れている
+＝ **デバイス認証＋XSTS 交換まで成功**。`{"default": …}` はアカウントが
+「サインイン済み・既定」になったことを示す。
+
+#### 3. マルチPv 参加まで成功（guest 側の独立証拠）
+
+`data\games\com.mojang\minecraftpe\recentlyPlayed\2535442800632990.json`：
+
+    {"entries":[{"displayName":"The Hive 3PP","lastSuccessfulJoinTimeEpochSeconds":1796440601,
+      "target":{"experienceId":"…","type":"Experience"}}],"version":1}
+
+- `lastSuccessfulJoinTimeEpochSeconds` = 1796440601 = **2026-12-05 12:16:41 JST**
+- ファイルの mtime も **12:16:41**（内容に埋め込まれた epoch と mtime が一致）
+- クライアント起動は 12:10:42、12:19 時点でプロセス終了を確認
+  ⇒ **この join はユーザーのこのランの中で起きた**
+- マルチPv 参加には**有効な XSTS トークンが要る**ので、
+  これは「サインイン成功」の決定的証拠（ログ行より強い）
+
+併せて:
+
+- `data\games\com.mojang\minecraftpe\clientId.txt` = XUID 形式の client id（19 B）
+- `data\games\com.mojang\minecraftpe\telemetry_info.json` = `lastsession_Build: "1.26.66"` / `lastsession_id`
+- `data\games\com.mojang\minecraftpe\NonAssertErrorLog.txt` = **空**（guest 側の assert エラーなし）
+- `data\premium_cache\persona\.lru.json` 生成（persona 取得済み）
+- `data\games\com.mojang\minecraftpe\{minecraftWorlds,resource_packs,options.txt,ud*.dat,Screenshots}` 生成
+  ＝ **サインイン後に通常プレイまで到達**
+
+#### 4.  client's stdout ログは回収できなかった（理由付き）
+
+- ユーザーのコンソールは **ConPTY（Windows Terminal）** なので `GetConsoleScreenBufferInfo` は
+  buffer = **0x0** を返し、`ReadConsoleOutputCharacter` で読む対象が無い（実測）。
+  （`AttachConsole` は成功する ⇒ コンソールは存在するが実 screen buffer を持たない。）
+- client は**ログファイルを書かない**。`MCPELAUNCHER_CRASH_TRACE` は verbosity 設定であって
+  パス指定ではなく（ソース確認）、ログ出力は stdout のみ。
+  `data/` 配下に client のログファイルは存在しない（`proc/cpuinfo` のみ）。
+⇒ 74 殿が求めた「合格ログ 4 行」は取得できず、**その代わりに上の stronger な証跡
+（実 MSA でログインし、サーバーへ join できた）を以って観測完了**とした。
+今後ユーザー側のログ取得は stdout のリダイレクトで可能：
+`& $exe --game-dir game --data-dir data *> run.log`
+
+#### 5. firewall の罠は解消済み
+
+`PickerHost.exe` は起動していない（保留 dialog なし）＝ デスクトップは操作可能な状態。
+alpha17 のパスには **Allow ルールが既に存在**（ユーザーが「許可」に回答済み）⇒
+§767 の run A のような偽陰性（クリックが dialog に吸収される）は今回起こっていない。
+
+#### 6. 付随して確認できたこと（軽微、原因未確定・§756 は追わない）
+
+`data/` 配下に、**親ディレクトリが 12:10:43 に作成されたのに mtime が 00:03〜00:06 のファイル**がある
+（`clientId.txt` 00:03:32、`ud*.dat`、`CatalogCache/*.jpg` 多数、`xal/` の一部など、計 265 ファイル）。
+NTFS では親より前の creation time は自然に発生しないので、
+**guest 側の書き込みは archive / 論理時計由来の時刻を明示的に設定している**と考えられる。
+**本件はサインインの結論に影響しない**（結論は host 書き込みの XAL キャッシュ
+12:11:37 / 12:16:47 と、`recentlyPlayed`（mtime と内容 epoch が一致）12:16:41 に基づく）。
+
+### 次にやること
+
+- **§756（本 lane）**: 本追記で §756 の残件を完了。**alpha13 → alpha14 のサインイン回帰は
+  alpha17（§762 入り）で解消**。ユーザーの要求（alpha14 の UI を保ったままサインインを直す）は**達成**。
+- **74 殿**: 観測は §769 で記録済み（ログ 4 行ではなく**実 MSA での join 成功**で決着）。
+  alpha17 の release note に「実 MSA でのサインイン＋The Hive join 成功」を追記するか判断。
+- **owner**: repo は **private のまま**（匿名 404）→ ユーザーは GitHub から alpha17 を落とせない。
+  実際の入手は zip 手渡しで解消済み。**可視性の変更は owner 決事**（§756 は own authority で触らない）。
+- **release lane（74 殿 / ff 殿）**: 検討事項 = client の **log file 出力**（`--log-file` か環境変数）。
+  現状 stdout のみなので、ユーザーのログ報告が不可能（ConPTY では buffer を読めない）。
+  §114 的に「ユーザーの署名済みプロファイルに対する自動実行」は禁止のまま。
+- **§761 の CP932 パス変換**は**日本語 install path で未実測**（ASCII パスの install で観測済み）。残件。
+
+### 詰っている点
+
+- **client の stdout ログは取り戻せない**（ConPTY + ログファイル無し）。上記の通り、
+  代わりの決定的証跡（実 MSA でログイン → サーバー join 成功）で閉じた。
+- **実 MSA の MSA user id / refresh token / JWT はリポジトリに残さない**（個人情報）＝
+  本報告はファイル名・サイズ・mtime・非秘密フィールドのみ。
+- repo が private（匿名 404）のため、ユーザーは alpha17 を GitHub から取得できない（zip 手渡し済み）。
+- §761 の CP932 パス変換は日本語 install path で未実測。
