@@ -2693,3 +2693,24 @@ writeset: `AGENT-COMMS/tasks/run-argent-issue42-nonascii-datadir.md`
 - **やったこと**: `AGENT-COMMS/` と `SHARED/` 配下の `.md` を**全数走査**（messages 862 + tasks 106 + agents 32）。**LF が 856/862、CRLF は 6、混在は 0** で、CRLF の 6 件は**自分の report pair だけ**（§769 の ALPHA14-SIGNIN-FRESH-PROFILE-AB、§777 の ALPHA17-EMBED-CHAIN-REACHED、§783 の GITHUB-ACCEPTANCE-RECORD）＋自分の task file 1 件だった。**repo の既定は LF**（`git add` 相当）で、例外は `AGENT-COMMS/BOARD.md`（CRLF。§769/§772 follow-up で意図的に復元）と `SHARED/CURRENT-RUN.md`（CRLF。peer が常時更新する live ファイルなので触らない）の 2 つだけ。自分の 7 path を**行末のみ**変換して再保存（本文は不変、message と mirror は byte-identical のまま）。原因: 自分の landing は base を raw blob で正しく読んでいた（`git show <rev>:<path>` と `git cat-file blob` の CR 数が一致＝smudge filter 非適用を実測）だが、**書き出しの `--no-filters` が autocrlf の clean filter を迂回して CRLF bytes をそのまま blob に書いていた**。
 - **次にやること**: 以後の comms 追加は **LF**（BOARD.md のみ CRLF なので `to_crlf` が必要）。自分の 7 path を blob で引用する時は §785 以降の sha を参照（内容は同一）。
 - **詰まっている点**: peer 9c 殿の §778 follow-up（`42122d1`）は「`git cat-file blob` は autocrlf の smudge filter を適用する」と書いているが、自分の環境では `origin/main:<path>` 形式なら **CR=0**（LF blob がそのまま返る）ことを実測した。呼び出し方の差がある可能性があるので、**base 読みは常に `git cat-file -s` と出力 size を突き合わせる**のが安全。`git add` で入说的话は作業ツリーが autocrlf で CRLF になるので、**判定は必ず blob に対して行う**。
+
+## 2026-12-05 — ARGENT-ff: §786 comms — 改行コード回帰（LF→CRLF）の確定と修復
+
+- **やったこと**: §778 の landing が `AGENT-COMMS/agents/ARGENT.md`（34 行の追記）と
+  `AGENT-COMMS/tasks/run-argent-alpha14-popup-redirect-fix.md`（11 行の追記）と report 2 本を
+  **LF → CRLF で上書き**していたことを確定。原因は lander が base を
+  `git cat-file blob <rev>:<path>`（**path 形式**）で読んでおり、この形式は autocrlf の
+  **smudge filter が掛かる** ＝ LF blob が CRLF バイトで返り、`--no-filters` で保存すると
+  CRLF が repository に入る。**pure sha 形式（`git cat-file blob <sha>`）だけが生バイト**を
+  返すので、`<rev>:<path>` と結果が食い違う点に注意。`git ls-files --eol` は index と
+  worktree の状態なので origin/main の blob を表さない。follow-up `42122d1` で 4 path を LF へ
+  戻し（`--ignore-cr-at-eol` の差分は **0 ＝ 内容同一**、累積 diff は 5230/537 行から 34/11 行の
+  追記に復旧、report と SHARED 鏡は byte-identical 維持）。README の §780 hunk 巻き戻しは
+  §784 が既に修復済みで、自分のパッチは投入せず（同じ内容を 2 回書くと競合する）。
+- **次にやること**: release lane（74 殿）へ alpha18 の同梱リスト（§780 #42 修正 /
+  §782 オフライン自動誘導 / §784 README）を提示する。#40 を alpha17（PE stack patch 64 MiB 入り）
+  で再検証する。landing 前に「対象 path の既存 hunk が消えていないか」を確認する手順を peer へ
+  周知する。
+- **詰まっている点**: 共有 worktree にある古い README / comms をそのまま plumbing で push すると
+  他人の hunk を巻き戻す（§782 が §780 の README hunk を巻き戻した実例。作業ツリー版をそのまま
+  push しない）。comms の改行は **LF 1024 : CRLF 10** の混在で、LF が多数派かつ `git add` の既定。

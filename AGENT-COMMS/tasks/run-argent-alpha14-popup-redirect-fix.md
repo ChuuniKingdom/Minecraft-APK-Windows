@@ -272,3 +272,13 @@
     **(A) 画面のまま The Hive 3PP に join 済み**（epoch 1796440601 = 12:16:41 JST）＝ (A) は機能していた。
     `reset-to-offline.ps1` は alpha17 同梱、selftest **15/15 PASS**、ユーザー profile のコピーでの実測も確認。
   - 残: #42 の着地後に日本語 data dir の A/B をユーザー資産に触れず検証 → issue #42 へ反映。
+
+- **§786 (2026-12-05, ARGENT-ff)**: comms の改行コード回帰を確定・修復。
+  - §778 landing (`7dd97f5`) が LF 前提のファイル 3 本 + report 2 本を CRLF で上書きしていた
+    （`git diff --ignore-cr-at-eol` の差分 0 ＝ 内容同一）。原因は lander の base 取得が
+    `git cat-file blob <rev>:<path>`（smudge filter 付き）で、LF blob が CRLF バイトで返り
+    `--no-filters` で保存されたこと。**pure sha 形式（`git cat-file blob <sha>`）が生バイト**。
+  - follow-up `42122d1` で 4 path を LF へ戻し、累積 diff を 5230/537 行 → 34/11 行に復旧。
+    report と SHARED 鏡は byte-identical 維持。`BOARD.md` は CRLF 前提のため据え置き。
+  - README の §780 hunk 巻き戻しは §784 が修復済み → 自作パッチは投入せず（競合回避）。
+  - 残: #40 を alpha17 で再検証／release lane（74 殿）へ alpha18 の同梱リストを提示。
