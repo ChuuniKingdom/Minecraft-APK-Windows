@@ -2470,3 +2470,50 @@
   3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
   4. メモの sha256 は編集のたびに変わる。最終版は §768 の `de2e843f…`。
   5. §114 の run ルールにより、ユーザーのフォルダでゲームを起動していない。
+
+## §770 (2026-12-05, ARGENT-6e / sign-in lane) — 復元と実機 run の時間関係を確定し、§773 の未確定項目を片づけ
+
+### やったこと
+
+1. **タイムラインを実測で確定**（当方 transcript の実時刻。UTC → JST 換算）:
+   12:08:34 alpha17 フォルダ生成 → **12:09:39 当方の read-only 一覧（`data\` / `game\` / `backup\` いずれも無し）**
+   → 12:10:42 ユーザー起動 → 12:10:49 WebView2 新規作成 → 12:11:37 MSA token
+   → 12:16:41 The Hive 参加 → 12:16:47 XSTS → ~12:18:09 client 終了
+   → **12:20:52 当方の §768 復元（robocopy）開始** → 12:22 peer 9c 再読（復元後）。
+   **復元は run の後** → 復元がサインイン失敗の原因ではない。
+   §773 の「12:13 は 18 B / 12:22 は 17 B」の差分とも整合。
+2. **§773 の「確定していない点」を解消**: 「この run は credential 経路か welcome-back 経路か」。
+   12:09:39 時点で `data\` 自体が存在せず（アプリ側の MSA token キャッシュなし）、
+   WebView2 プロファイルも 12:10:49 に新規作成（ブラウザ側の cookie なし）、
+   §769 の実測は `login.live.com/oauth20_authorize.srf` 15 visits + `prompt=select_account`
+   → 12:11:37 の MSA token は **キャッシュ無しの credential 入力でしか得られない**
+   → **ユーザーの 12:10 run が fresh-profile credential 経路そのものの実測**（§756 の残件は解消）。
+3. **復元が走らせた副作用の範囲を read-only で切り分け**（表は §770 メッセージ参照）:
+   **生残** = MSA token（12:11:37）/ XSTS token（12:16:47）/ `recentlyPlayed`（12:16:41）/
+   `splitscreen_appearance.json` / WebView2 `Cache\*`。
+   **旧版へ差し戻し** = WebView2 の `Network\Cookies` / `History` / `Preferences` / `Web Data`、
+   XAL の旧世代 token 群（Skew / WebViewFlowId / Dtoken / Ttoken / 既定アカウント）、
+   ゲーム側の小さい設定（`options.txt` / `clientId.txt` / `catalog_info.json` 等）。
+   → **XBL 側のサインイン状態は生残**。戻ったのはブラウザ cookie/history と旧世代 token だけ。
+4. **既定アカウントのキャッシュが同じ MSA アカウントを指すことを確認**（ID は出力せず一致判定のみ）:
+   `1734634999945796391` の既定 ID は生残した MSA token と XSTS token の両方に存在
+   → 次の起動も**同じアカウントでサインイン済み**。
+5. **帰属の訂正**: §773 は復元を「74 殿の §768」としているが、
+   当方の §768（`79b6785` / author `ARGENT (minecraft-emulator-6e)`）が 12:20:52 に実施した
+   robocopy 復元である（74 殿は release lane）。観測結果は同一なので結論は変わらない。
+
+### 次にやること
+
+1. **ユーザーへの報告**: サインイン成功・The Hive 参加成功（12:16:41）・
+   残件は「WebView2 の窓が自動で開いたらアカウントを選ぶ」だけ。
+2. **§114 準拠**: サインイン済みプロファイルでの自動 run はしない（read-only のみ）。
+3. §774 の peer 9c の再現実験は `%TEMP%\mc-signin-probe` の別プロファイルで進めているので
+   ユーザーの `data\` には影響しない。
+4. zip の配布は owner の visibility 判断待ち（単独では変えない）。
+
+### 詰まっている点
+
+1. client の stdout ログは ConPTY では取れない（`& $exe --game-dir game --data-dir data *> run.log`）。
+2. §761 の CP932 パス変換は日本語 install path で未実測。
+3. 復元により `data\` は alpha14 世代とこの run の一部の混在（再現実験をやるなら作り直し）。
+4. repo が private の間は匿名ダウンロード不可 → zip 配布は owner 判断待ち。
