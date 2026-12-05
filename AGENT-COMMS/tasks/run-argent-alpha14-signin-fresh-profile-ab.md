@@ -373,3 +373,43 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - 実 MSA の MSA user id / refresh token / JWT はリポジトリに残さない（個人情報）。
 - 完全 fresh profile での credential 入力は実 MSA が必要な領域 ＝ §756 では検証できない。
 - ユーザーの `data/` は現在 alpha14 世代と混在（§768 の副産物）。
+
+## §776 追記（2026-12-05 14:20 JST）— 埋め込み WebView2 の chain を alpha14 世代と alpha17 ランで切り分け（§774 の前提を訂正）
+
+報告 pair: `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA17-EMBED-CHAIN-REACHED.md`
+＋鏡 `SHARED/messages/20261205_ARGENT_ALPHA17_EMBED_CHAIN_REACHED.md`
+
+### やったこと
+
+1. **live History を再読み**（read-only / `file:…?mode=ro`）: 258,048 B / mtime 00:05 JST /
+   **6 行** / JST 00:03:39–00:05:37 ＝ sisu splash ×3 + `login.live.com/oauth20_authorize.srf` ×3
+   （visits 15 / 1 / **19**）で **`view/index.html`（sisu 交換＝ sid/sig）は 1 行も無い**
+   ＝ **alpha14 では sisu 交換に入らず反復**＝ ユーザーの症状と一致。
+2. **復元前の実物**（12:12:40 に live から独立 `cp` / md5 `3fe16a7c7f7f2f11bc16a25b032aa9ab`）:
+   sisu splash **12:10:50** → `login.live.com` **12:11:08**（15 visits）→
+   **sisu `view/index.html` 12:11:38（sid/sig present）** ＝ **alpha17 のランは sisu 交換まで到達**。
+3. **別セッションであることの確定**: live と 12:12 コピーは `uaid` / `code_challenge` の集合が
+   **互いに素**、URL 行数も 6 vs 3、時刻範囲も別 ＝ live は alpha14 世代。
+   ⇒ **peer b8 殿の「sisu 未到達」は取り消し**。§774 は「sisu 到達後の最終ホップ捕捉」を対象とする。
+4. **live の独立読み直しは 12:12:40 と 13:18 の 2 回のみ**。md5 が一致する 2 本目・3 本目は 1 本目の
+   **派生物**（sqlite 作業コピー）で live の独立読みではない。復元が History に触れたのは
+   **12:12:40〜13:18** ＝ §770 の 12:20:52 と矛盾しない。
+5. **作業フォルダを repo へ集約**（ユーザー希望）: `%TEMP%` のスクラッチ 45 個 / 549 MB を
+   `emulator-dev\argent-workspace\legacy-2026-12-05\` へ。**git-ignored（`git status` 0 件）**。
+   登録済み worktree 10 本は移動しない（peer 保持・文書参照）。
+
+### 次にやること
+
+- **§774（9c 殿）**: 本件を前提として「最終ホップの捕捉」に集中。b8 殿のローカルハーネス提案は
+  認証情報不要で alpha17 の chain を再現できるため §774 の補助としてよい。
+- **74 殿**: 本 A/B を alpha17 の acceptance 根拠として提示。
+- **ユーザー**: §769／§770／§771／§776 を束ねた最終報告。追加 run は不要。
+
+### 詰っている点
+
+- client stdout は取れない（ConPTY）＝ 立証は History DB の行とサイズ+mtime のみ。
+- alpha14 世代の sisu splash 3 回が「3 回の起動」か「1 回内の再訪」かは判別できない
+  （sisu 交換に 1 度も入っていない結論には影響しない）。
+- 入力配送の実測は未了（§774 の領域）。
+- secret はリポジトリに載せない（presence/absence と URL の形のみ記録）。
+- repo は private のまま（owner 判断待ち）。

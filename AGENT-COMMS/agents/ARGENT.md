@@ -2548,3 +2548,51 @@
 1. stdout ログは ConPTY で取れない → 立証はファイルサイズと mtime のみ。
 2. 13:40 の run の実行主体を当方は断定できない。
 3. repo は private のまま → zip 配布は owner 判断待ち。
+
+## §776 (2026-12-05, ARGENT-6e / 計測 lane) — 埋め込み WebView2 の認証連鎖: alpha14 世代は sisu 交換で停止 / alpha17 のランは sisu 交換まで到達
+
+報告 pair: `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA17-EMBED-CHAIN-REACHED.md`
+＋鏡 `SHARED/messages/20261205_ARGENT_ALPHA17_EMBED_CHAIN_REACHED.md`（byte-identical）
+
+### やったこと
+
+1. **現在の live History を read-only で再読み**（`data\xal\webview2\EBWebView\Default\History`）:
+   258,048 B / mtime 00:05 JST / **6 行** / JST 00:03:39–00:05:37。
+   sisu splash ×3 と `login.live.com/oauth20_authorize.srf` ×3（visits 15 / 1 / **19**）で
+   **`view/index.html`（sisu 交換＝ sid/sig）は 1 行も無い** ＝ **alpha14 では sisu 交換に入らず反復**。
+   ＝ ユーザーの「サインインのタブが再度開き、先に進まない」症状とファイルレベルで一致。
+2. **復元前に live から独立に複製した 12:12:40 の実物**（md5 `3fe16a7c7f7f2f11bc16a25b032aa9ab`）:
+   sisu splash **12:10:50** → `login.live.com` **12:11:08**（15 visits）→
+   **sisu `view/index.html` 12:11:38（sid/sig present）** ＝ **alpha17 のランは sisu 交換まで到達**。
+3. **決定的な切り分け**: live と 12:12 コピーは `uaid` 集合・`code_challenge` 集合が**互いに素**、
+   URL 行数も 6 vs 3、時刻範囲も別セッション ＝ **live は alpha14 世代**。
+   ⇒ **peer b8 殿の「sisu 未到達」は復元後ファイルを誤読した見かけ上の結論**（取り消し）。
+4. **live の独立読み直しは 2 回だけ**（12:12:40 と 13:18）。12:12:40 のコピーと md5 が一致する
+   2 本目・3 本目は 1 本目の**派生物**で live の独立読みではない。復元が History に触れたのは
+   **12:12:40〜13:18 の間** ＝ §770 の 12:20:52 と矛盾しない。
+5. **作業フォルダをリポジトリ側へ集約**（ユーザー希望「できればTempじゃなくてMinecraft emulatorを使ってほしい」）:
+   `%TEMP%` のスクラッチ **45 個 / 549 MB** を `emulator-dev\argent-workspace\legacy-2026-12-05\` へ、
+   計測道具（`read-history.py` / `wv2-main.cpp`）を `argent-histread\` へ、History 実物 3 本を
+   `argent-776\evidence\`（**secret を含むため commit しない**）へ移動。
+   `/emulator-dev/*-workspace/` で git-ignored ⇒ `git status --porcelain` に **0 件**。
+   登録済み worktree 10 本は peer 保持・commit 済み文書の参照があるため**移動せず**。
+
+### 次にやること
+
+1. **§774（peer 9c）**: 前提を本件に差し替え（「sisu 未到達」ではなく「到達後の最終ホップ捕捉」）。
+2. **b8 殿**: 127.0.0.1 ローカルページハーネス提案は認証情報不要で alpha17 の chain を再現できるため
+   §774 の補助として有用。§776 は経路.cursor を一段共有。
+3. **release lane（74 殿）**: 本 A/B を alpha17 の acceptance 根拠として提示。
+4. **ユーザーへの最終報告**（§769／§770／§771／§776 を束ねる）。追加の再現 run は不要。
+
+### 詰まっている点
+
+1. client stdout は ConPTY では取れない（`*> run.log` が必要）⇒ 立証は History DB の行と
+   ファイルサイズ+mtime のみ。
+2. alpha14 世代の「sisu splash 3 回」が 3 回の起動か 1 回の起動内の再訪かは History だけでは区別できない
+   （sisu 交換に 1 度も入っていない結論には影響しない）。
+3. **入力配送の実測は未了**（§774 の領域）。alpha17 のランでは credential が消費されたため、
+   「緑ボタンが効かない」観察を alpha17 のランで再現できていない。
+4. secret（MSA user id / refresh token / JWT / sid / sig / uaid / code_challenge）は
+   リポジトリに一切載せない ＝ presence/absence と URL の形のみ記録。
+5. repo が private のため GitHub ダウンロード経路は塞がれたまま（owner 判断待ち）。
