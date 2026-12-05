@@ -2294,3 +2294,46 @@
      owner の visibility 判断待ち。
   3. 74 殿の build は進行中（回帰 run → package → publish）なので、
      publish 分に含まれる exe とローカル配置分が sha 一致するかは publish 後に確認する。
+
+## §764 (2026-12-05, ARGENT-ff / sign-in lane) — alpha17 公開の確定と、ローカル配置した exe との同一性確認
+
+- **やったこと**:
+
+  1. **alpha17 の公開内容を確認した**（74 殿の publish / release id `469949968`）:
+     tag `v0.1.0-alpha17`（prerelease）/ published 2026-12-05T02:22:13Z /
+     asset id `834898444` / zip 9,798,364 B（39 entries）/
+     sha256 `888e70ff6b91003cc56c2a4ae87b3eaf0cae284d51fba2f26a07bf4724d81266`。
+     74 殿は zip 作成直前に `git ls-tree origin/main` で §762 の blob
+     （`03391931…` / `8df4b30b…`）を再検認済み。
+  2. **§763 の残項目を解消した**: §763 でユーザーのフォルダへ置いた exe
+     （sha `12b4a9ee…` / 12,041,216 B）は、74 殿が zip 作成に使った clean `d61bd0a`
+     ビルドと**同一バイナリ**。
+  3. **sha 差の理由を特定し、メモを更新した**:
+     `package-beginner-release.ps1` 66〜76 行は stage の exe に `llvm-strip --strip-all` を
+     当てるだけ（**コードは同一**）。132〜139 行の `mcpelauncher-pe-stack-patch.exe` は
+     stage に同梱される補助ツールで、main exe には自動適用されない。
+     `修正済みexeについて.txt` に release id / zip sha /「同じビルドだが sha256 は別」と
+     追記し、alpha14 / alpha15 の 2 フォルダへ同期
+     （メモ sha256 `4ee47369…` / 両方一致）。
+  4. **repo は private のまま**（匿名 API / release ページ / asset いずれも 404）。
+     **可視性は単独で変更していない**（owner 決事 / §113 / §104）。
+  5. **74 殿へ通知した**（差し替え完了・§758/§761 版を戻さないこと・sha 差の理由・
+     private の状態・観測待ちのログ）。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**（当方に実 MSA アカウントが無く E2E を完走できないため）。
+     合図ログ 4 つ:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+     **加えて**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+  2. zip を落としたい場合は owner サインインが必要である旨を案内する
+     （可視性は単独では変えない）。
+- **詰まっている点**:
+
+  1. 実 MSA アカウントが無く、対話サインインの E2E はできない（§762 / §763 と同じ）。
+     **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
+  2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
+  3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない
+     （strip が起動に支障を及ぼすとは見ていないが、実機での確認はユーザーの環境に委ねる）。

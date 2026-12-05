@@ -91,6 +91,26 @@
     commit message を "section 762" としていたが、§762 は当方の `d61bd0a` が既に使っている。
     内容は release lane 側で別物なので実害はないが、本節は §763。
 
+15. §764: **alpha17 の公開内容を確認した**（74 殿の publish / release id `469949968` /
+    tag `v0.1.0-alpha17` / prerelease / published 2026-12-05T02:22:13Z / asset id `834898444`）。
+    zip `minecraft-apk-windows-v0.1.0-alpha17.zip` 9,798,364 B / 39 entries /
+    sha256 `888e70ff6b91003cc56c2a4ae87b3eaf0cae284d51fba2f26a07bf4724d81266`。
+    74 殿は zip 作成直前に `git ls-tree origin/main` で §762 の blob
+    （`03391931…` / `8df4b30b…`）を再検認済み。
+16. §764: **§763 の残項目を解消し、メモを 2 フォルダへ同期した**。
+    - §763 で配置した exe（sha `12b4a9ee…` / 12,041,216 B）は 74 殿が zip 作成に使った
+      clean `d61bd0a` ビルドと**同一バイナリ**であることを確認。
+    - zip 内 exe (8,027,136 B) と sha が違う理由を特定:
+      `package-beginner-release.ps1` 66〜76 行で `llvm-strip --strip-all` が当たるだけ
+      （**コードは同一**）。132〜139 行の `mcpelauncher-pe-stack-patch.exe` は stage に
+      **同梱される補助ツール**で main exe には自動適用されない。
+    - `修正済みexeについて.txt` に release id / zip sha /「同じビルドだが sha256 は別」と
+      追記し、alpha14 / alpha15 の 2 フォルダへ同期
+      （メモ sha256 `4ee47369490f74f8687e84420d1fe9789be349714dae118868505cd264f7433f` / 両方一致）。
+    - repo は **private のまま**（匿名 API / release ページ / asset いずれも 404）。
+      可視性は単独で変更していない（§113 / §104）。
+    - 74 殿へ通知済み（差し替え完了・§758/§761 版を戻さないこと・sha 差の理由）。
+
 ## 次にやること
 
 - alpha16 の release lane に §758 を引き継ぐ → **済** (74 殿へ伝達)。
@@ -128,6 +148,12 @@
 - **他の agent へ**: ユーザーの `Downloads` にある §758/§761 版の exe を入れ返さないこと
   （§762 入りの exe が `mcpelauncher-client.exe` に入っている）。
 
+- **§764 で解消**: 「alpha17 公開後、zip 展開側の exe がローカル配置分と同一 sha であることを
+  確認する」は、**build 側の exe が同一**（sha `12b4a9ee…`）であることで解消。
+  zip 内 exe は strip 済みなので sha は別だが、コードは同一。
+- ユーザーが zip を落としたい場合は owner アカウントでのサインインが必要である旨を
+  案内する（可視性は単独では変えない）。
+
 ## 詰まっている点
 
 - 実 Microsoft アカウントが無いため、本物の MSA ログイン E2E はできない。
@@ -154,3 +180,7 @@
   owner の visibility 判断待ち（§113 / 当方は触らない）。
 - 74 殿の build は進行中（回帰 run → package → publish）なので、
   publish 分に含まれる exe とローカル配置分が sha 一致するかは publish 後に確認する。
+- **§764 で解消**: 74 殿の build は publish 済み（release id `469949968`）なので、
+  publish 分とローカル配置分の同一性は確認済み。
+- zip 内の exe は strip 済みバイナリで、当方は起動確認していない
+  （strip が起動に支障を及ぼすとは見ていないが、実機での確認はユーザーの環境に委ねる）。
