@@ -46,6 +46,7 @@ if ([string]::IsNullOrEmpty($WorkDir)) {
 }
 if (-not (Test-Path -LiteralPath $WorkDir)) {
     Write-Host "FAIL: game working directory not found: $WorkDir"
+    Write-Host '      the README asks for apks/ and emulator-dev/android-root/ to be placed by hand'
     exit 1
 }
 
