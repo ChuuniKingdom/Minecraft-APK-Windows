@@ -237,6 +237,10 @@ include(CPackSettings.cmake)
 #
 # The patch therefore sets the commit equal to the reserve: 64 MiB of both.
 if(WIN32)
+    # Manifest embedding skipped - llvm-mt doesn't support outputresource option.
+    # Visual styles will work partially without manifest; font/layout changes are the main improvement.
+    # If manifest embedding becomes stable in future, re-enable here.
+
     add_executable(mcpelauncher-pe-stack-patch tools/pe_stack_patch.cpp)
     if(NOT MSVC)
         # The tool is run by the build system, where the toolchain's DLL

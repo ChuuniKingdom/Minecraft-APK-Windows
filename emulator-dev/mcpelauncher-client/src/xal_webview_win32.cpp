@@ -155,8 +155,8 @@ constexpr int kIdPaste = 1001;
 constexpr int kIdOk = 1002;
 constexpr int kIdCancel = 1003;
 
-constexpr int kDialogWidth = 900;
-constexpr int kDialogHeight = 400;
+constexpr int kDialogWidth = 960;
+constexpr int kDialogHeight = 520;
 constexpr UINT kRedirectMessage = WM_APP + 0x4a;
 
 std::mutex g_dialogMutex;
@@ -172,6 +172,7 @@ struct DialogState {
     std::string expectedState;
     HWND edit = nullptr;
     HWND status = nullptr;
+    HFONT dialogFont = nullptr;
     bool accepted = false;
     bool cancelled = false;
     bool finished = false;
@@ -234,38 +235,79 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             if(!state) {
                 return -1;
             }
-            // The default GUI font is used on purpose: setting a font would
-            // pull in gdi32, which the client does not link today.
+
+            // Create Segoe UI font (9pt) with Japanese fallback (Yu Gothic / Meiryo UI)
+            // Use DEFAULT_CHARSET so the font mapper picks the best match for the system locale.
+            HDC hdc = GetDC(hwnd);
+            HFONT font = CreateFontW(
+                -MulDiv(9, GetDeviceCaps(hdc, LOGPIXELSY), 72), // 9pt height
+                0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                L"Segoe UI"
+            );
+            ReleaseDC(hwnd, hdc);
+            state->dialogFont = font;
+
             auto makeControl = [&](const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h,
                                    int id) -> HWND {
-                return CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, hwnd,
-                                       (HMENU) (intptr_t) id, GetModuleHandleW(nullptr), nullptr);
+                HWND ctrl = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, hwnd,
+                                           (HMENU) (intptr_t) id, GetModuleHandleW(nullptr), nullptr);
+                if(ctrl && font) {
+                    SendMessageW(ctrl, WM_SETFONT, (WPARAM) font, TRUE);
+                }
+                return ctrl;
             };
 
+            // Bilingual instructions (Japanese + English)
             const wchar_t* instructions =
+                    L"既定のブラウザで Microsoft サインイン ページが開かれました。\r\n"
                     L"A Microsoft sign-in page was opened in your default browser.\r\n"
+                    L"そこでサインインし、確認ページで [続行] / [Continue] を押してください。\r\n"
                     L"Finish the sign-in there (sign in, then press Continue on the confirmation page).\r\n\r\n"
+                    L"その後、ブラウザは次の文字列で始まるアドレスへ遷移します：\r\n"
                     L"The browser then goes to an address that starts with:\r\n"
                     L"%s\r\n\r\n"
-                    L"Windows is set up to hand that address back to this program automatically. If the browser asks\r\n"
-                    L"whether it may open this program, allow it. If it does not return automatically, copy the full\r\n"
-                    L"address from the browser's address bar (an error page there is normal) and paste it below.";
+                    L"Windows はそのアドレスを自動的にこのプログラムへ返すよう設定されています。\r\n"
+                    L"Windows is set up to hand that address back to this program automatically.\r\n"
+                    L"ブラウザが「このプログラムを開いてよいか」と確認したら許可してください。\r\n"
+                    L"If the browser asks whether it may open this program, allow it.\r\n"
+                    L"自動で戻らない場合は、ブラウザのアドレスバーから完全なアドレスをコピーし\r\n"
+                    L"(エラーページが表示されるのは正常です)、下欄に貼り付けてください。\r\n"
+                    L"If it does not return automatically, copy the full address from the browser's "
+                    L"address bar (an error page there is normal) and paste it below.";
             std::wstring instructionText = instructions;
             size_t prefixPos = instructionText.find(L"%s");
             if(prefixPos != std::wstring::npos) {
                 instructionText.replace(prefixPos, 2, toWide(state->scheme));
             }
-            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 16, 10, kDialogWidth - 32, 240, 0);
+            HWND label = makeControl(L"STATIC", instructionText.c_str(), 0, 20, 16, kDialogWidth - 40, 260, 0);
             (void) label;
 
-            state->edit = makeControl(L"EDIT", L"", ES_AUTOHSCROLL, 16, 258, kDialogWidth - 32, 26, 0);
+            state->edit = makeControl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 20, 288, kDialogWidth - 40, 32, 0);
 
-            state->status = makeControl(L"STATIC", L"Waiting for the sign-in page to return...", 0, 16, 292,
-                                        kDialogWidth - 32, 30, 0);
+            state->status = makeControl(L"STATIC", L"サインイン ページの完了を待機中... / Waiting for the sign-in page to return...", 0, 20, 330,
+                                        kDialogWidth - 40, 28, 0);
 
-            makeControl(L"BUTTON", L"Paste from clipboard", BS_PUSHBUTTON, 16, 344, 180, 30, kIdPaste);
-            makeControl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON, kDialogWidth - 250, 344, 110, 30, kIdOk);
-            makeControl(L"BUTTON", L"Cancel", BS_PUSHBUTTON, kDialogWidth - 130, 344, 110, 30, kIdCancel);
+            // Standard Windows button layout: OK / Cancel bottom-right, Paste left
+            int btnW = 110;
+            int btnH = 32;
+            int btnY = kDialogHeight - 70;
+            int rightMargin = 20;
+            int gap = 10;
+            int cancelX = kDialogWidth - rightMargin - btnW;
+            int okX = cancelX - gap - btnW;
+            int pasteX = 20;
+            int pasteW = 160;
+
+            makeControl(L"BUTTON", L"クリップボードから貼付 / Paste from clipboard", BS_PUSHBUTTON, pasteX, btnY, pasteW, btnH, kIdPaste);
+            makeControl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON, okX, btnY, btnW, btnH, kIdOk);
+            makeControl(L"BUTTON", L"キャンセル / Cancel", BS_PUSHBUTTON, cancelX, btnY, btnW, btnH, kIdCancel);
+
+            // Apply font to the dialog window itself (for title bar if needed)
+            if(font) {
+                SendMessageW(hwnd, WM_SETFONT, (WPARAM) font, TRUE);
+            }
 
             SetTimer(hwnd, kClipboardTimer, 500, nullptr);
             SetFocus(state->edit);
@@ -284,13 +326,13 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             if(id == kIdPaste) {
                 std::string text = trimUrl(readClipboardText());
                 if(text.empty()) {
-                    setStatus(state, L"The clipboard does not contain any text.");
+                    setStatus(state, L"クリップボードにテキストがありません。 / The clipboard does not contain any text.");
                     return 0;
                 }
                 SetWindowTextW(state->edit, toWide(text).c_str());
                 setStatus(state, XalWebViewWindows::isAcceptableUrl(text, fromWide(state->prefix))
-                                          ? L"URL pasted from the clipboard. Press OK to continue."
-                                          : L"Pasted text does not look like the expected URL. Paste the full address.");
+                                          ? L"URL を貼り付けました。OK を押してください。 / URL pasted from the clipboard. Press OK to continue."
+                                          : L"貼り付けたテキストが期待する URL の形式ではありません。完全なアドレスを貼り付けてください。 / Pasted text does not look like the expected URL. Paste the full address.");
                 return 0;
             }
             if(id == kIdOk) {
@@ -304,16 +346,18 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                     text = inboxUrl;
                 }
                 if(text.empty()) {
-                    setStatus(state, L"Please paste the final URL first.");
+                    setStatus(state, L"先に最終 URL を貼り付けてください。 / Please paste the final URL first.");
                     return 0;
                 }
                 if(!XalWebViewWindows::isAcceptableUrl(text, fromWide(state->prefix))) {
-                    setStatus(state, L"This URL does not match the expected address. Copy the address bar of the "
+                    setStatus(state, L"この URL は期待するアドレスと一致しません。サインイン完了後のブラウザのアドレスバーをコピーしてください。 / "
+                                     L"This URL does not match the expected address. Copy the address bar of the "
                                      L"browser after the sign-in finished.");
                     return 0;
                 }
                 if(!hasOAuthResult(text)) {
-                    setStatus(state, L"This address does not contain the sign-in code. Copy the full address "
+                    setStatus(state, L"このアドレスにはサインイン コードが含まれていません。ブラウザから完全なアドレスをコピーしてください。 / "
+                                     L"This address does not contain the sign-in code. Copy the full address "
                                      L"from the browser.");
                     return 0;
                 }
@@ -321,7 +365,8 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                     Log::warn("XalWebViewWin32", "the address carries a state of %zu chars, the running sign-in "
                                                  "expects %zu chars",
                               stateParam(text).size(), state->expectedState.size());
-                    setStatus(state, L"This address is from an older sign-in. Copy the address of the sign-in "
+                    setStatus(state, L"このアドレスは古いサインインのものです。現在開いているサインイン ページのアドレスをコピーしてください。 / "
+                                     L"This address is from an older sign-in. Copy the address of the sign-in "
                                      L"page that is open now.");
                     return 0;
                 }
@@ -370,13 +415,12 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                     if(current.empty()) {
                         if(hasOAuthResult(text) && stateMatches(state->expectedState, text)) {
                             SetWindowTextW(state->edit, toWide(text).c_str());
-                            setStatus(state, L"Final URL detected on the clipboard. Press OK to continue.");
+                            setStatus(state, L"クリップボードで最終 URL を検出しました。OK を押してください。 / Final URL detected on the clipboard. Press OK to continue.");
                         } else {
                             // An old entry that only shares the prefix is not a
                             // redirect address of this sign-in.  Filling the box
                             // with it would stop the sign-in without a message.
-                            setStatus(state, L"Waiting for the sign-in page to return (an address from an older "
-                                             L"sign-in was ignored).");
+                            setStatus(state, L"サインイン ページの完了を待機中 (古いサインインのアドレスは無視されました) / Waiting for the sign-in page to return (an address from an older sign-in was ignored).");
                         }
                     }
                 }
@@ -400,6 +444,11 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                 }
             }
             KillTimer(hwnd, kClipboardTimer);
+            // Clean up the font
+            if(state && state->dialogFont) {
+                DeleteObject(state->dialogFont);
+                state->dialogFont = nullptr;
+            }
             // Do not call PostQuitMessage here: show() may run on the game's
             // main thread, and a thread-wide WM_QUIT would terminate the
             // game's own message loop when this dialog closes.
