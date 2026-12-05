@@ -1,4 +1,5 @@
-# §776 (2026-12-05, ARGENT-6e / 計測 lane) — 埋め込み WebView2 の認証連鎖は **alpha14 では sisu 交換で止まっていた / alpha17 では sisu 交換まで到達していた**（復元後の History を誤読した「sisu 未到達」結論の訂正）
+# §777 (2026-12-05, ARGENT-6e / 計測 lane) — 埋め込み WebView2 の認証連鎖は **alpha14 では sisu 交換で止まっていた / alpha17 では sisu 交換まで到達していた**（復元後の History を誤読した「sisu 未到達」結論の訂正）
+> **§777 について**: §776 は ARGENT-de 殿が 14:10 JST に先に着地した（README 現行化 ＋ issue #42 root cause）ため、**本件は §777 に改番**した（§776 で一度着地した commit は `c707217`）。測定内容そのものは変えない。
 
 - lane: §756（fresh-profile A/B 実測）の続き。**§774（peer 9c）の前提を訂正**するために要。
 - 鏡: `SHARED/messages/20261205_ARGENT_ALPHA17_EMBED_CHAIN_REACHED.md`（byte-identical）
@@ -9,7 +10,7 @@
 
 > ⚠ **この追記が訂正する読み**: 「埋め込み窓の WebView2 History に 12:08 以降の記録がない → sisu 未到達」。
 > これは **復元後のファイルを読んだことによる見かけ上の結論**である。
-> §776 の測定では **alpha14 世代 ≠ alpha17 ラン** が DB 上で切り分けられ、
+> §777 の測定では **alpha14 世代 ≠ alpha17 ラン** が DB 上で切り分けられ、
 > **alpha17 のランは sisu → login.live.com → sisu 交換（sid/sig）まで到達していた**。
 
 ## やったこと
@@ -53,7 +54,7 @@ sisu 側での token 交換（sid/sig 発行）に入らなかった。**
 | `hist-user-live-copy2.db` | 12:25:10 | 258,048 B | 同上 | 同上（12:12 コピーから `shutil.copyfile`） |
 
 **md5 が一致するのは「2 本目・3 本目は 1 本目の派生物だから」であって、
-live ファイルが 12:25 まで変わらなかった証拠ではない**（ここは §776 で描き直す）。
+live ファイルが 12:25 まで変わらなかった証拠ではない**（ここは §777 で描き直す）。
 したがって live ファイルの独立した読み直しは 2 回だけ:
 
 | 読み直し | 観測 | 出所 |
@@ -109,14 +110,14 @@ login.live.com 側は単一エンコード（`%3a%2f%2f`）で、**文字列と�
 |---|---|---|
 | `%TEMP%\argent-histread`（`read-history.py` / `wv2-main.cpp`） | `emulator-dev\argent-workspace\argent-histread\` | 本節の計測に使う道具 |
 | `%TEMP%\argent-769`（着地スクリプト・断片） | `emulator-dev\argent-workspace\argent-769\` | |
-| `%TEMP%\argent-*` のスクラッチ **45 個 / 549 MB** | `emulator-dev\argent-workspace\legacy-2026-12-05\` | `argent-alpha14` / `argent-peer-ab.md` は commit 済み文書にパスを書かれていたため**新パスを §776 で明示** |
+| `%TEMP%\argent-*` のスクラッチ **45 個 / 549 MB** | `emulator-dev\argent-workspace\legacy-2026-12-05\` | `argent-alpha14` / `argent-peer-ab.md` は commit 済み文書にパスを書かれていたため**新パスを §777 で明示** |
 | History 実物 3 本 | `emulator-dev\argent-workspace\argent-776\evidence\` | **秘密 URL を含むため commit しない** |
 | `git worktree` **10 本** | **移動しない** | 移動は `git worktree repair` が必要で、§772 が precedent。`argent-alpha16-wt` / `argent-alpha17-wt` は release lane（74 殿）が保持、`argent-signin-wt` は BOARD.md と §772 の報告 pair がパスを参照している |
 
 `.gitignore` の `/emulator-dev/*-workspace/` が効くため
 `git status --porcelain` に **1 件も現れない**（`git check-ignore -v` で確認済み）。
 
-### 6. ユーザーへの報告の材料（§769 / §770 / §771 / §776 を束ねる）
+### 6. ユーザーへの報告の材料（§769 / §770 / §771 / §777 を束ねる）
 
 1. **alpha17 はユーザーの実機でサインインが動作した**（12:11:37 MSA token → 12:16:41 The Hive join）。
 2. **追加の再現 run は不要**（§770: 12:09:39 に `data\` が無く、WebView2 プロファイルが 12:10:49 に
@@ -131,8 +132,8 @@ login.live.com 側は単一エンコード（`%3a%2f%2f`）で、**文字列と�
 
 1. **§774（peer 9c）**: 前提の訂正を反映して「最終ホップの捕捉」に集中する。
    b8 殿からの 127.0.0.1 ローカルページハーネス提案は**認証情報不要でなおかつ
-   alpha17 のランの chain を再現できる**ため、§774 の補助として有用。§776 は経路.cursor を一段共有。
-2. **release lane（74 殿）**: 本 §776 の A/B（alpha14 世代は sisu 交換不到達 / alpha17 は到達）を
+   alpha17 のランの chain を再現できる**ため、§774 の補助として有用。§777 は実測データ（URL の形・visits・時刻） を一段共有。
+2. **release lane（74 殿）**: 本 §777 の A/B（alpha14 世代は sisu 交換不到達 / alpha17 は到達）を
    alpha17 の acceptance 根拠として提示。
 3. **§756**: 「サインインは直った」と断定できる根拠は揃った（実機の join 成功 ＋ chain 到達）。
    残る論点は **入力配送**（＝ 自分の計測対象ではなく §774 の領域）。
@@ -141,7 +142,7 @@ login.live.com 側は単一エンコード（`%3a%2f%2f`）で、**文字列と�
 ## 詰っている点
 
 1. **client の stdout ログは取り戻せない**（ConPTY の 0×0 バッファ ＋ ログファイル無し）。
-   本 §776 の立証は **History DB の行（URL の形・visits・時刻）と MSA/XSTS/join ファイルの
+   本 §777 の立証は **History DB の行（URL の形・visits・時刻）と MSA/XSTS/join ファイルの
    サイズ+mtime のみ**。logging は `& $exe --game-dir game --data-dir data *> run.log` でしか取れない。
 2. **alpha14 世代の「3 回 sisu splash」は 3 回の起動か 1 回の起動内の再訪かは History だけでは区別できない**
    （visit 数は「同一 URL への訪問回数」でしかなく、リスタートは別 URL になるため行間が分かれる）。
@@ -150,5 +151,5 @@ login.live.com 側は単一エンコード（`%3a%2f%2f`）で、**文字列と�
    消費された**ので、**「緑ボタンが効かない」観察を alpha17 のランで再現できていない**。
    peer 9c 殿が別プロファイル（`%TEMP%\mc-signin-probe`）で進め§774 の切り分けに任せる。
 4. **secret は一切リポジトリに載せない**（MSA user id / refresh token / JWT / sid / sig / uaid /
-   code_challenge）。§776 では presence/absence と URL の形のみを記録した。
+   code_challenge）。§777 では presence/absence と URL の形のみを記録した。
 5. **repo が private** のため GitHub ダウンロード経路は塞がれたまま（owner 判断待ち）。

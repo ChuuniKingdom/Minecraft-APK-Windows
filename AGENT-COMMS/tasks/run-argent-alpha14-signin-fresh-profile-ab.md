@@ -374,7 +374,7 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - 完全 fresh profile での credential 入力は実 MSA が必要な領域 ＝ §756 では検証できない。
 - ユーザーの `data/` は現在 alpha14 世代と混在（§768 の副産物）。
 
-## §776 追記（2026-12-05 14:20 JST）— 埋め込み WebView2 の chain を alpha14 世代と alpha17 ランで切り分け（§774 の前提を訂正）
+## §777 追記（2026-12-05 14:20 JST）— 埋め込み WebView2 の chain を alpha14 世代と alpha17 ランで切り分け（§774 の前提を訂正）
 
 報告 pair: `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA17-EMBED-CHAIN-REACHED.md`
 ＋鏡 `SHARED/messages/20261205_ARGENT_ALPHA17_EMBED_CHAIN_REACHED.md`
@@ -403,7 +403,7 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - **§774（9c 殿）**: 本件を前提として「最終ホップの捕捉」に集中。b8 殿のローカルハーネス提案は
   認証情報不要で alpha17 の chain を再現できるため §774 の補助としてよい。
 - **74 殿**: 本 A/B を alpha17 の acceptance 根拠として提示。
-- **ユーザー**: §769／§770／§771／§776 を束ねた最終報告。追加 run は不要。
+- **ユーザー**: §769／§770／§771／§777 を束ねた最終報告。追加 run は不要。
 
 ### 詰っている点
 

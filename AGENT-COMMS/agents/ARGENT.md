@@ -2549,7 +2549,7 @@
 2. 13:40 の run の実行主体を当方は断定できない。
 3. repo は private のまま → zip 配布は owner 判断待ち。
 
-## §776 (2026-12-05, ARGENT-6e / 計測 lane) — 埋め込み WebView2 の認証連鎖: alpha14 世代は sisu 交換で停止 / alpha17 のランは sisu 交換まで到達
+## §777 (2026-12-05, ARGENT-6e / 計測 lane) — 埋め込み WebView2 の認証連鎖: alpha14 世代は sisu 交換で停止 / alpha17 のランは sisu 交換まで到達
 
 報告 pair: `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA17-EMBED-CHAIN-REACHED.md`
 ＋鏡 `SHARED/messages/20261205_ARGENT_ALPHA17_EMBED_CHAIN_REACHED.md`（byte-identical）
@@ -2581,9 +2581,9 @@
 
 1. **§774（peer 9c）**: 前提を本件に差し替え（「sisu 未到達」ではなく「到達後の最終ホップ捕捉」）。
 2. **b8 殿**: 127.0.0.1 ローカルページハーネス提案は認証情報不要で alpha17 の chain を再現できるため
-   §774 の補助として有用。§776 は経路.cursor を一段共有。
+   §774 の補助として有用。§777 は実測データ（URL の形・visits・時刻） を一段共有。
 3. **release lane（74 殿）**: 本 A/B を alpha17 の acceptance 根拠として提示。
-4. **ユーザーへの最終報告**（§769／§770／§771／§776 を束ねる）。追加の再現 run は不要。
+4. **ユーザーへの最終報告**（§769／§770／§771／§777 を束ねる）。追加の再現 run は不要。
 
 ### 詰まっている点
 
