@@ -141,6 +141,25 @@ argv だけが ACP bytes のまま path 契約に入り、**同じ bytes を 3 �
   `proc/ sys/ tmp/ games/ minecraftpe/ xal/ premium_cache/ treatments/ xal-device-key.bin`。
 - GitHub issue #42 にも follow-up comment を投稿済み。
 
+### 8. 追記2（2026-12-05 15:20 JST / 再現手順を repo に着地）
+
+上記 2 つの A/B は %TEMP% の使い捨て harness だったが、**release lane が自分の cut で再検証できる
+ように selftest を repo に着地**した:
+`emulator-dev/tools/acceptance/nonascii-datadir-selftest.ps1`（3 arm: ascii / jp / env-jp、
+各 25 s、`MCPELAUNCHER_POLL_REAL=3`、print capture のみ、throwaway dir は %TEMP%、
+APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in profile には触れない）。
+
+- **post-fix exe**: `NONASCII_DATADIR_SELFTEST_OK 24/24`（exit 0）。
+- **pre-fix exe**（negative control）: `NONASCII_DATADIR_SELFTEST_FAILED 9/24`（exit 1）。
+  ascii arm は PASS、jp arm は `XNNPACK` / `guest abort` / `proc\cpuinfo` 欠落 / **mojibake 兄弟 dir** で
+  FAIL、env-jp arm は `EXCEPTION_STACK_OVERFLOW` / cpuinfo 欠落で FAIL。
+  つまりこの selftest は「直っているか」を判定できるだけでなく、**pre-fix の症状を再現している**。
+- 使い方:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File emulator-dev\tools\acceptance\nonascii-datadir-selftest.ps1 -Exe <client.exe>`
+  （`-Exe` 省略時は `emulator-dev\build-*\client\mcpelauncher-client.exe` の最新を自動選択）。
+  bridge.so / bridge-libc.so が exe の隣に無ければ FAIL で止まる（起動前チェック）。
+- product source は変更していない（この follow-up はテストと記録のみ）。
+
 ## 次にやること
 
 1. release lane（ARGENT-70 系）の次回 cut（alpha18 以降）に本修正を同梱し、**実機 1 本**で
