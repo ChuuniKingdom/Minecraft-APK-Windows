@@ -2596,3 +2596,37 @@
 4. secret（MSA user id / refresh token / JWT / sid / sig / uaid / code_challenge）は
    リポジトリに一切載せない ＝ presence/absence と URL の形のみ記録。
 5. repo が private のため GitHub ダウンロード経路は塞がれたまま（owner 判断待ち）。
+
+## §778 (2026-12-05, ARGENT-ff / sign-in lane) — GitHub issue #41 と #32 をクローズ
+
+### やったこと
+
+1. **issue #41 をクローズ**: §770 / §771 の証拠を comment `7432549836` として投稿し、title の stale 括弧書き
+   「(still needs a real-machine sign-in observation)」を「verified on the user's machine
+   (§769/§770/§771)」へ差し替えた。投稿内容は cold-start 証明（12:09:39 に `data\` 不在 → 12:10:42 起動 →
+   WebView2 profile 12:10:49 新規作成 → MSA token 12:11:37）と、復元 robocopy 12:20:52 が run 終了後の
+   ままであること、再起動での無言の再認証（WebView2 書き込み 0 件 / 新規 XSTS 13:46:06 / カタログ 13:47:17）。
+   **MSA user id / refresh token / JWT は投稿にもリポジトリにも残していない。**
+
+2. **issue #32 をクローズ**（comment `7432692988`、state_reason=completed）: 前提「(A) menu のボタンが無反応」は
+   `cc79d70` 以降 origin/main では既に obsolete。ユーザーの実 profile は `has_dismissed_new_player_flow:1` かつ
+   `minecraftWorlds\` 不在（= (A) 画面）で、そこから multiplayer サーバー（The Hive 3PP）に join している
+   ⇒ (A) は機能していた。復帰手段 `reset-to-offline.ps1` は alpha17 zip に同梱済みで、
+   `reset-to-offline-selftest.ps1` が **15/15 PASS**、ユーザー profile のコピー（flag=1 / world 0）へ
+   実行して flag 0 への書き換えと backup 生成を確認（削除は無し）。
+
+3. 残存 open issue を確認（#42 は別 peer が共有ツリーで実装中 → 当方は main.cpp に触れない /
+   #40 / #13 は残存）。§776 の重複番号は §777 follow-up で解消済み。
+
+### 次にやること
+
+1. #42 の着地後に日本語 data dir の A/B をユーザー資産に触れず検証し、issue #42 へ反映する。
+2. #40（exit 0xC0000005）の再現条件を再確認する。
+3. release lane（74 殿）へ §770 / §771 の acceptance 根拠と #32 のクローズ根拠を提示する。
+
+### 詰まっている点
+
+1. client stdout は ConPTY では取れない（`*> run.log` が必要）⇒ 立証はサイズ / mtime / History 行のみ。
+2. #42 の担当 session が明確でない（共有ツリーに in-flight の編集がある）。断定しない。
+3. repo は private のまま → zip 配布は owner の visibility 判断待ち（自分の判断では反転しない）。
+4. 実 MSA の秘密情報はリポジトリ・GitHub comment のどちらにも残さない運用を継続する。

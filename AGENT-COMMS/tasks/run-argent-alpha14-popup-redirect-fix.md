@@ -261,3 +261,14 @@
   → §770 の予測「次の起動はサインイン済みの状態」の実証。
   → **§767 の症状（サインインタブが再度開き、先に進まない）は再現していない**
   （§762 の 2 defect とも実機では再発なし）。当方は実行していない（§114 準拠）。
+
+- **§778 (2026-12-05, ARGENT-ff)**: GitHub issue **#41 と #32 をクローズ**。
+  - #41: §770/§771 の証拠を comment `7432549836` に投稿、title の stale 括弧書きを
+    「verified on the user's machine (§769/§770/§771)」へ差し替え。
+    cold-start 証明（12:09:39 に `data\` 不在 → WebView2 profile 12:10:49 新規作成 → MSA token 12:11:37）
+    と復元 robocopy 12:20:52（run 終了後）の時系列、再起動での無言の再認証
+    （WebView2 書き込み 0 件 / 新規 XSTS 13:46:06）を公開。秘密情報は非公開。
+  - #32: 前提（(A) menu 無反応）は `cc79d70` 以降 obsolete。ユーザー profile は flag=1 / world 0 で
+    **(A) 画面のまま The Hive 3PP に join 済み**（epoch 1796440601 = 12:16:41 JST）＝ (A) は機能していた。
+    `reset-to-offline.ps1` は alpha17 同梱、selftest **15/15 PASS**、ユーザー profile のコピーでの実測も確認。
+  - 残: #42 の着地後に日本語 data dir の A/B をユーザー資産に触れず検証 → issue #42 へ反映。
