@@ -105,17 +105,8 @@ bool registerScheme(const std::string& scheme, const std::string& command) {
     if(scheme.empty() || command.empty())
         return false;
     std::wstring keyPath = L"Software\\Classes\\" + toWide(scheme);
-    HKEY key = nullptr;
-    if(RegCreateKeyExW(HKEY_CURRENT_USER, keyPath.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr)
-            != ERROR_SUCCESS)
-        return false;
-    // An empty "URL Protocol" value is what tells Windows that this key is a
-    // protocol handler and not a file type.
-    const wchar_t empty[] = L"";
-    RegSetValueExW(key, L"URL Protocol", 0, REG_SZ, (const BYTE*) empty, sizeof(empty));
-    RegCloseKey(key);
-
     std::wstring commandPath = keyPath + L"\\shell\\open\\command";
+    HKEY key = nullptr;
     if(RegCreateKeyExW(HKEY_CURRENT_USER, commandPath.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr)
             != ERROR_SUCCESS)
         return false;
@@ -123,7 +114,30 @@ bool registerScheme(const std::string& scheme, const std::string& command) {
     LONG result = RegSetValueExW(key, nullptr, 0, REG_SZ, (const BYTE*) wideCommand.c_str(),
                                   (DWORD) ((wideCommand.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
-    return result == ERROR_SUCCESS;
+    if(result != ERROR_SUCCESS) {
+        // The command is not there, so the scheme stays unregistered: a key
+        // without a command would make Windows ask the user how to open it.
+        RegDeleteTreeW(HKEY_CURRENT_USER, (keyPath + L"\\shell").c_str());
+        return false;
+    }
+    // The marker that tells Windows that this key is a protocol handler is
+    // written last: a registration that fails halfway is not a half-written
+    // handler that Windows would offer the user to open with something.
+    if(RegCreateKeyExW(HKEY_CURRENT_USER, keyPath.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr)
+            != ERROR_SUCCESS) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (keyPath + L"\\shell").c_str());
+        return false;
+    }
+    // An empty "URL Protocol" value is what tells Windows that this key is a
+    // protocol handler and not a file type.
+    const wchar_t empty[] = L"";
+    LONG marker = RegSetValueExW(key, L"URL Protocol", 0, REG_SZ, (const BYTE*) empty, sizeof(empty));
+    RegCloseKey(key);
+    if(marker != ERROR_SUCCESS) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (keyPath + L"\\shell").c_str());
+        return false;
+    }
+    return true;
 #else
     (void) scheme;
     (void) command;

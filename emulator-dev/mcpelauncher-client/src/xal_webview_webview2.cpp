@@ -183,6 +183,25 @@ bool isAcceptableUrl(const std::string& url, const std::string& prefix) {
     return url.find(prefix) != std::string::npos;
 }
 
+// True when the address is the redirect address itself and not a page that
+// merely mentions it.  The sign-in page puts the redirect address into the
+// redirect_uri of its authorize URL, and a page like that must not be stopped:
+// the sign-in would never get past that first navigation.  The redirect
+// always starts with the prefix.
+bool isRedirectAddress(const std::string& url, const std::string& prefix) {
+    size_t begin = 0;
+    while(begin < url.size() && (unsigned char) url[begin] <= ' ') {
+        begin++;
+    }
+    if(begin >= url.size()) {
+        return false;
+    }
+    if(prefix.empty()) {
+        return true;
+    }
+    return url.compare(begin, prefix.size(), prefix) == 0;
+}
+
 // Cuts off anything in front of `prefix` (browsers and engines sometimes
 // prepend warning text to an address) and trims surrounding whitespace.
 std::string normalizeUrl(const std::string& url, const std::string& prefix) {
@@ -234,6 +253,9 @@ struct SessionState {
         HWND hwnd = nullptr;
         ICoreWebView2Controller* controller = nullptr;
         ICoreWebView2* webview = nullptr;
+        // The session that owns this pop-up.  It is weak, so the pop-up does
+        // not keep the session alive; the session owns the pop-up.
+        std::weak_ptr<SessionState> session;
     };
     std::vector<std::shared_ptr<PopupHost>> popups;
 
@@ -251,6 +273,37 @@ struct SessionState {
     bool failed = false;     // WebView2 could not be created
     bool finished = false;   // the message loop should exit
 };
+
+// Finds the pop-up that a webview belongs to.  The handlers use it to tell the
+// main window from the pop-ups: only the main window can end the session.
+std::shared_ptr<SessionState::PopupHost> findPopupByWebview(const std::shared_ptr<SessionState>& state,
+                                                             ICoreWebView2* webview) {
+    if(!state || !webview) {
+        return nullptr;
+    }
+    for(auto& host : state->popups) {
+        if(host->webview == webview) {
+            return host;
+        }
+    }
+    return nullptr;
+}
+
+// Finds the shared owner of a pop-up.  The window procedure only knows the
+// raw pointer; the shared pointer is what keeps the object alive while the
+// window is being torn down.
+std::shared_ptr<SessionState::PopupHost> findPopupByHost(const std::shared_ptr<SessionState>& state,
+                                                          const SessionState::PopupHost* host) {
+    if(!state || !host) {
+        return nullptr;
+    }
+    for(auto& entry : state->popups) {
+        if(entry.get() == host) {
+            return entry;
+        }
+    }
+    return nullptr;
+}
 
 // True when the address carries the result of the sign-in (the code or the
 // error).  The redirect prefix alone is not enough: the sign-in page itself
@@ -359,6 +412,7 @@ void attachWebViewHandlers(std::shared_ptr<SessionState> state, ICoreWebView2* w
 void applyBrowserUserAgent(ICoreWebView2* webview);
 void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowRequestedEventArgs* args,
                const std::string& address);
+void discardPopup(const std::shared_ptr<SessionState>& state, const std::shared_ptr<SessionState::PopupHost>& host);
 
 // Called once when the WebView2 runtime environment is ready (or failed).
 struct EnvironmentCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> {
@@ -418,7 +472,11 @@ void startControllerSetup(std::shared_ptr<SessionState> state, ICoreWebView2Envi
     if(!state || !environment || !state->hwnd) {
         return;
     }
-    HRESULT created = environment->CreateCoreWebView2Controller(state->hwnd, new ControllerCompletedHandler(state));
+    auto* handler = new ControllerCompletedHandler(state);
+    HRESULT created = environment->CreateCoreWebView2Controller(state->hwnd, handler);
+    // The engine keeps the handler until the callback has run, so the
+    // reference the creation made is given back right away.
+    handler->Release();
     if(FAILED(created)) {
         Log::error("XalWebViewEmbed", "WebView2 controller request failed: 0x%08lx", (unsigned long) created);
         state->failed = true;
@@ -445,7 +503,11 @@ struct NavigationStartingHandler : ComHandlerBase<ICoreWebView2NavigationStartin
         // finish, this line is the only way to tell which page the window was
         // on when it stopped.
         Log::info("XalWebViewEmbed", "the sign-in window is navigating to: %.140s", address.c_str());
-        if(!isAcceptableUrl(address, state->endPrefix)) {
+        if(!isRedirectAddress(address, state->endPrefix)) {
+            // Not the redirect itself: a page that merely mentions the
+            // redirect address (the sign-in page puts it into the
+            // redirect_uri of its authorize URL) has to load, or the sign-in
+            // never gets past this navigation.
             return S_OK;
         }
         // The address uses a custom scheme, which the engine cannot load, so
@@ -474,7 +536,7 @@ struct NewWindowRequestedHandler : ComHandlerBase<ICoreWebView2NewWindowRequeste
         LPWSTR uri = nullptr;
         args->get_Uri(&uri);
         std::string address = takeUri(&uri);
-        if(isAcceptableUrl(address, state->endPrefix)) {
+        if(isRedirectAddress(address, state->endPrefix)) {
             // The sign-in result came in a pop-up.  It cannot be loaded into
             // the window (the address uses a custom scheme, which the engine
             // refuses to navigate to), so it is taken right here.
@@ -507,7 +569,7 @@ struct LaunchingExternalUriSchemeHandler
         args->get_Uri(&uri);
         std::string address = takeUri(&uri);
         Log::info("XalWebViewEmbed", "the sign-in window wants to open an external address: %.140s", address.c_str());
-        if(!isAcceptableUrl(address, state->endPrefix)) {
+        if(!isRedirectAddress(address, state->endPrefix)) {
             return S_OK;
         }
         args->put_Cancel(TRUE);
@@ -517,13 +579,25 @@ struct LaunchingExternalUriSchemeHandler
 };
 EMBED_HANDLER_IID(ICoreWebView2LaunchingExternalUriSchemeEventHandler)
 
-// The page closed itself (window.close()); treat that as the end of the flow.
+// The page closed itself (window.close()).  Only the main window can end the
+// sign-in session: a pop-up that closes itself (the account picker hands the
+// result to its opener and closes) must leave the session running, or the
+// sign-in dies before the redirect arrives.
 struct WindowCloseRequestedHandler : ComHandlerBase<ICoreWebView2WindowCloseRequestedEventHandler> {
     using ComHandlerBase::ComHandlerBase;
 
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, IUnknown* args) override {
         auto state = state_;
         if(!state || !state->hwnd) {
+            return S_OK;
+        }
+        if(sender && sender != state->webview) {
+            // A pop-up is closing itself.  Its own window is closed, the
+            // session keeps waiting for the redirect.
+            auto host = findPopupByWebview(state, sender);
+            if(host && host->hwnd) {
+                PostMessageW(host->hwnd, WM_CLOSE, 0, 0);
+            }
             return S_OK;
         }
         if(!state->accepted) {
@@ -555,7 +629,16 @@ struct DocumentTitleChangedHandler : ComHandlerBase<ICoreWebView2DocumentTitleCh
         if(text.empty()) {
             text = kDefaultTitle;
         }
-        SetWindowTextW(state->hwnd, text.c_str());
+        // The caption belongs to the window the page is in: a pop-up shows
+        // its own title, not the title of the sign-in window.
+        HWND window = state->hwnd;
+        if(sender != state->webview) {
+            auto host = findPopupByWebview(state, sender);
+            if(host && host->hwnd) {
+                window = host->hwnd;
+            }
+        }
+        SetWindowTextW(window, text.c_str());
         return S_OK;
     }
 };
@@ -563,15 +646,28 @@ EMBED_HANDLER_IID(ICoreWebView2DocumentTitleChangedEventHandler)
 
 // Every webview of the session gets the same handlers: a navigation to the
 // redirect address has to be seen no matter which window it happens in.
+//
+// The engine keeps a reference to every handler that is registered, so the
+// reference the creation made is given back right away.  Without that, every
+// handler of every pop-up would leak for as long as the webview lives - and a
+// sign-in opens a pop-up per account prompt.
 void attachWebViewHandlers(std::shared_ptr<SessionState> state, ICoreWebView2* webview) {
     if(!state || !webview) {
         return;
     }
     EventRegistrationToken token;
-    webview->add_NavigationStarting(new NavigationStartingHandler(state), &token);
-    webview->add_NewWindowRequested(new NewWindowRequestedHandler(state), &token);
-    webview->add_WindowCloseRequested(new WindowCloseRequestedHandler(state), &token);
-    webview->add_DocumentTitleChanged(new DocumentTitleChangedHandler(state), &token);
+    auto* navigation = new NavigationStartingHandler(state);
+    webview->add_NavigationStarting(navigation, &token);
+    navigation->Release();
+    auto* newWindow = new NewWindowRequestedHandler(state);
+    webview->add_NewWindowRequested(newWindow, &token);
+    newWindow->Release();
+    auto* close = new WindowCloseRequestedHandler(state);
+    webview->add_WindowCloseRequested(close, &token);
+    close->Release();
+    auto* title = new DocumentTitleChangedHandler(state);
+    webview->add_DocumentTitleChanged(title, &token);
+    title->Release();
 
     // Newer runtimes report an address with a custom scheme separately from
     // the navigation itself.  The handler is optional: on an older runtime
@@ -579,7 +675,9 @@ void attachWebViewHandlers(std::shared_ptr<SessionState> state, ICoreWebView2* w
     ICoreWebView2_18* webview18 = nullptr;
     if(SUCCEEDED(webview->QueryInterface(IID_ICoreWebView2_18, reinterpret_cast<void**> (&webview18))) &&
        webview18) {
-        webview18->add_LaunchingExternalUriScheme(new LaunchingExternalUriSchemeHandler(state), &token);
+        auto* external = new LaunchingExternalUriSchemeHandler(state);
+        webview18->add_LaunchingExternalUriScheme(external, &token);
+        external->Release();
         webview18->Release();
     }
 }
@@ -633,12 +731,34 @@ LRESULT CALLBACK embedPopupWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             return 0;
         }
         case WM_CLOSE: {
-            // The controller is closed before the window goes away, so the
-            // webview does not keep running in a window nobody can see.
-            if(host && host->controller) {
-                host->controller->Close();
+            // The pop-up is closed completely: the controller is closed, the
+            // webview is given back, the window goes away and the pop-up is
+            // taken out of the session.  The sign-in session itself keeps
+            // running - only the main window can end it.
+            //
+            // The window procedure only knows the raw pointer, so the shared
+            // owner is looked up in the session and kept alive until the
+            // window is really gone.
+            std::shared_ptr<SessionState> session;
+            std::shared_ptr<SessionState::PopupHost> owner;
+            if(host) {
+                session = host->session.lock();
+                owner = findPopupByHost(session, host);
             }
-            DestroyWindow(hwnd);
+            if(session && owner) {
+                discardPopup(session, owner);
+            } else {
+                if(host && host->controller) {
+                    host->controller->Close();
+                    host->controller->Release();
+                    host->controller = nullptr;
+                }
+                if(host && host->webview) {
+                    host->webview->Release();
+                    host->webview = nullptr;
+                }
+                DestroyWindow(hwnd);
+            }
             return 0;
         }
         case WM_DESTROY: {
@@ -665,9 +785,9 @@ void discardPopup(const std::shared_ptr<SessionState>& state, const std::shared_
     if(!host) {
         return;
     }
-    if(host->hwnd && IsWindow(host->hwnd)) {
-        DestroyWindow(host->hwnd);
-    }
+    // The controller is closed and released before the window goes away: a
+    // webview that is still attached to a window nobody can see keeps the
+    // engine running in the background.
     if(host->controller) {
         host->controller->Close();
         host->controller->Release();
@@ -676,6 +796,9 @@ void discardPopup(const std::shared_ptr<SessionState>& state, const std::shared_
     if(host->webview) {
         host->webview->Release();
         host->webview = nullptr;
+    }
+    if(host->hwnd && IsWindow(host->hwnd)) {
+        DestroyWindow(host->hwnd);
     }
     if(state) {
         for(auto it = state->popups.begin(); it != state->popups.end(); ++it) {
@@ -722,7 +845,12 @@ struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreW
             // The redirect then arrives through the Windows protocol door.
             Log::warn("XalWebViewEmbed", "the pop-up could not be hosted (0x%08lx) - the engine opens it without the host",
                       (unsigned long) errorCode);
-            discardPopup(state, host_);
+            // The window is closed by a posted message: this code runs inside a
+            // WebView2 callback, and the controller must not be released while
+            // the engine is still in it.
+            if(host_->hwnd && IsWindow(host_->hwnd)) {
+                PostMessageW(host_->hwnd, WM_CLOSE, 0, 0);
+            }
             deferral_->Complete();
             return S_OK;
         }
@@ -730,7 +858,12 @@ struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreW
         host_->controller = result;
         if(FAILED(result->get_CoreWebView2(&host_->webview)) || !host_->webview) {
             Log::warn("XalWebViewEmbed", "the pop-up webview could not be read - the engine opens it without the host");
-            discardPopup(state, host_);
+            // The window is closed by a posted message: this code runs inside a
+            // WebView2 callback, and the controller must not be released while
+            // the engine is still in it.
+            if(host_->hwnd && IsWindow(host_->hwnd)) {
+                PostMessageW(host_->hwnd, WM_CLOSE, 0, 0);
+            }
             deferral_->Complete();
             return S_OK;
         }
@@ -782,6 +915,10 @@ void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowReques
         discardPopup(state, oldest);
     }
     auto host = std::make_shared<SessionState::PopupHost>();
+    // The pop-up needs a way back to the session: the window procedure only
+    // knows the raw pointer, and it takes the pop-up out of the session when
+    // the window is closed.
+    host->session = state;
     RECT main;
     GetWindowRect(state->hwnd, &main);
     int width = main.right - main.left;
@@ -810,6 +947,9 @@ void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowReques
         deferral->Release();
         return;
     }
+    // The engine keeps the handler until the callback has run, so the
+    // reference the creation made is given back right away.
+    handler->Release();
     deferral->Release();
     // The window was created without WS_VISIBLE: it has to be shown, or the
     // user would never see the page the pop-up holds.
@@ -907,6 +1047,9 @@ LRESULT CALLBACK embedWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpa
         case WM_DESTROY: {
             if(state) {
                 state->finished = true;
+                // The window is gone: the handlers must not try to talk to it
+                // any more (they would post to a dead window).
+                state->hwnd = nullptr;
             }
             // Safe here: the sign-in runs on its own thread, so WM_QUIT ends
             // only the sign-in message loop, never the game's.
@@ -1077,8 +1220,12 @@ void runSignInSessionImpl(std::shared_ptr<SessionState> state, PromiseGuard& gua
     if(loader.valid()) {
         // An empty string is not a valid user-data folder for the loader;
         // nullptr tells it to use its default location instead.
+        auto* environmentHandler = new EnvironmentCompletedHandler(state);
         created = loader.create(nullptr, profileFolder.empty() ? nullptr : profileFolder.c_str(), nullptr,
-                                new EnvironmentCompletedHandler(state));
+                                environmentHandler);
+        // The engine keeps the handler until the callback has run, so the
+        // reference the creation made is given back right away.
+        environmentHandler->Release();
     }
     if(FAILED(created)) {
         Log::error("XalWebViewEmbed", "CreateCoreWebView2EnvironmentWithOptions failed: 0x%08lx",

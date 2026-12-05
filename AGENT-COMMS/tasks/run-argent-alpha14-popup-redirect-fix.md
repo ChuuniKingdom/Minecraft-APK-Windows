@@ -53,6 +53,29 @@
    `PromiseGuard` (future を必ず 1 回 satisfy) / 空 folder は `nullptr` を渡す。
    **§758 の pop-up hosting は残存** (`hostPopup` / `put_NewWindow` 4 件維持)。
 
+10. §762: **probe に 2 ケース追加して、alpha16 に残っていた defect 2 件を再現した**。
+    - ケース 4: pop-up が `window.close()` で自滅 → §758 は main と pop-up を区別せず
+      **セッション全体を終了** → `the embedded sign-in ended without a redirect URL` → `no-redirect`。
+      §758 は pop-up hosting でこの defect を新たに持ち込んだ（armA = §757 では出ない）。
+    - ケース 5: prefix を query に含むだけのページ → §758/§761 は **substring 判定**で
+      遷移を cancel → sign-in ページが読み込まれない → `no-redirect`（alpha14/15 由来の古傷）。
+11. §762: **修正**。`WindowCloseRequested` が pop-up と main を区別／pop-up の `WM_CLOSE` で
+    controller close → webview release → controller release → DestroyWindow → session から除去
+    （`host->session` を設定终于 enabled）／**新しい `isRedirectAddress`**（cancel するのは
+    「address が prefix で始まる＝redirect 自身」ときだけ、mere mention は通す）を
+    `NavigationStarting` / `NewWindowRequested` / `LaunchingExternalUriScheme` で共有／
+    handler の leak 解消（`add_*` と `Create*` の全 handler を登録後に Release）／
+    main `WM_DESTROY` で `state->hwnd` をクリア／`discardPopup` の順序修正／
+    `xal_redirect::registerScheme` は `URL Protocol` marker を最後に書いて
+    「URL Protocol はあるが command が無い」半壊れ handler を残さない。
+12. §762: **probe 5 ケースの A/B/C 表を実測** — armA(§757) timeout／timeout／no-redirect／captured／no-redirect、
+    armB(§758) captured／captured／captured／**no-redirect**／**no-redirect**、
+    armC(§761+§762) **captured×5**。client target は ninja exit 0
+    （exe sha256 `ca08970f9d507c1ed8171c80b1794fa91a1bb6956ac088a9b1437a1a0a9891ea`）。
+    成果 blob: webview2 `03391931438dcfb49e4d3a815474a9e2df66436b` /
+    xal_redirect `8df4b30bc7f7a6cb1ea425bee5c7f8f7944c10db`。
+    **alpha16（release `469897882`、zip sha256 `e8e6a780…`）は §762 未取り込み → alpha17 に要る**。
+
 ## 次にやること
 
 - alpha16 の release lane に §758 を引き継ぐ → **済** (74 殿へ伝達)。
@@ -67,6 +90,18 @@
 - §758 のコードレビュー結果を反映。
 - probe の一時物と temp index の掃除。
 
+- **74 殿（release lane）へ alpha17 の要否を連絡**（§762 の webview2 blob `03391931…` /
+  xal_redirect blob `8df4b30b…` を必ず取り込む）。alpha16 には §762 が入っていないため、
+  issue #41 の「fixed in §758, needs alpha16」は §758 だけでは不十分。
+- **ユーザー実機での観測**（当方に実 MSA アカウントが無く E2E を完走できないため）。
+  合図ログは §759 と同じ 4 つ:
+  `the pop-up is hosted in a window of the app` →
+  `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+  `the sign-in returned a redirect URL (N chars)` →
+  `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+  **追加**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+- issue #41 への訂正コメントの投稿。
+
 ## 詰まっている点
 
 - 実 Microsoft アカウントが無いため、本物の MSA ログイン E2E はできない。
@@ -80,3 +115,11 @@
 - pop-up をホストすると窓が 1 枚増える。alpha14 の UI (アプリ内窓 1 枚) を保つという
   ユーザー要件とは「pop-up もアプリ内の窓にする」点で整合するが、見た目が 2 窓になる点は
   ユーザー確認が要る。
+- **実 MSA アカウントが無く E2E 完走はできない**。probe は実物の webview2 コードを link して
+  実 WebView2 を動かすが、Microsoft の実 picker の挙動そのものは再現していない
+  （「pop-up が自滅して opener に結果を返す」形は等価な形で模した）。
+  **「alpha17 でサインインできる」と断定はできない** = ユーザー実機での観測が必要。
+- **§762 は alpha16 の zip に入っていない**（ユーザーの手元の alpha16 は未修正のまま）。
+- `ICoreWebView2NewWindowRequestedEventArgs4` / `NewWindowId` は SDK 1.0.4370.26 に無い
+  → pop-up の寿命管理は自前のウィンドウの破棄で行う（§758 からの継続）。
+- pop-up をホストすると窓が 1 枚増える（§759 と同じ。ユーザー確認が要る）。
