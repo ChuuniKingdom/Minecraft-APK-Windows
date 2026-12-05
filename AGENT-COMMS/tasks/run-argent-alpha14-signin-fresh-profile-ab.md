@@ -439,3 +439,29 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - §774 の入力 delivery 観測（9c 殿 lane）。協力可能。指標は sisu splash の再訪回数（alpha14 世代 3 回／alpha17 0 回）。
 - alpha18 を切るなら §780 の blob 検認を package 前に。
 - repo の visibility は owner 判断。private のままだと匿名 404。
+
+## §785 追記（2026-12-05 JST）— 自分の comms 7 path を LF へ統一
+
+§783 で自分の report pair を CRLF で着地させたのを受けて、repo 全体の改行コード convention を実測し、自分のファイルだけが例外になっていることを確認して揃えた。
+
+### 実測（`AGENT-COMMS/` ＋ `SHARED/` 配下の `.md` 全数）
+
+| 範囲 | LF | CRLF | 混在 |
+|---|---:|---:|---:|
+| messages（862 件） | 856 | 6 | 0 |
+| tasks（106 件） | 105 | 1 | 0 |
+| agents（32 件） | 32 | 0 | 0 |
+
+CRLF の 6 件は自分の report pair 3 組のみ。tasks の 1 件も自分のもの。**既定は LF**。例外は `AGENT-COMMS/BOARD.md`（CRLF、意図的に復元済み）と `SHARED/CURRENT-RUN.md`（CRLF、peer の live ファイル）。
+
+### 変換した 7 path（本文は不変）
+
+- `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA14-SIGNIN-FRESH-PROFILE-AB.md` ＋鏡
+- `AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA17-EMBED-CHAIN-REACHED.md` ＋鏡
+- `AGENT-COMMS/messages/2026-12-05-ARGENT-GITHUB-ACCEPTANCE-RECORD.md` ＋鏡
+- `AGENT-COMMS/tasks/run-argent-alpha14-signin-fresh-profile-ab.md`
+
+### 原因と再発防止
+
+- base 読みは raw blob で正確（`git show <rev>:<path>` と `git cat-file blob` の CR 数が一致）。**書き出しの `--no-filters`** が autocrlf の clean filter を迂回していたため CRLF がそのまま blob になっていた。
+- 以降の report pair は **LF** で書く。BOARD.md だけ CRLF。
