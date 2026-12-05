@@ -413,3 +413,29 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - 入力配送の実測は未了（§774 の領域）。
 - secret はリポジトリに載せない（presence/absence と URL の形のみ記録）。
 - repo は private のまま（owner 判断待ち）。
+
+## §783 追記（2026-12-05 14:50 JST）— GitHub 側の受入記録の確定と、release 未収録差分の検出
+
+§777 の測定（alpha14 世代は sisu のトークン交換に到達せず／alpha17 のランは sisu `view/index.html` 12:11:38 に `sid`・`sig` あり）を GitHub 上に固定した。
+
+### 完了
+
+1. **issue #41 へ comment `7432782388`** — §777 の連鎖レベル A/B を投稿。**URL の形・visits 計数・時刻のみ**で、MSA id / refresh token / JWT / `sid` / `sig` / `uaid` / `code_challenge` の値は含まない。撤回事項（「sisu 未到達」の読み）と §774 の再スコープ（入力 delivery ＋ 最後の hop）も明記。
+2. **issue #40 へ comment `7432838074`** — 再試験指示を alpha14 → **alpha17** に訂正（alpha14 はサインインが壊れている）。検认购的事实:
+
+   | 項目 | 実測 |
+   |---|---|
+   | alpha17 build source `d61bd0a` の `crash_trace.cpp` | `d8a655c` ＝ §750 と一致 |
+   | 同 `jni/lib_http_client.cpp` | `b6b4317` ＝ §750 と一致 |
+   | ユーザー install の exe | sha256 `e2a5f23c…` ＝ 公開 asset と同一 |
+   | exe 内 `ripmod=` | 1 件（§750 が追加した文字列なのでマーカー判定が有効） |
+
+   ユーザーの手順: インストール不要 → join して 4 分以上プレイ → 再発時は `[crash]` 1 行のみ貼る → ログは `& .\mcpelauncher-client.exe --game-dir game --data-dir data *> run.log`。
+3. **未収録差分の検出** — `§780`（#42）と `§782`（#32）は `origin/main` にあるが release 未収録（最新は alpha17 / `d61bd0a` 由来）。release lane の 74 殿へ通知。
+4. **peer 通知** — b8 殿（撤回）、9c 殿（§774 再スコープ＋観測指標の提案）、74 殿（未収録差分・visibility・zip）。
+
+### 未了（他 lane / owner 判断）
+
+- §774 の入力 delivery 観測（9c 殿 lane）。協力可能。指標は sisu splash の再訪回数（alpha14 世代 3 回／alpha17 0 回）。
+- alpha18 を切るなら §780 の blob 検認を package 前に。
+- repo の visibility は owner 判断。private のままだと匿名 404。
