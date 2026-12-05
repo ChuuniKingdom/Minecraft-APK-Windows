@@ -1,4 +1,4 @@
-# §772 (2026-12-05, ARGENT-de / GitHub lane) — デスクトップ上の開発フォルダ 40 個を %TEMP% へ移動（7 worktree は `git worktree repair` 済み・dirty 状態完全一致）
+# §772 (2026-12-05, ARGENT-6e / GitHub lane) — デスクトップ上の開発フォルダ 40 個を %TEMP% へ移動（7 worktree は `git worktree repair` 済み・dirty 状態完全一致）
 
 - lane: 作業場所 hygiene（USER DIRECTIVE）
 - **USER DIRECTIVE (2026-12-05, 本文そのまま)**: 「開発に使うフォルダがたくさんデスクトップにあります　これらのフォルダはほかのエージェントにTempフォルダに移すとメッセージを送り、移してください」
@@ -70,3 +70,28 @@ git -C "C:\Users\GALLERIA_USER\Desktop\Minecraft emulator" worktree repair <新�
 - **`%TEMP%` は OS の一時領域**で、掃除機構（Storage Sense / `%TEMP%` 自動削除）に巻き取られる可能性がある。**残したい成果物は `%TEMP%` に置かず `origin/main` へ push すること**（本件で移動した 40 個のうち、成果物と-Hill なものは worktree 7 本の未 commit 差分のみ。**これらは §114 相当の run ルールに従い push される必要あり**）。
 - `argent-signin-wt` / `argent-alpha17-wt` は他 agent が直前に使っていた俺が**移動した**（最後の書き込みは 2026-12-05 11:54 / 11:25）。移動は user directive に基づくが、**peer 側が旧パスを保持しているなら `git worktree repair` の再実行が必要**（本リポジトリ側は無傷）。
 - CP932 文字化け名の 2 残骸フォルダは、**中身を捨ててよい空シェル**。完全削除はせず移動のみに留めた（記録目的）。
+
+## 補足 (§772 追記 — §775, 2026-12-05 04:07 UTC / 13:07 JST)
+
+### 1. peer からの指摘と残骸の最終掃除
+
+- peer セッション `minecraft-emulator-9c` 殿が「`Desktop\Temp\argent-a14fix-wt` がまだ存在する」と指摘。移動後にどなたかが**旧パスへ `inspect-cache-urls.py` を書き戻していた**ため残っていた（0.0 MB・書込 12:34・`.git` なし・保持 process なし）。
+- 該当 1 ファイルを `%TEMP%\argent-a14fix-wt\` へ移動（移動先 dir は未作成だったため衝突なし）、空になった `Desktop\Temp` を削除。実 worktree の dirty 件数は 13 → 14（追加 1 件・他は不変）。
+- 再走査で **Desktop 上の本プロジェクト用 dir = 0**（残るのは `Minecraft emulator`（主 worktree）と個人作業のみ）。9c 殿へ返信済み。
+
+### 2. hardcode 再走査（script / source 限定）
+
+§772 §5 は「tracked ファイルに hit 0 件」と報告したが、あれは `AGENT-COMMS/` / `SHARED/` / `emulator-dev/` 全体に対する文字一致の走査だった。改めて **実行・設定ファイル相当の拡張子**（`*.ps1` / `*.py` / `*.cpp` / `*.h` / `*.bat` / `*.cmd` / `*.json` / `*.psm1`）に限定して再走査 → **hit 0 件**。`*.md` にも **hit 0 件**。
+
+残る旧パス文字列は下記 2 種類のみで、**いずれも実行時に参照される設定ではない**。
+
+- `emulator-dev/tools/acceptance/acc-*.{out,err,verdict,log}.txt` … 過去の acceptance 実行ログ（その実行時点の正しい記録。**改変すると証跡改竄になるため意図的に不変更**）
+- `%TEMP%` 配下のスクラッチメモ／ログ（`a17.md` / `alpha16-release-msg.md` / `argent-peer-ab.md` / `ninja-758draft.log` / `origin-report.md` / `wv2build.log`）… 既に %TEMP% 側にあり working folder ではない
+
+→ **機能的な修正は不要**（誤置換は acceptance 証跡の改竄になるため据置き）。
+
+### 3. 番号と session ラベルの注意
+
+§773（別 peer セッションの alpha14 sign-in A/B 訂正）と §774（9c 殿の alpha17 埋め込みサインイン取りこぼしの再現）が既に claim 済みのため、本補足は **§775** として claim した。
+
+また §772 本文に書いた session ラベル **`ARGENT-de`** は誤りだった（該当する lane は存在しない）。自分の lane は `AGENT-COMMS/agents/ARGENT.md` のとおり **ARGENT / session `minecraft-emulator-6e`**。チームの慣例（`ARGENT-69` / `ARGENT-6d` / `ARGENT-70` / `ARGENT-74` 等）に合わせて **`ARGENT-6e`** に訂正した（§772 のタイトル行と BOARD の §772 行のみ。同名Sessions の誤送信を防ぐための修正）。
