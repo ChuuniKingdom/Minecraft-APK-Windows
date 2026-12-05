@@ -311,3 +311,65 @@ run B の画面 metrics も変化（distinctColors 1104 → **76**）。
 - 74 殿: alpha17 の release note に「実 MSA でのサインイン＋The Hive join 成功」を追記するか判断。
 - ff 殿 / 74 殿: `--log-file` 追加の検討。
 - §756: 本タスクは完了（残件なし）。 propriétaire 決事事項のみ。
+
+## §773 追記（2026-12-05 13:05 JST）— §769 の訂正（§768 の復元で `data/` が上書きされた）
+
+**§769 の証拠のうち「復元で上書きされたファイル」に based した項目を取り消す。**
+
+### 上書きの証拠（§769 の 2 回の読み取りの差分、client は 12:19 前に終了済み）
+
+| ファイル | 12:13 | 12:22 | 判定 |
+|---|---|---|---|
+| `8795356459289257587`（Skew） | 18 B / mtime **12:11** | 17 B / mtime **00:06:00** | 上書きされた（内容も mtime も変化） |
+| `10337803361694514047`（WebViewFlowId） | 193 B / **12:11** | 193 B / **00:06:00** | 上書きされた |
+| `14748840670442735584`（Dtoken） | 2,078 B / **12:10** | 2,078 B / **00:03:35** | 上書きされた |
+| `14791165800392185591`（Ttoken） | 2,075 B / **12:11** | 2,075 B / **00:06:00** | 上書きされた |
+| `1734634999945796391`（既定アカウント） | 30 B / **12:11** | 30 B / **00:05:59** | 上書きされた |
+| `12691551093770468403`（MSA refresh_token） | 2,433 B / **12:11** | 2,433 B / **12:11:37** | **残存＝このラン** |
+| `13995692073739872220`（XSTS） | 5,479 B / **12:11** | 15,872 B / **12:16:47** | **残存・成長＝このラン** |
+
+### 取り消し
+
+1. §769 §2 の Dtoken / Ttoken / `{"default":…}` / `{"Skew":…}` / WebViewFlowId の各行（alpha14 世代的文件）。
+2. §769 §3 の補助リストのうち `clientId.txt` / `telemetry_info.json` / `NonAssertErrorLog.txt`（空）/
+   `premium_cache\persona\.lru.json` / `minecraftWorlds` / `resource_packs` / `options.txt` /
+   `ud*.dat` / `Screenshots`（復元で alpha14 世代に差し替わった）。
+3. §769 §6 の原因（「guest 側の書き込みが論理時計で時刻を設定している」）＝ **誤り**。
+   真因は **74 殿の §768 による alpha14 フォルダからの復元**（コピーは元の mtime を保持）。port の問題ではない。
+
+### 維持（このランの証拠として有効）
+
+| 証拠 | 根拠 |
+|---|---|
+| WebView2 History = sisu splash → `login.live.com/oauth20_authorize.srf`（**15 visits**）→ sisu `view/index.html?...&sid=…&sig=…` | 復元前 12:12 にコピーして読み取り。webview2 プロファイルはこのランで 12:10:49 作成。**pop-up 自滅なし・redirect は sisu まで届いた** ＝ §758 defect #1 は再発していない |
+| MSA `refresh_token` + `access_tokens` | mtime 12:11:37、復元で消えていない |
+| XSTS / Xtoken（Production, display claims 付き 15,872 B） | mtime 12:16:47、復元で消えていない |
+| `recentlyPlayed/…json` = `{"displayName":"The Hive 3PP","lastSuccessfulJoinTimeEpochSeconds":1796440601}` | mtime **12:16:41** ＝ 埋め込み epoch と一致、ラン窓内。復元されたファイルは元 mtime（00:0x）を保持するので 12:16:41 は**このランのもの**。join には有効な XSTS が要る |
+| client stdout ログ | 取得不可（ConPTY ＋ ログファイル無し） |
+| firewall 罠の解消 | `PickerHost.exe` 起動なし・alpha17 パスに Allow ルールあり |
+
+### 未確定（正直に書く）
+
+- **このランで password 入力があったかは未確定**。`operation: "WelcomeBackSisu"` は
+  **alpha14 世代の WebViewFlowId** の内容で、このランの WebViewFlowId は復元で消えた。
+  実測で言えるのは「MSA トークン 12:11:37 取得 → XSTS 12:16:47 発行 → 12:16:41 マルチPv join 成功」
+  ＝ **このランは認証済みセッションで遊べた**、まで。
+- ユーザーの alpha14 =data には既に使える MSA トークンが残っていた可能性があり、
+  今回のランが welcome-back 経路を使った可能性は排除できない（§756 の fresh-profile A/B と同じ注意）。
+- 「§758 の pop-up 自滅が実機で再発していない」は**有効**、
+  「**credential 入力の経路そのものが alpha17 で改善した**」は **未証明**。
+
+### 次にやること
+
+- **ユーザー（任意）**: alpha17 フォルダの `data\` を消して起動し直し、**キャッシュ済み MSA トークンを排した**
+  状態でのサインインを確認する（§756 は実 MSA を触らないので、credential 経路の確認はユーザー本人omp）。
+- **74 殿**: §768 の復元でユーザーの `data/` は alpha14 世代と混在している。再現実験をやるなら `data\` を作り直す。
+  **alpha17 の exe の欠陥ではなく観測環境側の問題**であり alpha17 への評価は変わらない。
+- **§756**: 訂正は本追記で完了。§769 の有効部分（WebView2 History / MSA / XSTS / join）で結論は維持。
+
+### 詰っている点
+
+- client stdout ログは取り戻せない（ConPTY ＋ ログファイル無し）。
+- 実 MSA の MSA user id / refresh token / JWT はリポジトリに残さない（個人情報）。
+- 完全 fresh profile での credential 入力は実 MSA が必要な領域 ＝ §756 では検証できない。
+- ユーザーの `data/` は現在 alpha14 世代と混在（§768 の副産物）。
