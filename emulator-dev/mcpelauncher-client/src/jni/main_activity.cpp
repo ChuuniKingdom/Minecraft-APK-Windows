@@ -26,6 +26,7 @@
 #include <FileUtil.h>
 #include <android/keycodes.h>
 #include "../core_patches.h"
+#include "../utf8_path.h"
 // ARGENT-69 2026-12-04: the path mapping and the copy of the file the user
 // picked live in their own file, so that they can be tested on their own.
 #include "picked_file.h"
@@ -305,8 +306,8 @@ void MainActivity::shareFile(std::shared_ptr<FakeJni::JString> title, std::share
     std::string pathStr = path->asStdString();
     picker->setFileName(pathStr.substr(pathStr.find_last_of("/\\") + 1));
     if(picker->show()) {
-        std::ifstream src(pathStr, std::ios::binary);
-        std::ofstream dst(picker->getPickedFile(), std::ios::binary);
+        std::ifstream src(Utf8Path::path(pathStr), std::ios::binary);
+        std::ofstream dst(Utf8Path::path(picker->getPickedFile()), std::ios::binary);
         dst << src.rdbuf();
         src.close();
         dst.close();

@@ -7,6 +7,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "../utf8_path.h"
+
 std::shared_ptr<FakeJni::JString> XboxInterop::getLocalStoragePath(std::shared_ptr<Context> context) {
     Log::info("XboxInterop", "GetLocalStoragePath");
     return std::make_shared<FakeJni::JString>(PathHelper::getPrimaryDataDirectory());
@@ -16,7 +18,7 @@ std::shared_ptr<FakeJni::JString> XboxInterop::readConfigFile(std::shared_ptr<Co
     Log::info("XboxInterop", "ReadConfigFile");
     std::string str;
     std::string configPath = PathHelper::findGameFile("assets/xboxservices.config");
-    std::ifstream file(configPath);
+    std::ifstream file(Utf8Path::path(configPath));
     if (file.is_open()) {
         std::stringstream buffer;
         buffer << file.rdbuf();

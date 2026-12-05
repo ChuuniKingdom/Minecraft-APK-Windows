@@ -24,6 +24,28 @@ std::string const PathHelper::appDirName = "mcpelauncher";
 std::string const PathHelper::guestDataPath = "/data/data/com.mojang.minecraftpe";
 PathHelper::PathInfo PathHelper::pathInfo;
 
+#ifdef _WIN32
+// Reads an environment variable as UTF-8.
+//
+// getenv() hands out the variable in the process' ANSI code page (CP932 on a
+// Japanese Windows), so a path with a non-ASCII name - a Japanese user name
+// in the profile path, for instance - arrives as mojibake, and every file
+// below it is looked for under a name that does not exist (issue #42). The
+// wide API keeps the characters.
+static std::string getEnvUtf8(const wchar_t* name) {
+    wchar_t buffer[4096];
+    DWORD length = GetEnvironmentVariableW(name, buffer, (DWORD) (sizeof(buffer) / sizeof(buffer[0])));
+    if(length == 0 || length >= sizeof(buffer) / sizeof(buffer[0]))
+        return std::string();
+    int size = WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
+    if(size <= 0)
+        return std::string();
+    std::string value(static_cast<size_t>(size - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buffer, -1, &value[0], size, nullptr, nullptr);
+    return value;
+}
+#endif
+
 PathHelper::PathInfo::PathInfo() {
     appDir = findAppDir();
     homeDir = findUserHome();
@@ -37,20 +59,16 @@ PathHelper::PathInfo::PathInfo() {
 #ifdef __APPLE__
     findAppleDirectories();
 #endif
-    char* env = getenv("XDG_DATA_HOME");
 #ifdef _WIN32
     // Windows layout: roaming app data for data, local app data for cache.
-    env = getenv("APPDATA");
-    if (env != nullptr)
-        dataHome = std::string(env);
+    dataHome = getEnvUtf8(L"APPDATA");
     if (dataHome.empty())
         dataHome = homeDir + "/AppData/Roaming";
-    env = getenv("LOCALAPPDATA");
-    if (env != nullptr)
-        cacheHome = std::string(env);
+    cacheHome = getEnvUtf8(L"LOCALAPPDATA");
     if (cacheHome.empty())
         cacheHome = homeDir + "/AppData/Local";
 #else
+    char* env = getenv("XDG_DATA_HOME");
     if (env != nullptr)
         dataHome = std::string(env);
     if (dataHome.empty())
@@ -125,8 +143,7 @@ std::string PathHelper::findAppDir() {
 
 std::string PathHelper::findUserHome() {
 #ifdef _WIN32
-    const char* env = getenv("USERPROFILE");
-    return env != nullptr ? std::string(env) : std::string();
+    return getEnvUtf8(L"USERPROFILE");
 #else
     char* env = getenv("HOME");
     if (env != nullptr)

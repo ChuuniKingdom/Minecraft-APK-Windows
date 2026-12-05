@@ -3,6 +3,7 @@
 #include <properties/property.h>
 #include <mcpelauncher/path_helper.h>
 #include <fstream>
+#include "utf8_path.h"
 
 std::optional<bool> Settings::enable_imgui = {};
 std::atomic<int> Settings::menubarsize = 0;
@@ -64,7 +65,7 @@ std::string Settings::getPath() {
 }
 
 void Settings::load() {
-    std::ifstream propertiesFile(getPath());
+    std::ifstream propertiesFile(Utf8Path::path(getPath()));
     if(propertiesFile) {
         settings.load(propertiesFile);
     }
@@ -116,7 +117,7 @@ void Settings::save() {
     ::videoMode.set(Settings::videoMode);
     ::scale.set(Settings::scale);
     ::menubarFocusKey.set(Settings::menubarFocusKey);
-    std::ofstream propertiesFile(getPath());
+    std::ofstream propertiesFile(Utf8Path::path(getPath()));
     ::fullscreen.set(Settings::fullscreen);
     ::vsync.set(Settings::vsync);
     if(propertiesFile) {

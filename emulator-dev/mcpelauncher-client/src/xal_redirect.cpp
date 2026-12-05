@@ -14,6 +14,8 @@
 #include <windows.h>
 #endif
 
+#include "utf8_path.h"
+
 namespace XalRedirect {
 
 namespace {
@@ -58,7 +60,13 @@ std::string executablePath() {
 void removeFile(const std::string& path) {
     if(path.empty())
         return;
+#ifdef _WIN32
+    // The path is UTF-8, and the narrow remove() reads it in the ANSI code
+    // page, so it would not find a file whose name is not ASCII.
+    _wremove(Utf8Path::toWide(path).c_str());
+#else
     std::remove(path.c_str());
+#endif
 }
 
 } // namespace
@@ -171,7 +179,7 @@ bool writeInbox(const std::string& inboxPath, const std::string& url) {
     // and half an address would be rejected.
     std::string temporary = inboxPath + ".tmp";
     {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        std::ofstream file(Utf8Path::path(temporary), std::ios::binary | std::ios::trunc);
         if(!file)
             return false;
         file << url << "\n";
@@ -199,7 +207,7 @@ bool writeInbox(const std::string& inboxPath, const std::string& url) {
 std::string readInbox(const std::string& inboxPath) {
     if(inboxPath.empty())
         return {};
-    std::ifstream file(inboxPath, std::ios::binary);
+    std::ifstream file(Utf8Path::path(inboxPath), std::ios::binary);
     if(!file)
         return {};
     std::ostringstream content;

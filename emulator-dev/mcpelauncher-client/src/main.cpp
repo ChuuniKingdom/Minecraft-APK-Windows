@@ -49,8 +49,10 @@
 #include <pthread.h>
 #include <fstream>
 #include "glad/glad.h"
+#include "utf8_path.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #endif
 // For getpid
 #include <unistd.h>
@@ -119,20 +121,43 @@ static std::string getOptionsPath() {
 }
 
 static void parseOptions(properties::property_list& properties) {
-    std::ifstream propertiesFile(getOptionsPath());
+    std::ifstream propertiesFile(Utf8Path::path(getOptionsPath()));
     if(propertiesFile) {
         properties.load(propertiesFile);
     }
 }
 
 static void saveOptions(properties::property_list& properties) {
-    std::ofstream propertiesFile(getOptionsPath());
+    std::ofstream propertiesFile(Utf8Path::path(getOptionsPath()));
     if(propertiesFile.is_open()) {
         properties.save(propertiesFile);
     }
 }
 
 void readOptions();
+
+#ifdef _WIN32
+// Reads the command line of this process as UTF-8.
+//
+// The C runtime hands main() its arguments in the process' ANSI code page
+// (CP932 on a Japanese Windows), but the port names every path in UTF-8: the
+// guest's paths are UTF-8, and the shim decodes a host path with
+// MultiByteToWideChar (CP_UTF8). A data directory whose name has a non-ASCII
+// character therefore has to be read from the wide command line, or the port
+// names a directory that does not exist and the guest aborts while it reads
+// the fake /proc/cpuinfo (issue #42).
+std::vector<std::string> readUtf8CommandLine() {
+    std::vector<std::string> args;
+    int count = 0;
+    LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if(wide == nullptr)
+        return args;
+    for(int i = 0; i < count; i++)
+        args.push_back(Utf8Path::fromWide(wide[i]));
+    LocalFree(wide);
+    return args;
+}
+#endif
 
 int main(int argc, char* argv[]) {
     // T5d9a/IRIS 2026-11-30: reserve a committed stack overflow area for this
@@ -158,6 +183,20 @@ int main(int argc, char* argv[]) {
         ULONG guarantee = 1024 * 1024;
         SetThreadStackGuarantee(&guarantee);
     }
+#ifdef _WIN32
+    // The command line is read as UTF-8 before anything else looks at it.
+    // The strings have to outlive argv, so they are kept in main()'s scope.
+    std::vector<std::string> utf8ArgStrings = readUtf8CommandLine();
+    std::vector<char*> utf8Argv;
+    if(!utf8ArgStrings.empty()) {
+        utf8Argv.reserve(utf8ArgStrings.size() + 1);
+        for(auto& arg : utf8ArgStrings)
+            utf8Argv.push_back(const_cast<char*>(arg.c_str()));
+        utf8Argv.push_back(nullptr);
+        argv = utf8Argv.data();
+        argc = (int) utf8ArgStrings.size();
+    }
+#endif
     // The sign-in redirect arrives as a command line argument: the browser
     // starts this program with the final address when the sign-in is
     // finished (see xal_redirect.cpp - the scheme of the redirect is
@@ -300,7 +339,7 @@ int main(int argc, char* argv[]) {
     Log::info("Launcher", "OS: %s", TARGET);
     Log::info("Launcher", "Arch: %s", ARCH);
 
-    std::ifstream manifestFileStream(PathHelper::getGameDir() + "AndroidManifest.xml", std::ios::binary);
+    std::ifstream manifestFileStream(Utf8Path::path(PathHelper::getGameDir() + "AndroidManifest.xml"), std::ios::binary);
     if(manifestFileStream.is_open()) {
         std::stringstream manifest;
         manifest << manifestFileStream.rdbuf();
@@ -375,7 +414,7 @@ int main(int argc, char* argv[]) {
     // https://github.com/pytorch/cpuinfo depends on this file for linux builds
     auto fakeproc = PathHelper::getPrimaryDataDirectory() + "proc/";
     FileUtil::mkdirRecursive(fakeproc);
-    std::ofstream fake_cpuinfo(fakeproc + "/cpuinfo", std::ios::binary | std::ios::trunc);
+    std::ofstream fake_cpuinfo(Utf8Path::path(fakeproc + "/cpuinfo"), std::ios::binary | std::ios::trunc);
     if(fake_cpuinfo.is_open()) {
 #if defined(__i386__) || defined(__x86_64__)
         fake_cpuinfo << R"(processor	: 0
@@ -424,20 +463,28 @@ Hardware	: Qualcomm Technologies, Inc MSM8998
 )";
 #endif
         fake_cpuinfo.close();
+    } else {
+        // Without this file the guest's cpuinfo parser fails and XNNPACK
+        // aborts the guest, so a silent failure here is very hard to read.
+        Log::warn("Launcher", "could not write the fake /proc/cpuinfo in %s", fakeproc.c_str());
     }
     // cpuinfo for arm64 fails if these are missing...
     auto fakesys = PathHelper::getPrimaryDataDirectory() + "sys/";
     auto fake_cpu = fakesys + "devices/system/cpu/";
     FileUtil::mkdirRecursive(fake_cpu);
-    std::ofstream fake_cpu_present(fake_cpu + "/present", std::ios::binary | std::ios::trunc);
+    std::ofstream fake_cpu_present(Utf8Path::path(fake_cpu + "/present"), std::ios::binary | std::ios::trunc);
     if(fake_cpu_present.is_open()) {
         fake_cpu_present << R"(0-3)";
         fake_cpu_present.close();
+    } else {
+        Log::warn("Launcher", "could not write the fake %s", (fake_cpu + "/present").c_str());
     }
-    std::ofstream fake_cpu_possible(fake_cpu + "/possible", std::ios::binary | std::ios::trunc);
+    std::ofstream fake_cpu_possible(Utf8Path::path(fake_cpu + "/possible"), std::ios::binary | std::ios::trunc);
     if(fake_cpu_possible.is_open()) {
         fake_cpu_possible << R"(0-3)";
         fake_cpu_possible.close();
+    } else {
+        Log::warn("Launcher", "could not write the fake %s", (fake_cpu + "/possible").c_str());
     }
     // Host directory behind the guest's /data/local/tmp.
     //

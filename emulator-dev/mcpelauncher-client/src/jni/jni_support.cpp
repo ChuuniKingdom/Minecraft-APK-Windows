@@ -43,6 +43,7 @@
 #include "xal_stubs.h"
 #include "../settings.h"
 #include "../main.h"
+#include "../utf8_path.h"
 #include <thread>
 #include <iostream>
 #include <fstream>
@@ -553,7 +554,13 @@ void JniSupport::sendUri(std::string uri) {
 
 void JniSupport::importFile(std::string path) {
 #if !defined(_GLIBCXX_RELEASE) || _GLIBCXX_RELEASE > 8
+#ifdef _WIN32
+    // The narrow string is in the ANSI code page, so the wide path the
+    // filesystem keeps is decoded instead (issue #42).
+    std::string tmpDir = Utf8Path::fromWide(std::filesystem::temp_directory_path().wstring());
+#else
     std::string tmpDir = std::filesystem::temp_directory_path().generic_string();
+#endif
 #else
     std::string tmpDir = "/tmp";
 #endif
@@ -563,11 +570,11 @@ void JniSupport::importFile(std::string path) {
         try {
             std::string fileName = path.substr(path.find_last_of("/") + 1);
             if(path.find("&") == std::string::npos) {
-                std::ifstream src(path, std::ios::binary);
+                std::ifstream src(Utf8Path::path(path), std::ios::binary);
                 if(!src.is_open()) {
                     throw std::runtime_error("Error opening file: " + path);
                 }
-                std::ofstream dest(tmpDir + "/" + fileName, std::ios::binary);
+                std::ofstream dest(Utf8Path::path(tmpDir + "/" + fileName), std::ios::binary);
                 if(!dest.is_open()) {
                     throw std::runtime_error("Error opening file: " + path);
                 }

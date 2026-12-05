@@ -7,6 +7,8 @@
 #include <fstream>
 #include <vector>
 
+#include "../utf8_path.h"
+
 // TODO migrate to OPENSSL 3 API
 
 Ecdsa::Ecdsa() = default;
@@ -115,7 +117,7 @@ static std::string DeviceKeyPath() {
 }
 
 bool Ecdsa::loadPersistedKey() {
-    std::ifstream file(DeviceKeyPath(), std::ios::binary);
+    std::ifstream file(Utf8Path::path(DeviceKeyPath()), std::ios::binary);
     if (!file.is_open()) {
         return false;
     }
@@ -180,7 +182,7 @@ FakeJni::JBoolean Ecdsa::storeKeyPairAndId(std::shared_ptr<Context> ctx, std::sh
         return false;
     }
     const std::string idStr = unique_id ? unique_id->asStdString() : std::string();
-    std::ofstream file(DeviceKeyPath(), std::ios::binary | std::ios::trunc);
+    std::ofstream file(Utf8Path::path(DeviceKeyPath()), std::ios::binary | std::ios::trunc);
     if (!file.is_open()) {
         OPENSSL_free(der);
         Log::warn("Ecdsa", "storeKeyPairAndId could not open '%s'", DeviceKeyPath().c_str());

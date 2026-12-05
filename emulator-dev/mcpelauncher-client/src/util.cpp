@@ -7,6 +7,8 @@
 #include <fstream>
 #include <vector>
 
+#include "utf8_path.h"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -64,7 +66,7 @@ static bool CaBundleFileExists(const std::string& path) {
     if(path.empty()) {
         return false;
     }
-    std::ifstream file(path.c_str(), std::ios::binary);
+    std::ifstream file(Utf8Path::path(path), std::ios::binary);
     return file.good();
 }
 
@@ -72,12 +74,15 @@ static bool CaBundleFileExists(const std::string& path) {
 // determined.  The release zip keeps the CA bundle next to the executable.
 static std::string ExecutableDirectory() {
 #ifdef _WIN32
-    char buffer[MAX_PATH];
-    DWORD length = GetModuleFileNameA(nullptr, buffer, sizeof(buffer));
-    if(length == 0 || length >= sizeof(buffer)) {
+    // The wide API keeps a directory whose name is not ASCII: the narrow one
+    // reads it in the ANSI code page, and the release directory of a Japanese
+    // user is not ASCII (issue #42).
+    wchar_t buffer[MAX_PATH];
+    DWORD length = GetModuleFileNameW(nullptr, buffer, (DWORD) (sizeof(buffer) / sizeof(buffer[0])));
+    if(length == 0 || length >= sizeof(buffer) / sizeof(buffer[0])) {
         return std::string();
     }
-    std::string path(buffer, length);
+    std::string path = Utf8Path::fromWide(std::wstring(buffer, length));
     size_t separator = path.find_last_of("\\/");
     return separator == std::string::npos ? std::string() : path.substr(0, separator);
 #elif defined(__linux__)

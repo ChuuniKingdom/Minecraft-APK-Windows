@@ -8,6 +8,7 @@
 
 #include <log.h>
 #include <mcpelauncher/path_helper.h>
+#include "utf8_path.h"
 
 #include <windows.h>
 
@@ -130,25 +131,13 @@ std::wstring toWide(const std::string& s) {
     return out;
 }
 
-// Converts a path that the OS handed over as an ANSI (system code page)
-// string.  On a Japanese machine those bytes are CP932; reading them as
-// UTF-8 corrupts every non-ASCII character, and the WebView2 data folder
-// would then point at a path that does not exist (environment creation
-// fails and the sign-in never starts).  Falls back to UTF-8 only when the
-// ANSI conversion is impossible.
-std::wstring toWideAnsi(const std::string& s) {
-    if(s.empty()) {
-        return std::wstring();
-    }
-    int needed = MultiByteToWideChar(CP_ACP, 0, s.c_str(), (int) s.size(), nullptr, 0);
-    if(needed > 0) {
-        std::wstring out((size_t) needed, L'\0');
-        MultiByteToWideChar(CP_ACP, 0, s.c_str(), (int) s.size(), &out[0], needed);
-        return out;
-    }
-    return toWide(s);
-}
-
+// The port names its paths in UTF-8 (see utf8_path.h): the data directory
+// comes from the command line, which is read with the wide API, and the
+// guest's paths are UTF-8 as well.  The ANSI conversion that was needed
+// while the command line still arrived in the code page is gone - it made
+// the WebView2 data folder point at a path that does not exist when the
+// profile directory has a non-ASCII name (environment creation fails and
+// the sign-in never starts).
 std::string fromWide(const std::wstring& s) {
     if(s.empty()) {
         return std::string();
@@ -1068,9 +1057,9 @@ LRESULT CALLBACK embedWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpa
 std::wstring userDataFolder() {
     std::string directory = PathHelper::getPrimaryDataDirectory();
     if(directory.empty()) {
-        char temp[MAX_PATH];
-        if(GetTempPathA(MAX_PATH, temp) > 0) {
-            directory = temp;
+        wchar_t temp[MAX_PATH];
+        if(GetTempPathW(MAX_PATH, temp) > 0) {
+            directory = fromWide(temp);
         } else {
             directory = ".";
         }
@@ -1080,14 +1069,15 @@ std::wstring userDataFolder() {
     }
     directory += "xal/webview2";
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
+    // The path is UTF-8, and the narrow file API reads it in the ANSI code
+    // page, so it has to be decoded before it is handed to the filesystem.
+    std::filesystem::create_directories(Utf8Path::path(directory), error);
     if(error) {
         Log::warn("XalWebViewEmbed", "could not create the WebView2 data folder %s (%s), using the default",
                   directory.c_str(), error.message().c_str());
         return std::wstring();
     }
-    // The directory comes from the OS in the ANSI code page, not in UTF-8.
-    return toWideAnsi(directory);
+    return toWide(directory);
 }
 
 // Satisfies the promise exactly once, whatever path the session takes.  The
