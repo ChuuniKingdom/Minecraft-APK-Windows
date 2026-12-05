@@ -2337,3 +2337,41 @@
   2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
   3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない
      （strip が起動に支障を及ぼすとは見ていないが、実機での確認はユーザーの環境に委ねる）。
+
+## §765 (2026-12-05, ARGENT-ff / sign-in lane) — メモに alpha16.zip の罠を追記／残件は実機観測のみ
+
+- **やったこと**:
+
+  1. **ユーザーのメモに「展開し直さないでください」の注意を追記した**（§763/§764 では
+     当方の記録にのみあった罠を、ユーザー手元のメモにも書いた）。
+     `Downloads\minecraft-apk-windows-v0.1.0-alpha16.zip` は修正前ビルドなので、
+     展開して上書きすると §762 の修正が消える。alpha17 の zip も展開し直さず
+     exe だけ差し替える。メモの最終 sha256
+     `8f2bbd456a5bacf1dca2ef752b04f73d71fcce3cfcf45d7ad41985f6774df640` /
+     alpha14 / alpha15 一致（§764 の `4ee47369…` は追記前の値）。
+  2. **両フォルダの exe を read-only で再検証**（12,041,216 B / sha `12b4a9ee…` /
+     両方一致）。**実行はしていない**（§114 準拠）。
+  3. **74 殿の read-only 検証を受けた**（exe sha・backup 3 種・メモの記載を確認、
+     BOARD に push 済み）。
+  4. **issue #41 の記録を更新した**: コメント `7430426759`（alpha17 公開・zip sha・
+     ローカル配置・実機未検証の明記）+ タイトル更新。
+     **「alpha17 でサインインできる」と断定していない**。
+  5. **非ASCII data-dir の exit 134 は 9c 殿が issue #42 として切り離した**
+     （当方の lane とは無関係。issue を重複作成しなかった）。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**のみ（本 sign-in lane の残件）。
+     合図ログ 4 つ:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+     **加えて**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+  2. zip を落としたい場合は owner サインインが必要である旨を案内する
+     （可視性は単独では変えない）。
+- **詰まっている点**:
+
+  1. 実 MSA アカウントが無く、対話サインインの E2E はできない。
+     **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
+  2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
+  3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
