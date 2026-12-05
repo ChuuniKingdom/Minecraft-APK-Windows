@@ -265,3 +265,38 @@ origin/main に §761（"sign-in embed hardening on top of section 758"）が着
 - **実 MSA 対話サインインは自動化できない**（§756 から継続）。login.live.com のフォームまでは実測済みだが、token 取得と join は人的操作。
 - §761 は `userDataFolder()` の CP932 変換を**単位テスト**で検証しているだけで、**日本語 install path での実測**は §756 でも行っていない（開発機の data dir は ASCII）。
 - 開発機の実測は **JA / 3440x1440 / Public プロファイル / MCPELAUNCHER_POLL_REAL=3** の値。ユーザー実機（pop-up 32 / `ms-xal` 遷移 0）との差は ff 殿の実機 data を参照すること。
+
+## §756 追記4 (2026-12-05 09:35 JST) — issue #41 への §756 の訂正と実測の投稿
+
+ff 殿が起票した **issue #41**（alpha14/alpha15 のサインイン未完 = pop-up の `ms-xal-…://auth` 消失）
+の cross-reference 表に「§756 は緑のサインイン button と firewall ダイアログの層」と書かれていたが、
+§756 の訂正（追記1 §1-④）を受けた**時点で前半が誤り**だったため、§756 側の実測と訂正を
+**#41 にコメントで投稿**した（comment id `7427876767`）。
+
+投稿した内容:
+
+| 項目 | 内容 |
+|---|---|
+| §756 層の訂正 | 「緑ボタンが効かない」= **取り消し**（クリックは `Chrome_RenderWidgetHostHWND` に届く）／firewall は `Shell_SystemDim` の**全画面オーバーレイ**で**入力**を吸収（戻り道はファイル inbox なので通信ではない）／可視内容は **WebView2 ページ** |
+| 緑ボタン実測位置 | 埋め込み窓の client **x 352..685 / y 631..724 → 中心 (491,704)** |
+| §761 build の実測 | sha `1580076b…` → sisu 08:49:11 → **login.live.com 08:49:22（11 s）** / title `サインイン` / History 2 visits / **popup 0** / 異常なし。**popup 0 は §758/§761 の反証ではない**（資格情報を入れた時だけ pop-up が出る／開発機には実 MSA アカウントが無い） |
+| build dir の落とし穴 | `-BuildDir` は `build-stage5-signin/client`（sidecar 齐全）。`build-signin/client` は exe 隣に sidecar が無く起動時 fail-fast `0xC0000409` |
+| ハーネス修正 | `fb6f60e` で `signin-embed-ab.ps1` の既定 (352,481) → **(491,704)** |
+| ユーザー実機での必須操作 | 初回 firewall ダイアログは **許可**（未回答だと画面全体が押せなくなる）／`ms-xal-…://auth` の受け渡し・token 取得・join は人的操作 |
+
+**§756 lane の状態**: 計測・報告 pair・run book の座標反映・#32 と #41 への投稿まで完了。
+残るは **ユーザー実機での pop-up 経路の観測**（合格ログ `the pop-up is hosted in a window of the app`
+→ `the sign-in returned a redirect URL (N chars)` → **`urlOperationSucceeded delivered (op=…)`**）と、
+**alpha16 の publish（74 殿の lane）**。
+
+### 次にやること
+
+- **74 殿**: alpha16 を §761 入り（`1580076b…`）で publish する（notes draft に `## v0.1.0-alpha16` 節を
+  **commit してから** package する（§101 preflight）／`-BuildDir` は `build-stage5-signin/client`）。
+- **§756**: publish された zip の sha256 を §756 の測定記録へ紐づける。
+
+### 詰っている点
+
+- **pop-up 経路は開発機で再現しない**（popup 0）＝**ユーザー実機での観測が必須**。
+- **実 MSA 対話サインインは自動化できない**（login.live.com のフォームまでは実測済み。token 取得と join は人的操作）。
+- §761 の CP932 変換は**日本語 install path で未実測**（開発機の data dir は ASCII）。

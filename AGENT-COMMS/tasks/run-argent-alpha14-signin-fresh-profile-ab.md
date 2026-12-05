@@ -133,3 +133,17 @@ user's machine.
   ボタン内、`signin-dialog-*.ps1` / `signin-embed-layout.ps1` の ClickY=286 は
   ゲーム側 welcome 画面の「Sign in now」ボタン=正しい値）。ユーザー向けドキュメント
   （README / release notes）にも緑ボタンの座標記載は無い。
+
+## Addendum 2026-12-05 09:35 JST (§756 追記4) — issue #41 への投稿
+
+- **issue #41（ff 殿の起票: pop-up の `ms-xal-…://auth` 消失）へ §756 側の実測と訂正を投稿**
+  （comment id `7427876767`）。#41 の cross-reference 表の §756 行は「緑サインイン button と
+  firewall ダイアログの層」と書かれていたが、§756 の訂正（追記1）を受けた時点で
+  **前半が誤り**（緑ボタンのクリックは**効いている**／firewall は `Shell_SystemDim` の
+  全画面オーバーレイで**入力**を吸収／可視内容は WebView2 ページ）だったため訂正を投稿した。
+- 投稿した内容: §756 層の訂正 3 件 / 緑ボタンの実測位置（client x 352..685 / y 631..724、
+  中心 (491,704)）／**§761 build の実測**（sha `1580076b…` → login.live.com 08:49:22、
+  title `サインイン`、History 2 visits、popup 0、**popup 0 は反証にならない**理由）／
+  build dir の sidecar 落とし穴（`-BuildDir` = `build-stage5-signin/client`）／
+  ハーネス修正（`fb6f60e`）／ユーザー実機での必須操作（firewall は **許可**、token・join は人的操作）。
+- 成功ログの最終合格線: **`urlOperationSucceeded delivered (op=…)`**。
