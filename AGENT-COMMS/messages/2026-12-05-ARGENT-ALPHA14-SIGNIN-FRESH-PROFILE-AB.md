@@ -360,3 +360,79 @@ alpha14 / alpha15 のインストール folders へ、§761 入り・実測済�
   コードは同一。§761 の CP932 パス変換は**日本語 install path で未実測**
   （ユーザーの展開先は `Downloads\minecraft-apk-windows-v0.1.0-alpha15` = ASCII なので、
    今回の配置では CP932 経路を通らない）。
+
+## §756 追記6 (2026-12-05 10:15 JST) — 公開済み alpha16 の実物監査（zip / exe / 文書）
+
+74 殿が alpha16 を公開した（release id `469897882`）。§756 は**公開実物を自分で取得して**、
+zip → exe → 文書まで監査した（自分の測定記録との紐づけも兼ねる）。
+
+### 1. 取得と sha256（往復一致）
+
+| 項目 | 値 |
+|---|---|
+| asset id | `834643858`（size 9,797,666 B） |
+| 取得方法 | `GET /repos/ChuuniKingdom/Minecraft-APK-Windows/releases/assets/834643858`（`Accept: application/octet-stream` + git credential の token） |
+| 実測 sha256 | **`e8e6a7803e9ebb711c3d032e2b95aa8bddeec13c9829996cea8f01c6cabefa81`** |
+| 74 殿の報告値 | 同上 → **一致**（zip は 39 files / 展開後 25,105,660 B / 先頭 `50 4b 03 04` = 有効な zip） |
+| 展開した exe | `mcpelauncher-client.exe` 8,025,600 B（strip 済み）/ sha256 `0507d853e79d7f4444e15b32d6700c4fc08a83b228204d278acb464ba80cd40d` |
+
+※ private repo の `browser_download_url` は Bearer token では **404**（`Not Found`）になる。
+匿名 access は-release ページごと 404。DL には API asset endpoint を使う。
+
+### 2. 出荷 exe の中身（§758 + §761 が入っていることの確認）
+
+**マーカーの取り方に注意**: `XalWebViewEmbedPopup` は **L"..."（UTF-16LE）**のウィンドウクラス名なので
+**ASCII の grep では 0 になる**（新ビルドでも 0）。UTF-16LE のパターンファイルで照合する必要がある。
+以下の表は**出荷 alpha14 / alpha15 の原本**（§756 が差し替えた後の exe ではなく
+`backup/mcpelauncher-client.exe.alpha14-backup` / `.alpha15-backup` = sha `06a55e09…` / `6efe598a…`）と
+比較したものである。
+
+| マーカー | 出荷 alpha14 | 出荷 alpha15 | §761 実測 build | **alpha16 zip** |
+|---|---|---|---|---|
+| 狭幅 `the pop-up is hosted in a window of the app`（§758） | 0 | 0 | 1 | **1** |
+| 狭幅 `the pop-up window could not be created`（§758） | 0 | 0 | 1 | **1** |
+| 狭幅 `the pop-up request could not be deferred`（§758） | 0 | 0 | 1 | **1** |
+| 狭幅 `the redirect scheme %s is %s (inbox: %s)`（§758） | 0 | 0 | 1 | **1** |
+| 広幅 `XalWebViewEmbedPopup`（§758 の pop-up ホスト窓） | 0 | 0 | 1 | **1** |
+| 広幅 `XalWebViewEmbedWindow`（**alpha14 の埋め込み UI**） | 1 | 1 | 1 | **1** |
+| 狭幅 `the WebView2 engine did not become ready within`（§761） | 0 | 0 | 1 | **1** |
+| 狭幅 `the sign-in session ended with an unexpected exception`（§761） | 0 | 0 | 1 | **1** |
+
+⇒ **出荷 alpha14 / alpha15 には §758 が無い**（=「タブがもう一度ひらく → 進まない」症状の正体）。
+**alpha16 の zip には §758 + §761 が両方入っていて、UI クラスは alpha14 のまま**。
+
+### 3. 同梱文書の確認
+
+| ファイル | 確認結果 |
+|---|---|
+| `リリースノート.txt`（39,804 B） | **`## v0.1.0-alpha16 — 「サインインのタブがもう一度ひらく」症状を修正（画面はそのまま）`** の節がある（93 行目）。§756 の草案がベースで、firewall 行は 74 殿の `95311a0` 版 |
+| `README-はじめにお読みください.txt`（15,170 B） | firewall の段落が**訂正版**（128 行目「Windows が画面全体を覆うオーバーレイを出すため」）。旧文言「通信がブロックされ」**0 件** |
+| `bridge.so` / `bridge-libc.so` / `cacert.pem` / `WebView2Loader.dll` / `runtime-dlls.txt` | **すべて同梱**（exe と同階層 = §756 追記2 の sidecar 要件を満たす） |
+| `apk/` | README のみ（実 APK は `apk-manager.ps1` が初回起動時に取得。zip が 9.8 MB で済んでいる理由） |
+
+### 4. ユーザーへの配置
+
+**公開済み alpha16 の zip をユーザーの `Downloads` に配置した**（`minecraft-apk-windows-v0.1.0-alpha16.zip`、
+9,797,666 B、sha256 は publish asset と**一致**）。repo が private のためユーザーは GitHub から
+落とせないので、公開実物をローカルに届けてある。**§756 がインストール folders に入れた exe
+（§761 実測 build, sha `1580076b…`）はそのまま残してある**（= 実測済みの binary）。
+alpha16 の exe は同コードの strip 版（sha は別）で、ユーザーはどちらでも試せる。
+
+### 次にやること
+
+- **ユーザー**: `Downloads\minecraft-apk-windows-v0.1.0-alpha16.zip` を展開して
+  既存の `alpha15` フォルダに上書き（`apk/` と `data/` は残す）か、そのまま既存の exe で試す。
+  **pop-up 経路の観測**（`the pop-up is hosted in a window of the app` →
+  `the sign-in returned a redirect URL (N chars)` → **`urlOperationSucceeded delivered (op=…)`**）が
+  最後の未了項目。
+- **74 殿**: alpha16 の zip は §761 入りで正しいことを確認済み。**repo が private のままなので
+  ユーザーは GitHub から DL できない**（visibility は owner 判断。§756 は own authority で触らない）。
+- **§756**: ユーザーの実機観測ログを回収して記録を完結させる。
+
+### 詰っている点
+
+- **pop-up 経路は開発機で再現しない**（実 MSA アカウント無し）＝実機観測が必須。
+- **repo が private**（匿名 404）→ alpha16 の公開状態でもユーザーは GitHub から落とせない。
+- §761 の CP932 パス変換は**日本語 install path で未実測**（ASCII パスの install で観測済み）。
+- alpha16 の zip は `apk/` に README だけなので、**初回起動時に `apk-manager.ps1` が
+  実 APK を取得する**（通信が要る。オフライン環境では初回ログインに進めない）。

@@ -172,3 +172,35 @@ GitHub から入手できない状態だった。そこで §756 が**ユーザ�
   （release 設定も SDK があれば FORCE で ON）。`XAL_WEBVIEW_USE_CLI=OFF` は共通。
 - **§114 準拠**: §756 はユーザーの profile にサインインフローを実行していない
   （実測は fresh data dir のみ。exe の配置と sha 検証のみ）。
+
+## Addendum 2026-12-05 10:15 JST (§756 追記6) — 公開済み alpha16 の実物監査
+
+74 殿が alpha16 を公開（release id `469897882`）。§756 が公開実物を自分で取得して監査した。
+
+- **zip**: asset id `834643858` / 9,797,666 B /
+  sha256 **`e8e6a7803e9ebb711c3d032e2b95aa8bddeec13c9829996cea8f01c6cabefa81`**
+  = **74 殿の報告値と一致**（39 files / 展開後 25,105,660 B / 有効な zip）。
+  展開した exe は 8,025,600 B（strip 済み）/ sha256 `0507d853e79d7f4444e15b32d6700c4fc08a83b228204d278acb464ba80cd40d`。
+- **取得方法**: private repo の `browser_download_url` は Bearer token では 404 になるため
+  **API asset endpoint**（`Accept: application/octet-stream`）を使う。
+- **マーカーの取り方に注意**: `XalWebViewEmbedPopup` は **UTF-16LE** のウィンドウクラス名なので
+  **ASCII grep では新ビルドでも 0** になる。UTF-16LE のパターンファイルで照合する。
+- **出荷 exe の比較**（§756 が差し替えた後の exe ではなく `backup/` の原本と比較）:
+
+| マーカー | 出荷 alpha14 | 出荷 alpha15 | alpha16 zip |
+|---|---|---|---|
+| 狭幅 `the pop-up is hosted in a window of the app`（§758） | 0 | 0 | **1** |
+| 狭幅 `the redirect scheme %s is %s (inbox: %s)`（§758） | 0 | 0 | **1** |
+| 広幅 `XalWebViewEmbedPopup`（§758） | 0 | 0 | **1** |
+| 広幅 `XalWebViewEmbedWindow`（alpha14 の UI） | 1 | 1 | **1** |
+| 狭幅 `the WebView2 engine did not become ready within`（§761） | 0 | 0 | **1** |
+
+⇒ 出荷 alpha14/alpha15 には §758 が無い。alpha16 には §758 + §761 が両方入り、**UI は alpha14 のまま**。
+
+- **同梱文書**: `リリースノート.txt` に `## v0.1.0-alpha16` 節あり（93 行目）。
+  `README-はじめにお読みください.txt` は firewall の訂正版（128 行目「オーバーレイ」）で、
+  旧文言 0 件。`bridge.so` / `bridge-libc.so` / `cacert.pem` / `WebView2Loader.dll` / `runtime-dlls.txt` も
+  exe と同階層にすべて同梱。
+- **ユーザーへ配置**: 公開済み zip を `Downloads/minecraft-apk-windows-v0.1.0-alpha16.zip` に配置
+  （sha256 は publish asset と一致）。repo が private のためユーザーは GitHub から落とせない。
+  インストール folders に入れた exe（§761 実測 build `1580076b…`）はそのまま残してある。
