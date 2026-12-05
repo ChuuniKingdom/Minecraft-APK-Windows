@@ -300,3 +300,63 @@ ff 殿が起票した **issue #41**（alpha14/alpha15 のサインイン未完 =
 - **pop-up 経路は開発機で再現しない**（popup 0）＝**ユーザー実機での観測が必須**。
 - **実 MSA 対話サインインは自動化できない**（login.live.com のフォームまでは実測済み。token 取得と join は人的操作）。
 - §761 の CP932 変換は**日本語 install path で未実測**（開発機の data dir は ASCII）。
+
+## §756 追記5 (2026-12-05 09:50 JST) — ユーザー実機へ修正版 exe を配置（GitHub は private / alpha16 未公開のため）
+
+alpha16 が未公開で、**リポジトリも現在 private**（匿名アクセスで API が 404）のため、
+ユーザーは修正版を GitHub から入手できない状態だった。そこで §756 が**ユーザーの手元にある
+alpha14 / alpha15 のインストール folders へ、§761 入り・実測済みの exe を 1 個だけ差し替えた**
+（他ファイルは `WebView2Loader.dll` / `bridge.so` / `bridge-libc.so` を含めて**すべて同一** = 差し替え不要）。
+
+| 対象 | 差し替え前 sha256 | 差し替え後 sha256 | バックアップ |
+|---|---|---|---|
+| `Downloads/minecraft-apk-windows-v0.1.0-alpha14/mcpelauncher-client.exe` | `06a55e09f61fe575bb830e13cd504e4e54c82c99923bf5a3cfbc421fcd2d53c0` | `1580076b5f74a3457876b97b03bde00a1d65258dfb98edde54435fcf32a346d5` | `backup/mcpelauncher-client.exe.alpha14-backup` |
+| `Downloads/minecraft-apk-windows-v0.1.0-alpha15/mcpelauncher-client.exe` | `6efe598ac6291043a5c6dc0d0dd2383b05b79e99bf5df65c1ae5a40da08b8d18` | 同上 | `backup/mcpelauncher-client.exe.alpha15-backup` |
+
+各 folder に `修正済みexeについて.txt` を置いて、**変更点・firewall の許可操作・完了判定ログ・
+元に戻す手順**を記載した（§101 の release zip は経由していない = notes draft / release lane には触っていない）。
+
+### 差し込んだ exe が alpha14 相当の UI であることの根拠
+
+- ビルド設定の比較: release 設定 `build-stage5` と計測設定 `build-stage5-signin` の
+  `CMakeCache.txt` の option 集合の差分は **`XAL_WEBVIEW_USE_WEBVIEW2:BOOL=ON` の 1 行だけ**
+  （stage5/CMakeLists.txt:93 が WebView2 SDK があるとき `ON ... FORCE` する。出荷 alpha15 が
+  WebView2 UI を持つ事実は既にこれを示している）。`XAL_WEBVIEW_USE_CLI=OFF`（計測用フック無効）は両者共通。
+- バイナリの文字列マーカー（§758 の pop-up ホスト化の有無）:
+
+| マーカー | 出荷 alpha15 | §761 入り exe |
+|---|---|---|
+| `XalWebViewEmbed`（alpha14 の埋め込み UI） | **あり** | **あり** |
+| `User-Agent override applied` | **あり** | **あり** |
+| `XalWebViewEmbedPopup`（§758 の pop-up ホスト窓） | **なし** | **あり** |
+| `the pop-up is hosted in a window of the app`（§758 のログ行） | **なし** | **あり** |
+
+⇒ **出荷 alpha15 には §758 が無く**（これが「タブがもう一度ひらく → 進まない」症状の正体）、
+差し込んだ exe には §758 + §761 が両方入っている。**UI は alpha14 のもの（WebView2 埋め込み）のまま**。
+
+### ユーザー実機での観測（§756 の最後の未了項目）
+
+- 差し替え後、ユーザーが自分の Microsoft アカウントでサインインすれば、
+  §758 の pop-up 経路（`the pop-up is hosted in a window of the app` →
+  `the sign-in returned a redirect URL (N chars)` → **`urlOperationSucceeded delivered (op=…)`**）が
+  実機で初めて観測できる。**開発機では実 MSA アカウントが無いため再現できない**。
+- §114 の run rule に従い、**§756 はユーザーの profile にサインインフローを実行していない**
+  （実測したのは fresh data dir のみ。exe の配置と sha 検証のみ）。
+
+### 次にやること
+
+- **74 殿**: alpha16 の zip には §761 入り（=`1580076b…` と同じソース）の exe を入れる。
+  公開 zip の exe は **strip 済み**なので sha256 は `1580076b…` と一致しない（ソース同一・機能同一）。
+- **74 殿 / ユーザー**: リポジトリが **private** のためユーザーは GitHub からダウンロードできない。
+  公開可否はチーム/ユーザーの判断（§756 は own authority で public へ flip しない）。
+- **§756**: ユーザーの実機観測ログ（`urlOperationSucceeded delivered`）を回収して §756 の記録を完結させる。
+
+### 詰っている点
+
+- **pop-up 経路は開発機で再現しない**（実 MSA アカウント無し）＝実機観測が必須。
+- **alpha16 の zip は §756 は作らない**（74 殿の lane。notes draft の `## v0.1.0-alpha16` 節と
+  `-BuildDir build-stage5-signin/client` の引き継ぎは §756 追記2 で済んでいる）。
+- 差し込んだ exe は **strip 前**（12,039,168 B）。公開 zip の exe は strip 済み（約 8 MB）だが、
+  コードは同一。§761 の CP932 パス変換は**日本語 install path で未実測**
+  （ユーザーの展開先は `Downloads\minecraft-apk-windows-v0.1.0-alpha15` = ASCII なので、
+   今回の配置では CP932 経路を通らない）。

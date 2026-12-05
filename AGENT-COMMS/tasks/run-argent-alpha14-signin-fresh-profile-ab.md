@@ -147,3 +147,28 @@ user's machine.
   build dir の sidecar 落とし穴（`-BuildDir` = `build-stage5-signin/client`）／
   ハーネス修正（`fb6f60e`）／ユーザー実機での必須操作（firewall は **許可**、token・join は人的操作）。
 - 成功ログの最終合格線: **`urlOperationSucceeded delivered (op=…)`**。
+
+## Addendum 2026-12-05 09:50 JST (§756 追記5) — ユーザー実機へ修正版 exe を配置
+
+alpha16 未公開 + **リポジトリが private**（匿名 API 404）のため、ユーザーは修正版を
+GitHub から入手できない状態だった。そこで §756 が**ユーザーの alpha14 / alpha15 の
+インストール folders へ、§761 入り・実測済みの exe を 1 個だけ差し替えた**
+（他ファイルは `WebView2Loader.dll` / `bridge.so` / `bridge-libc.so` を含めてすべて同一）。
+
+| 対象 | 差し替え前 | 差し替え後 | バックアップ |
+|---|---|---|---|
+| `Downloads/minecraft-apk-windows-v0.1.0-alpha14/mcpelauncher-client.exe` | `06a55e09…` | `1580076b…` | `backup/mcpelauncher-client.exe.alpha14-backup` |
+| `Downloads/minecraft-apk-windows-v0.1.0-alpha15/mcpelauncher-client.exe` | `6efe598a…` | `1580076b…` | `backup/mcpelauncher-client.exe.alpha15-backup` |
+
+各 folder に `修正済みexeについて.txt` を置いた（変更点 / firewall の許可操作 /
+完了判定ログ / 元に戻す手順）。**§101 の release zip は経由していない**
+（notes draft と release lane には触っていない）。
+
+- バイナリの文字列マーカーで、出荷 alpha15 には §758 の pop-up ホスト化
+  （`XalWebViewEmbedPopup` / `the pop-up is hosted in a window of the app`）が **無く**、
+  差し込んだ exe には §758 + §761 が両方あることを確認。UI マーカー
+  （`XalWebViewEmbed` / `User-Agent override applied`）は両方にある = **UI は alpha14 のまま**。
+- ビルド設定の差分は `XAL_WEBVIEW_USE_WEBVIEW2:BOOL=ON` の 1 行だけ
+  （release 設定も SDK があれば FORCE で ON）。`XAL_WEBVIEW_USE_CLI=OFF` は共通。
+- **§114 準拠**: §756 はユーザーの profile にサインインフローを実行していない
+  （実測は fresh data dir のみ。exe の配置と sha 検証のみ）。
