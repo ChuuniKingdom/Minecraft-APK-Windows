@@ -40,7 +40,6 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > **⬇ ダウンロード**: **`v0.1.0-alpha17`**（下の「現在の推奨」節に詳細。**2026-12-05 現在の最新**）
 > https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha17
 > → asset **`minecraft-apk-windows-v0.1.0-alpha17.zip`** をダウンロード
-> （リポジトリが private の場合は asset の URL も同じ権限が必要です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -872,6 +871,28 @@ powershell -File emulator-dev/Run-Minecraft-Stage5.ps1
 スクリプトは `emulator-dev/android-root/game` に移動してから
 `mcpelauncher-client.exe -dg . -dd ../data -ww 1920 -wh 1080` を起動します。
 
+### 環境変数
+
+**通常のインストール・起動に必要な環境変数はありません**（`Minecraft-Windows.bat`
+だけで起動し、サインインも既定で有効です）。以下はすべて**任意**の
+診断・チューニング用です。指定方法は本文中の各節（たとえば「HTTP トレース」）を参照してください。
+
+ランチャースクリプト側:
+
+| 項目名 | 役割 |
+|---|---|
+| `MCPELAUNCHER_NOGAME` | ゲーム無しでランチャー UI のみを起動 |
+| `MCPELAUNCHER_OFFLINE_MENU` | オフラインメニュー画面で起動 |
+| `MCPELAUNCHER_XBL_GUEST_XAL` | guest 側 XAL（Xbox Live 認証スタック）の初期化挙動の切替（既定では guest 自身のスタックを使用） |
+
+`mcpelauncher-client.exe` 側（表記は `MCPELAUNCHER_` 前綴りを省略。すべて未設定が既定）:
+
+| 分類 | 項目名 |
+|---|---|
+| トレース / 診断ログ | `ANDROID_LOG` `CRASH_MAX` `CRASH_QUIET` `CRASH_TRACE` `CRASH_WATCHDOG` `ERRNO_TRACE` `FUTEX_TRACE` `HOOK_TRACE` `HTTP_TRACE` `HTTP_TRACE_RAW` `JNI_NATIVE_TRACE` `LINKER_VERBOSITY` `NET_TRACE` `NET_TRACE_TS` `PIPE_TRACE` `QUIT_TRACE` `SELECT_TRACE` `SPIN_TRACE` `STACK_GUARANTEE_TRACE` `SYSCALL_CENSUS` `T5D9A_TRACE` `TRACE_OPEN` `TRACE_SETJMP` `TRACE_TIME` `WAIT_TRACE` |
+| スケジューリング / 動作調整 | `ALOOPER_BLOCK` `CA_BUNDLE` `EPOLL_WAIT_SLEEP` `FS_CANARY_PATCH` `FUTEX` `GL_IMPORT_GUEST_ABI` `GL_QUERY_ALIAS` `GL_QUERY_FORCE_AVAIL` `GL_QUERY_IDMAP` `POLL_REAL` `POLL_REAL_MS` `POLL_WAIT` `POLL_WAIT_MS` `SWAPPY_DISABLED` `SWAPPY_STUB_ALL` `SWAPPY_VSYNC_DRIVE` `UTC_CALENDAR` |
+| サインイン診断 | `XBL_FAKE_AUTH_CODE` `XBL_FAKE_AUTH_URL` |
+
 ### スキンを PC のファイルから読み込む
 
 **カスタムスキンの取り込み**（Skin → Import）は、PC 上の PNG ファイルを
@@ -1194,7 +1215,23 @@ powershell -File emulator-dev/tools/vendor-for-github.ps1 -Restore # 復元
 
 ## ライセンス
 
-本リポジトリの移植コードは、upstream の
-[minecraft-linux/mcpelauncher](https://github.com/minecraft-linux/mcpelauncher)
-（GPL-3.0）およびその他の同梱コンポーネントのライセンスに従います。
-Minecraft PE / Minecraft の知的財産権は Mojang / Microsoft に帰属します。
+- 本リポジトリの移植コード（`emulator-dev/` 配下の vendored ソース一式）は、upstream の
+  [minecraft-linux/mcpelauncher](https://github.com/minecraft-linux/mcpelauncher)
+  プロジェクトを Windows 向けに改変した派生物です。upstream プロジェクトは
+  **GNU General Public License v3.0** の下でライセンスされており、本リポジトリも
+  同じく **GPL-3.0** で提供します（ルートの [`LICENSE`](LICENSE) を参照）。
+- 一部のコンポーネントはそれぞれ個別のライセンスに従います（各ディレクトリの
+  `LICENSE` / ファイル先頭の SPDX 表記を参照）:
+
+| コンポーネント | ライセンス |
+|---|---|
+| game-window / jnivm / mcpelauncher-apkinfo / mcpelauncher-elfinfo | MIT |
+| mcpelauncher-linker | MIT（`core/` の NOTICE は Apache-2.0 — Android Open Source Project 由来） |
+| logger / file-util | Unlicense |
+| libc-shim 内の FreeBSD 派生コード | BSD-2-Clause（FreeBSD） |
+| その他の BSD / Apache-2.0 部分 | 各ファイルの SPDX 表記に従う |
+
+- 本リポジトリは **Mojang・Microsoft とは無関係の非公式プロジェクト**です。
+  "Minecraft" は Mojang Synergies AB の商標です。
+- **ゲーム本体・APK・アセットは一切同梱していません。** 正規に購入・入手した
+  Minecraft の APK をご自身で `apk/` に配置して使用してください。
