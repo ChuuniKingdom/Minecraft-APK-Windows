@@ -91,6 +91,24 @@ std::string createInboxPath() {
     std::string directory = PathHelper::getPrimaryDataDirectory();
     if(directory.empty())
         directory = ".";
+    // The path is handed to Windows as part of the protocol command, and the
+    // helper process that Windows starts for it does not necessarily inherit
+    // the working directory of the running client (a browser started from the
+    // Start menu, for example, launches with its own).  A relative path would
+    // then point the helper at a different file than the one the client polls,
+    // and the redirect would be written where nobody reads it.  Make the path
+    // absolute against the client's own working directory instead.
+    bool absolute = directory.size() >= 2 && directory[1] == ':';
+    if(!absolute && directory.size() >= 2 && directory[0] == '\\' && directory[1] == '\\')
+        absolute = true;
+    if(!absolute) {
+        std::string working = PathHelper::getWorkingDir();
+        if(!working.empty()) {
+            if(working.back() != '/' && working.back() != '\\')
+                working += '/';
+            directory = working + directory;
+        }
+    }
     std::ostringstream path;
     path << directory << "xal-redirect-" << (unsigned long) getpid() << ".txt";
     return path.str();

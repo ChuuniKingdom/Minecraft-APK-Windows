@@ -259,6 +259,10 @@ struct SessionState {
     bool accepted = false;   // the redirect address was captured
     bool cancelled = false;  // the user (or the page) closed the window
     bool userClosed = false; // the user closed the window (not the page)
+    // The main window closed itself while hosted pop-ups were still open: the
+    // window is only hidden then (not destroyed), so the pop-ups - which are
+    // owned by it - stay alive and the sign-in can continue in them.
+    bool mainHiddenByPage = false;
     bool failed = false;     // WebView2 could not be created
     bool finished = false;   // the message loop should exit
 };
@@ -589,6 +593,20 @@ struct WindowCloseRequestedHandler : ComHandlerBase<ICoreWebView2WindowCloseRequ
             }
             return S_OK;
         }
+        if(!state->accepted && !state->popups.empty() && state->hwnd && IsWindow(state->hwnd)) {
+            // The main window closed itself while hosted pop-ups are still
+            // open.  The splash page opens the real sign-in as a pop-up and
+            // then closes itself, so ending the session here would destroy
+            // the pop-ups with it (they are owned by this window) and lose the
+            // redirect that arrives in one of them.  Hide the window instead
+            // and let the session run until the redirect arrives or the last
+            // pop-up goes away.
+            state->mainHiddenByPage = true;
+            ShowWindow(state->hwnd, SW_HIDE);
+            Log::info("XalWebViewEmbed", "the sign-in window closed itself but %zu pop-up(s) are still open - the "
+                      "sign-in continues in them", state->popups.size());
+            return S_OK;
+        }
         if(!state->accepted) {
             state->cancelled = true;
         }
@@ -764,9 +782,11 @@ LRESULT CALLBACK embedPopupWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-// At most a few pop-ups are kept open: the sign-in page can open them in a
-// loop, and every one of them is a webview of its own.
-constexpr size_t kMaxHostedPopups = 4;
+// The sign-in pages can open their pop-ups in a loop; every hosted one is a
+// webview of its own, so the number is bounded - but generously: closing the
+// pop-up that currently carries the sign-in flow (the oldest one) is what
+// made the result get lost, so the cap only guards against a runaway page.
+constexpr size_t kMaxHostedPopups = 16;
 
 // Closes a pop-up and gives its webview back: the controller is closed before
 // the webview is released, and the window goes away with it.
@@ -794,6 +814,16 @@ void discardPopup(const std::shared_ptr<SessionState>& state, const std::shared_
             if(*it == host) {
                 state->popups.erase(it);
                 break;
+            }
+        }
+        // The main window was only hidden (the page closed it while pop-ups
+        // were open) and the last pop-up is now gone: the sign-in has nowhere
+        // left to run, so the session ends as cancelled.
+        if(state->mainHiddenByPage && state->popups.empty() && !state->accepted && !state->finished) {
+            state->cancelled = true;
+            state->finished = true;
+            if(state->hwnd && IsWindow(state->hwnd)) {
+                PostMessageW(state->hwnd, kCloseWindowMessage, 0, 0);
             }
         }
     }
@@ -883,10 +913,10 @@ struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreW
 // that belongs to the host.
 void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowRequestedEventArgs* args,
                const std::string& address) {
-    (void) address;
     if(!state || !args) {
         return;
     }
+    Log::info("XalWebViewEmbed", "the sign-in page opens a pop-up (%.140s)", address.c_str());
     if(!state->environment || !state->hwnd) {
         Log::warn("XalWebViewEmbed", "the pop-up cannot be hosted - the engine opens it without the host");
         return;
@@ -901,50 +931,60 @@ void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowReques
     while(state->popups.size() >= kMaxHostedPopups) {
         // The copy keeps the pop-up alive while it is taken out of the list.
         std::shared_ptr<SessionState::PopupHost> oldest = state->popups.front();
+        Log::info("XalWebViewEmbed", "closing the oldest of %zu hosted pop-ups to make room for a new one",
+                  state->popups.size());
         discardPopup(state, oldest);
     }
-    auto host = std::make_shared<SessionState::PopupHost>();
-    // The pop-up needs a way back to the session: the window procedure only
-    // knows the raw pointer, and it takes the pop-up out of the session when
-    // the window is closed.
-    host->session = state;
-    RECT main;
-    GetWindowRect(state->hwnd, &main);
-    int width = main.right - main.left;
-    int height = main.bottom - main.top;
-    host->hwnd = CreateWindowExW(WS_EX_TOPMOST, kPopupClassName, kDefaultTitle, WS_OVERLAPPEDWINDOW, main.left,
-                                  main.top, width, height, state->hwnd, nullptr, GetModuleHandleW(nullptr),
-                                  host.get());
-    if(!host->hwnd) {
-        Log::warn("XalWebViewEmbed", "the pop-up window could not be created - the engine opens it without the host");
-        deferral->Complete();
-        deferral->Release();
-        return;
-    }
-    state->popups.push_back(host);
-    auto* handler = new PopupControllerCompletedHandler(state, args, deferral, host);
-    HRESULT created = state->environment->CreateCoreWebView2Controller(host->hwnd, handler);
-    if(FAILED(created)) {
-        // The engine did not take the handler: the request has to be completed
-        // here, or the engine waits for it forever.
-        Log::warn("XalWebViewEmbed", "the pop-up controller could not be requested (0x%08lx) - the engine opens it without "
-                                     "the host",
-                  (unsigned long) created);
-        deferral->Complete();
+    // Hosting is attempted twice: a single failed window or controller request
+    // must not leave the pop-up to the engine, because the redirect can arrive
+    // in exactly that pop-up.
+    for(int attempt = 0; attempt < 2; attempt++) {
+        auto host = std::make_shared<SessionState::PopupHost>();
+        // The pop-up needs a way back to the session: the window procedure only
+        // knows the raw pointer, and it takes the pop-up out of the session when
+        // the window is closed.
+        host->session = state;
+        RECT main;
+        GetWindowRect(state->hwnd, &main);
+        int width = main.right - main.left;
+        int height = main.bottom - main.top;
+        host->hwnd = CreateWindowExW(WS_EX_TOPMOST, kPopupClassName, kDefaultTitle, WS_OVERLAPPEDWINDOW, main.left,
+                                     main.top, width, height, state->hwnd, nullptr, GetModuleHandleW(nullptr),
+                                     host.get());
+        if(!host->hwnd) {
+            Log::warn("XalWebViewEmbed", "the pop-up window could not be created (attempt %d)", attempt + 1);
+            continue;
+        }
+        state->popups.push_back(host);
+        auto* handler = new PopupControllerCompletedHandler(state, args, deferral, host);
+        HRESULT created = state->environment->CreateCoreWebView2Controller(host->hwnd, handler);
+        if(FAILED(created)) {
+            // The engine did not take the handler: the request has to be retried
+            // with a fresh window, and the pop-up this attempt made is removed.
+            Log::warn("XalWebViewEmbed", "the pop-up controller could not be requested (0x%08lx, attempt %d)",
+                      (unsigned long) created, attempt + 1);
+            handler->Release();
+            discardPopup(state, host);
+            continue;
+        }
+        // The engine keeps the handler until the callback has run, so the
+        // reference the creation made is given back right away.
         handler->Release();
-        discardPopup(state, host);
         deferral->Release();
+        // The window was created without WS_VISIBLE: it has to be shown, or the
+        // user would never see the page the pop-up holds.
+        ShowWindow(host->hwnd, SW_SHOW);
+        UpdateWindow(host->hwnd);
+        SetForegroundWindow(host->hwnd);
         return;
     }
-    // The engine keeps the handler until the callback has run, so the
-    // reference the creation made is given back right away.
-    handler->Release();
+    // Both attempts failed: the pop-up is left to the engine.  The redirect can
+    // still arrive through the Windows protocol door (the inbox timer stays
+    // armed for the whole session).
+    Log::warn("XalWebViewEmbed", "the pop-up could not be hosted - the engine opens it without the host (the Windows "
+                                 "protocol door stays armed)");
+    deferral->Complete();
     deferral->Release();
-    // The window was created without WS_VISIBLE: it has to be shown, or the
-    // user would never see the page the pop-up holds.
-    ShowWindow(host->hwnd, SW_SHOW);
-    UpdateWindow(host->hwnd);
-    SetForegroundWindow(host->hwnd);
 }
 
 // The last step of the controller callback: watch every navigation of the
