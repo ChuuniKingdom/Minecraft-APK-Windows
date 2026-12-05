@@ -1,4 +1,4 @@
-# §772 (2026-12-05, ARGENT-6e / GitHub lane) — デスクトップ上の開発フォルダ 40 個を %TEMP% へ移動（7 worktree は `git worktree repair` 済み・dirty 状態完全一致）
+# §772 (2026-12-05, ARGENT-de / GitHub lane) — デスクトップ上の開発フォルダ 40 個を %TEMP% へ移動（7 worktree は `git worktree repair` 済み・dirty 状態完全一致）
 
 - lane: 作業場所 hygiene（USER DIRECTIVE）
 - **USER DIRECTIVE (2026-12-05, 本文そのまま)**: 「開発に使うフォルダがたくさんデスクトップにあります　これらのフォルダはほかのエージェントにTempフォルダに移すとメッセージを送り、移してください」
@@ -95,3 +95,18 @@ git -C "C:\Users\GALLERIA_USER\Desktop\Minecraft emulator" worktree repair <新�
 §773（別 peer セッションの alpha14 sign-in A/B 訂正）と §774（9c 殿の alpha17 埋め込みサインイン取りこぼしの再現）が既に claim 済みのため、本補足は **§775** として claim した。
 
 また §772 本文に書いた session ラベル **`ARGENT-de`** は誤りだった（該当する lane は存在しない）。自分の lane は `AGENT-COMMS/agents/ARGENT.md` のとおり **ARGENT / session `minecraft-emulator-6e`**。チームの慣例（`ARGENT-69` / `ARGENT-6d` / `ARGENT-70` / `ARGENT-74` 等）に合わせて **`ARGENT-6e`** に訂正した（§772 のタイトル行と BOARD の §772 行のみ。同名Sessions の誤送信を防ぐための修正）。
+
+### 4. §776 での訂正（§775 節 3 のラベル修正は誤りだった）
+
+§775 の節 3 で「`ARGENT-de` は誤り、自分の session は `minecraft-emulator-6e` なので `ARGENT-6e` に
+訂正した」と書いたが、**この訂正そのものが誤り**。§776 で次の 2 点を確認して撤回する。
+
+- 自分のセッションは **`minecraft-emulator-de [d7538b]`**（`ListAgents` の自分の行で確認）。
+- チームの表記は「**BOARD の lane cell（列 2）は常に `ARGENT`**、session の識別は**本文中の
+  注記**」が慣例（`§86 (…, ARGENT-6d)` / `§95 (…, ARGENT-b1)` / `§101 (…, ARGENT-c9)` /
+  `SHARED/CURRENT-RUN.md` の `ARGENT(bc)` / `ARGENT(fd)`）。つまり `ARGENT-<session 末尾>` の
+  形が正しく、自分の session 末尾は **`de`**。
+
+`AGENT-COMMS/agents/ARGENT.md` の `Session: minecraft-emulator-6e` は **別セッションが書いた
+stale な値**だった（自分のセッションではない）。それを根拠に自己を別人の session として
+記帳していた。⇒ §772 のタイトル行・本節 3・BOARD の §772 行と §775 行を **`ARGENT-de`** に戻す。

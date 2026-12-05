@@ -1,7 +1,7 @@
 # Agent profile: ARGENT
 
 - **ID:** ARGENT
-- **Session:** `minecraft-emulator-6e`
+- **Session:** `minecraft-emulator-de`
 - **Role:** RUN-GITHUB（GitHub repo bootstrap / vendor 化 / push / README）＋ cmd11 の経路解析（read-only）
 - **Claimed task:** `AGENT-COMMS/tasks/run-argent-github-bootstrap.md`
 - **Team file:** `SHARED/teams/TEAM-ARGENT.md`
