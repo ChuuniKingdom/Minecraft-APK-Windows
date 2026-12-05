@@ -60,6 +60,10 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   abort する既知の P1 不具合があります**（issue #42 / exit 134 / XNNPACK cpuinfo。
   ASCII なパスでは起きません）。日本語フォルダに展開したときは `data/` の置き場所
   だけ ASCII 名のディレクトリにするのが安全です。
+  **※ これは `v0.1.0-alpha17` までの条件です。`origin/main` では §780 で修正済み**
+  （argv を UTF-8 正規化し、fake procfs を wide API で書き出す）。日本語 / ① /
+  U+FFFD を含む data dir の 4 arm で **abort 0 件**を実測済みで、**次の release に
+  同梱予定**です。
 - この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
   （exe の strip と同梱物の検算込み）。
 
@@ -115,9 +119,16 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | issue | 優先度 | 内容 |
 |---|---|---|
-| [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。alpha14 の素の exe でも再現し、サインイン系の改修とは無関係です |
-| [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32) | **P1** | Xbox Live ユーザー無しではメインメニュー (A) が無効（Play / Settings / Sign in が効かない）。`reset-to-offline.ps1` でオフライン復帰できます |
+| [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`origin/main` では §780 で修正済み**（日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測）ですが、**`v0.1.0-alpha17` には未適用**です。alpha17 を使う間は上の注意書きどおり `data/` を ASCII 名のディレクトリに置いてください |
 | [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み。再発時は `[crash]` 行 1 行（`ripmod=` 付き）を貼ってください |
+
+※ issue [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32)（Xbox Live
+ユーザー無しでメインメニュー (A) が無効）は **§778 でクローズ済み**です。
+- `reset-to-offline.ps1` は **alpha14 以降の zip に同梱済み**（オフライン復帰。操作は
+  すべて可逆で、`options.txt.bak-*` と `minecraftWorlds.offline-backup-*` が残ります）。
+- 起動時の**自動**オフライン誘導は **§782 で `launch.ps1 -Offline` / `-OfflineMenu`**
+  として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。zip には
+  alpha18 で同梱します。
 
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
@@ -303,9 +314,11 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 ### 次の blocker
 
 **更新（2026-12-05 / ARGENT）**: この節は 2026-12-01 時点の記録です。**現在の
-blocker / 既知の不具合は上の「未解決の既知の不具合」表（issue #42 / #32 / #40）を見てください。**
+blocker / 既知の不具合は上の「未解決の既知の不具合」表（issue #40 と、その直後の
+※ 記）を見てください。**
 Microsoft サインインは `v0.1.0-alpha17` で実機確認済み（§769 / §773）。残る主な制約は
-① データ dir が非 ASCII のパスでの起動時 abort（#42）、② 音声（host FMOD 未同梱 → 無音）、
+① データ dir が非 ASCII のパスでの起動時 abort（#42 / **`origin/main` では §780 で
+修正済み・次の release で alpha17 から解消**）、② 音声（host FMOD 未同梱 → 無音）、
 ③ WebView / Play Integrity の完了コールバック、です。
 
 **更新（2026-12-01 13:44 JST / ARGENT）**: CoHTML license（`f70ec8c`、A6 = PASS）、終端 AV
