@@ -36,8 +36,11 @@ param(
     # (the sisu splash page).  Without it the page waits for the user.
     [switch]$ClickEmbed,
     # Client-area coordinates of that button in the embedded window.
-    [int]$EmbedClickX = 352,
-    [int]$EmbedClickY = 481,
+    # Measured bbox (screen capture, button fill (0,47,24)): client
+    # x=352..685, y=631..724 -> the centre is (491,704).  The old default
+    # (352,481) sat ~150 px ABOVE the button and never hit it.
+    [int]$EmbedClickX = 491,
+    [int]$EmbedClickY = 704,
     [switch]$NoProbe
 )
 

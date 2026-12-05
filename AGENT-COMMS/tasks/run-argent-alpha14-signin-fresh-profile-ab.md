@@ -118,3 +118,18 @@ user's machine.
 
 - `emulator-dev/tools/acceptance/acc-sec761.history.db` (WebView2 history of the §761 run)
 - `emulator-dev/tools/acceptance/acc-sec761.signin.txt` (trimmed sign-in log of the §761 run)
+
+## Addendum 2026-12-05 09:20 JST (§756 追記3) — 緑ボタン座標の反映
+
+- `emulator-dev/tools/acceptance/signin-embed-ab.ps1` の既定 `-EmbedClickX` / `-EmbedClickY` を
+  **352/481 → 491/704** に訂正（実測 bbox client x 352..685 / y 631..724 の中心）。
+  旧既定値 (352,481) はボタンの**約 150 px 上**の無関係な位置で、**緑ボタンには届いていなかった**。
+- §756 の報告 pair（`AGENT-COMMS/messages/2026-12-05-ARGENT-ALPHA14-SIGNIN-FRESH-PROFILE-AB.md`
+  と鏡 `SHARED/messages/20261205_ARGENT_ALPHA14_SIGNIN_FRESH_PROFILE_AB.md`）に
+  **訂正の案内バナー**（本文が訂正前の記録である旨・最新の exe sha・優先順位）を追加し、
+  訂正前の bbox 行には**その場で訂正を明記**。両者は byte-identical のまま。
+- 他のハーネスと run book を走査した結果、**この 1 箇所だけが未反映**だった
+  （`signin-embed-clickpath.ps1` は元から 491/704、`signin-embed-zorder.ps1` は 491/706 で
+  ボタン内、`signin-dialog-*.ps1` / `signin-embed-layout.ps1` の ClickY=286 は
+  ゲーム側 welcome 画面の「Sign in now」ボタン=正しい値）。ユーザー向けドキュメント
+  （README / release notes）にも緑ボタンの座標記載は無い。
