@@ -61,8 +61,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   だけ ASCII 名のディレクトリにするのが安全です。
   **※ これは `v0.1.0-alpha17` までの条件です。`v0.1.0-alpha18` では修正済みです（`origin/main` では §780 で修正済み）**
   （argv を UTF-8 正規化し、fake procfs を wide API で書き出す）。日本語 / ① /
-  U+FFFD を含む data dir の 4 arm で **abort 0 件**を実測済みで、**次の release に
-  同梱予定**です。
+  U+FFFD を含む data dir の 4 arm で **abort 0 件**を実測済みで、**v0.1.0-alpha18 に同梱済み**です。
 - この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
   （exe の strip と同梱物の検算込み）。
 
@@ -134,7 +133,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - 起動時の**自動**オフライン誘導は **§782 で `launch.ps1 -Offline` / `-OfflineMenu`**
   として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。**`v0.1.0-alpha18` に同梱済み**。
 
-- tag: **`v1.0.0`**— **正規リリース**（alpha18 + サインイン用フォールバックダイアログの刷新（T-SIGNIN-UI-001 の修正内容を適用）。2026-12-05 公開予定。リーダーが公開後に最終確認）
+- tag: **`v1.0.0`**— **正規リリース**（alpha18 + サインイン用フォールバックダイアログの刷新（T-SIGNIN-UI-001 の修正内容を適用）。2026-12-06 公開予定。リーダーが公開後に最終確認）
   - asset: **`minecraft-apk-windows-v1.0.0.zip`**（公開時に GitHub Releases に配置）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.0
 
