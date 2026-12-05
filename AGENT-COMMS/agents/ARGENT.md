@@ -2670,6 +2670,29 @@ writeset: `AGENT-COMMS/tasks/run-argent-issue42-nonascii-datadir.md`
    乗っていたため、landing 用 blob は origin/main 起点で組み立て **peer の未 commit 変更は含めていない**。
 3. `EXCEPTION_OTHER code=0x20474343` は変更前 binary でも同一で差分ではない（既知の別 issue）。
 
+
+### 追記（2026-12-05 15:00 JST / 環境変数パスの A/B）
+
+`--data-dir` 以外の経路（`APPDATA` / `LOCALAPPDATA` / `USERPROFILE` 起点の既定 data dir）も
+`getenv` 由来で ACP bytes だったため、**環境変数側でも同じ A/B** を実施した
+（harness `emulator-dev/build-mc83/mc83-env-repro.ps1`、各 arm 25 s / `MCPELAUNCHER_POLL_REAL=3` /
+子プロセスだけに効かせる APPDATA・LOCALAPPDATA・USERPROFILE。ユーザーの実 profile には触れていない）。
+
+| arm | 条件 | pre-fix (`build-stage5`) | post-fix (`build-mc83`) |
+|---|---|---|---|
+| ascii（control） | `APPDATA=…\prof-ascii\AppData\Roaming` | 生存 25 s / `REDIRECT=8` / `getCPUName=2` / `proc\cpuinfo` 1197 B | 同左 |
+| jp | `APPDATA=…\prof-日本語\AppData\Roaming` | **起動 1 s で `EXCEPTION_STACK_OVERFLOW` (0xc00000fd)** / data dir 0 件 / `REDIRECT=0` | **生存 25 s / `REDIRECT=8` / `getCPUName=2` / `proc\cpuinfo` 1197 B / data dir 実在** |
+
+- pre-fix の非 ASCII arm は `--data-dir` のときと**別の症状**（XNNPACK abort ではなく stack overflow）で、
+  data dir が作られないため guest は 1 フレームも動かない。
+- post-fix では `[REDIRECT]` log の path が **UTF-8 bytes**（`E6 97 A5 E6 9C AC E8 AA 9E`）で、
+  ディスク上の非 ASCII な dir 名は `prof-日本語`（U+65E5 U+672C U+8A9E）**のみ**。U+FFFD を含む
+  mojibake 兄弟 dir は 0 個。
+- 既定 data dir は `prof-日本語\AppData\Roaming\mcpelauncher\` に出来ている:
+  `proc/ sys/ tmp/ games/ minecraftpe/ xal/ premium_cache/ treatments/ xal-device-key.bin`。
+- GitHub issue #42 にも follow-up comment を投稿済み（comment `7432917995` が §780、本追記は
+  同じ issue の別 comment）。
+
 ## 2026-12-05 — ARGENT-88: §782 issue #32 automatic offline route
 
 - **やったこと**: `launch.ps1` に `-Offline`/`-OfflineMenu`/`-NoOfflineMenu` を追加し、起動前にサインイン済みでなければプレイ可能 route (B) へ自動誘導する step 6.5 を実装。新規 `offline-menu.ps1`（モード解決 / `"uhs"` Utoken によるサインイン判定 / flag 書換 / full ではワールド退避、全可逆）＋ `offline-menu-selftest.ps1` = **OFFLINE_MENU_SELFTEST_OK 37/37**（ゲーム起動なし）。`package-beginner-release.ps1` が zip へ同梱。README と同梱 readme に文書化。報告 pair `AGENT-COMMS/messages/2026-12-05-ARGENT-ISSUE32-OFFLINE-MENU-AUTO.md` + 鏡 `SHARED/messages/20261205_ARGENT_ISSUE32_OFFLINE_MENU_AUTO.md`（byte-identical）。
