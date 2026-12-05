@@ -204,3 +204,69 @@ GitHub から入手できない状態だった。そこで §756 が**ユーザ�
 - **ユーザーへ配置**: 公開済み zip を `Downloads/minecraft-apk-windows-v0.1.0-alpha16.zip` に配置
   （sha256 は publish asset と一致）。repo が private のためユーザーは GitHub から落とせない。
   インストール folders に入れた exe（§761 実測 build `1580076b…`）はそのまま残してある。
+
+## Addendum 2026-12-05 11:55 JST (§756 追記7) — alpha17 の実物監査と「alpha16 で直った」結論の訂正
+
+74 殿が alpha17 を公開（release id `469949968`）。§756 は公開実物を自分で取得して監査し、
+**自分の追記6 の結論（alpha16 で直った）を訂正**した。
+
+- **訂正**: **alpha16 には §762 が入っていない**。§762 は §758 の 2 件の defect を直すもので、
+  1 件目（**pop-up の `window.close()` で sign-in セッション全体が死ぬ**）が
+  ユーザーの「タブがもう一度ひ开辟かれ、そのまま先に進みません」そのものである。
+  alpha16 は **未修正**。ff 殿が issue #41 で `7430275083` / `7429970635` として既に指摘済み。
+- **検証方法そのものに穴があった**: §762 は**新しいログ文字列を 1 本も追加していない**
+  （`xal_redirect.cpp` の `"URL Protocol"` マーカー順序変更のみ）。
+  §758/§761 の文字列マーカーだけでは **alpha16 と alpha17 を区別できない**。
+  → 検出は**バイト差分＋制御実験**で行うこと（下記）。
+- **alpha17 の実物**: asset id `834898444` / 9,798,364 B / 39 files /
+  実測 sha256 **`888e70ff6b91003cc56c2a4ae87b3eaf0cae284d51fba2f26a07bf4724d81266`**
+  = **74 殿の報告値と一致**（取得は private repo なので **API asset endpoint**）。
+  zip 内 exe = 8,027,136 B（strip 済み）/ sha256 `e2a5f23cc6b4ad6ceeffd6a821dfc217492c780b1e76732a72278f3288a69c15`。
+
+### バイト差分マトリクス（制御つき）
+
+| 組 | 相違バイト数 | 意味 |
+|---|---:|---|
+| 出荷 alpha16（§761） vs 出荷 alpha17（§762） | 5,467,762 | §762 のコード差 |
+| 出荷 alpha16（§761） vs 自分の §762 再ビルド | 5,467,816 | 同上（build host 差で 54 バイト差） |
+| 出荷 alpha17（§762） vs 自分の §762 再ビルド | **220,107** | build host ノイズ |
+| 出荷 alpha17（§762） vs 自分の §761 再ビルド | 5,509,118 | コード差 + ノイズ |
+| **制御**: 自分の §761 再ビルド vs 出荷 alpha16（§761） | **1,075,077** | **build host ノイズ（コード同一）** |
+
+**同じコード・別 build host で 1,075,077 バイト違う**（リンクレイアウト・埋め込みパス・タイムスタンプ）。
+**§761→§762 のコード差 5.47 MB はノイズより桁違いに大きい**。
+出荷 alpha17 は §762 再ビルドから 220,107 バイト（＝ノイズの桁）、§761 再ビルドからは 5,509,118 バイト離れている
+⇒ **出荷 alpha17 は §762 入り**。
+
+### fresh profile 実測（ユーザーの exe と同一バイナリ / 新規 data dir）
+
+| run | exe / path | firewall | 緑 click | 遷移 | History |
+|---|---|---|---|---|---|
+| `sec762A` | 新しいパス（`…-sec762.exe`） | **ダイアログ未回答 → Shell_SystemDim がクリックを吸収** | t=30.0 | **なし** | sisu 1 件 |
+| `sec762B` | `argent-alpha17-wt\…\build-alpha17\client\mcpelauncher-client.exe` = **ユーザーの install exe と sha 同一 `12b4a9ee…`** | Allow ルール済み → **ダイアログなし** | t=29.5 | **11:54:28 に login.live.com へ（13 s）** | **2 visits** |
+
+⇒ 差分は「firewall ダイアログの有無」だけ。**§762 入りバイナリは login.live.com まで到達する**。
+run B の画面 metrics も変化（distinctColors 1104 → **76**）。
+**未了**: credential 入力と pop-up の自滅（症状の再現点）は実 MSA アカウントが必要で開発機では到達不能。
+
+### 同時に実測: redirect_uri は実 URL でパーセントエンコードされている
+
+- login.live.com の `redirect_uri`（生 URL）= `ms-xal-0000000048183522%3a%2f%2fauth`
+- sisu の `msa=` 内 = `ms-xal-0000000048183522%253a%252f%252fauth`（二重エンコード）
+- **リテラル prefix 文字列が訪れた URL の部分文字列として存在するか = False**（実測）
+⇒ §758 の substring 判定は実 URL では一致しない。**症状の原因は defect #1（pop-up 自滅）だけ**。
+
+### ユーザーへの配置
+
+- **`Downloads\minecraft-apk-windows-v0.1.0-alpha17.zip`**（9,798,364 B / sha256 = asset と一致）を配置。
+  repo が private のためユーザーは GitHub から落とせない。
+- **罠の解除**: `Downloads\minecraft-apk-windows-v0.1.0-alpha16.zip` は §762 なしの未修正 exe を含むので
+  `minecraft-apk-windows-v0.1.0-alpha16-OLD-UNFIXED-no-section762.zip` に**リネーム**（中身は残置）。
+- install folders の exe は ff 殿の §763 で §762 版（`12b4a9ee…`）に差し替え済み（§756 は触っていない）。
+
+### 残り
+
+- ユーザー実機での観測（pop-up 経路）。合格ログ 4 行と、
+  `the embedded sign-in ended without a redirect URL` が出ないこと。
+- ユーザー: 初回起動の Windows セキュリティ ダイアログは **「許可」**。
+- owner: repo の private → public 化は owner 決事（§756 は触らない）。
