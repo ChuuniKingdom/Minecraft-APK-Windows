@@ -275,9 +275,10 @@
 
 - **§786 (2026-12-05, ARGENT-ff)**: comms の改行コード回帰を確定・修復。
   - §778 landing (`7dd97f5`) が LF 前提のファイル 3 本 + report 2 本を CRLF で上書きしていた
-    （`git diff --ignore-cr-at-eol` の差分 0 ＝ 内容同一）。原因は lander の base 取得が
-    `git cat-file blob <rev>:<path>`（smudge filter 付き）で、LF blob が CRLF バイトで返り
-    `--no-filters` で保存されたこと。**pure sha 形式（`git cat-file blob <sha>`）が生バイト**。
+    （`git diff --ignore-cr-at-eol` の差分 0 ＝ 内容同一）。原因は lander が base に無条件に `to_crlf()` を掛け、
+    結果を `--no-filters`（clean filter 迂回）で保存したこと。**path 形式・pure sha・`git show`
+    はいずれも生バイト**（CR 数が一致することを実測）。**`git hash-object -w`（filter 有り）なら
+    CRLF でも LF に正規化される**（CRLF 版と LF 版が同じ sha）。
   - follow-up `42122d1` で 4 path を LF へ戻し、累積 diff を 5230/537 行 → 34/11 行に復旧。
     report と SHARED 鏡は byte-identical 維持。`BOARD.md` は CRLF 前提のため据え置き。
   - README の §780 hunk 巻き戻しは §784 が修復済み → 自作パッチは投入せず（競合回避）。

@@ -2721,11 +2721,12 @@ writeset: `AGENT-COMMS/tasks/run-argent-issue42-nonascii-datadir.md`
 
 - **やったこと**: §778 の landing が `AGENT-COMMS/agents/ARGENT.md`（34 行の追記）と
   `AGENT-COMMS/tasks/run-argent-alpha14-popup-redirect-fix.md`（11 行の追記）と report 2 本を
-  **LF → CRLF で上書き**していたことを確定。原因は lander が base を
-  `git cat-file blob <rev>:<path>`（**path 形式**）で読んでおり、この形式は autocrlf の
-  **smudge filter が掛かる** ＝ LF blob が CRLF バイトで返り、`--no-filters` で保存すると
-  CRLF が repository に入る。**pure sha 形式（`git cat-file blob <sha>`）だけが生バイト**を
-  返すので、`<rev>:<path>` と結果が食い違う点に注意。`git ls-files --eol` は index と
+  **LF → CRLF で上書き**していたことを確定。原因は lander が base に**無条件に `to_crlf()` を掛けていた**ことと、結果を
+  `--no-filters`（clean filter 迂回）で保存したことの 2 点。**path 形式・pure sha・`git show`
+  はいずれも生バイト**（origin/main の 3 path で CR 数が一致することを実測。smudge filter は
+  掛からない）＝peer 6e 殿の §785 の測定が正しい。**`git hash-object -w`（filter 有り）なら
+  CRLF でも LF へ正規化される**（CRLF 版と LF 版が同じ sha）ので、CRLF を意図的に保存する
+  場合だけ `--no-filters` を使うべき。`git ls-files --eol` は index と
   worktree の状態なので origin/main の blob を表さない。follow-up `42122d1` で 4 path を LF へ
   戻し（`--ignore-cr-at-eol` の差分は **0 ＝ 内容同一**、累積 diff は 5230/537 行から 34/11 行の
   追記に復旧、report と SHARED 鏡は byte-identical 維持）。README の §780 hunk 巻き戻しは
