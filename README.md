@@ -33,13 +33,13 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-05 時点 — 最新は **`v0.1.0-alpha17`**）
+### リリース（2026-12-05 時点 — 最新は **`v0.1.0-alpha18`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v0.1.0-alpha17`**（下の「現在の推奨」節に詳細。**2026-12-05 現在の最新**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha17
-> → asset **`minecraft-apk-windows-v0.1.0-alpha17.zip`** をダウンロード
+> **⬇ ダウンロード**: **`v0.1.0-alpha18`**（下の「現在の推奨」節に詳細。**2026-12-05 現在の最新**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha18
+> → asset **`minecraft-apk-windows-v0.1.0-alpha18.zip`** をダウンロード
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -59,7 +59,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   abort する既知の P1 不具合があります**（issue #42 / exit 134 / XNNPACK cpuinfo。
   ASCII なパスでは起きません）。日本語フォルダに展開したときは `data/` の置き場所
   だけ ASCII 名のディレクトリにするのが安全です。
-  **※ これは `v0.1.0-alpha17` までの条件です。`origin/main` では §780 で修正済み**
+  **※ これは `v0.1.0-alpha17` までの条件です。`v0.1.0-alpha18` では修正済みです（`origin/main` では §780 で修正済み）**
   （argv を UTF-8 正規化し、fake procfs を wide API で書き出す）。日本語 / ① /
   U+FFFD を含む data dir の 4 arm で **abort 0 件**を実測済みで、**次の release に
   同梱予定**です。
@@ -70,17 +70,21 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v0.1.0-alpha17` の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v0.1.0-alpha18` の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v0.1.0-alpha17`**（2026-12-05 公開・最新）
+#### 現在の推奨: **`v0.1.0-alpha18`**（2026-12-05 公開・最新）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha17
-> → asset **`minecraft-apk-windows-v0.1.0-alpha17.zip`**
-> （9,798,364 B / 39 エントリ / sha256 `888e70ff6b91003cc56c2a4ae87b3eaf0cae284d51fba2f26a07bf4724d81266`）
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v0.1.0-alpha18
+> → asset **`minecraft-apk-windows-v0.1.0-alpha18.zip`**
+> （9,805,528 B / 39 エントリ / sha256 `d016fb4228f7afe4ce342c03035de97e74f00279bd60c438c5fadd370ee1dd29`）
 
-**alpha17 で直した 것**: Microsoft のサインインページは最後に**自分でタブを閉じる**作りに
+**alpha18 で直したこと**: alpha17 でも起こりうる「戻り URL の取りこぼし」を 3 件修正しました（§779 §780 §782）。
+- Microsoft のサインイン最初のページは、実際のログイン画面を**小さなポップアップ**として開いてから自分自身を閉じることがあります。alpha17 ではその「メインの窓が自分で閉じた」を「サインイン終了」とみなし、ポップアップの中で続いていたログインごと閉じてしまい、最後の戻り URL を受け取れない場合がありました → メイン窓が自分で閉じてもポップアップがまだ開いていれば、窓は閉じずにサインインを続けます（戻り URL が届くか、ポップアップが全部閉じたら自動で閉じます）
+- ログインページはポップアップを繰り返し開きますが、ホストする上限が 4 だったため、実際にログイン中のポップアップが新しいポップアップのたびに閉じられていました → 上限を 16 に引き上げ、ホストに失敗したときは 1 回リトライするようにしました
+- Windows のプロトコル経由の受け取り口に渡すファイルのパスが相対パスだったため、ブラウザ側の作業フォルダ次第で「別の場所に書かれて読まれない」場合がありました → 絶対パスで受け渡すようにしました
+- **画面の見た目は alpha14〜alpha17 と同じ**です（アプリ内のサインイン窓のまま）
 なっています。alpha16 ではその「タブが閉じただけ」を「サインイン全体が終わった」と
 誤判定し、メインのサインイン窓まで閉じてしまう。此外、戻り URL の判定が「先頭一致」
 だったため、サインインページ自身の authorize URL（`redirect_uri` に `ms-xal-…://auth`
@@ -92,7 +96,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 `WebView2Loader.dll` / MSYS2 runtime DLL 一式 / `cacert.pem` /
 `reset-to-offline.ps1`（オフライン復帰・issue #32）/ `setup-firewall.bat` /
 `run-with-nettrace.bat`（調査用）/ `Minecraft-Windows.bat` / `apk-manager.ps1` /
-`launch.ps1` / `リリースノート.txt` / `README-はじめにお読みください.txt`。
+`launch.ps1`（`-Offline` / `-OfflineMenu` 対応・§782）/ `リリースノート.txt` / `README-はじめにお読みください.txt`。
 
 **⚠️ 初回起動時の注意**: 新しいフォルダへ展開して初めて起動したとき、「Windows セキュリティ」の
 ファイヤーウォール許可ダイアログが出たら **必ず「アクセスを許可する」を押してください**。
@@ -103,8 +107,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 **本物の Microsoft アカウントでサインイン → MSA/XSTS トークンの取得 → The Hive 3PP に
 参加**（`recentlyPlayed` に `{"displayName":"The Hive 3PP"}`）まで確認済み（§769 / §773 で
 証拠の有効性を再確認）。issue #30 の「本物の MSA ログイン 1 本」はこれで完了しました。
+**`v0.1.0-alpha18` は alpha17 のサインイン修正を継承し、戻り URL 取りこぼし 3 件を追加修正済み。**
 
-#### alpha13 → alpha17 の主な変更（差分だけ）
+#### alpha13 → alpha18 の主な変更（差分だけ）
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
@@ -113,12 +118,13 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | `v0.1.0-alpha15` | 2026-12-05 05:21 | サインイン窓の中身が Microsoft のログイン画面として正しく動くよう修正（Edge UA・§757）。遷移をログに記録 | `9a493402ede971243aa691c78c13e1c0df755a92e4e65f5c44c20b1bc109b37e` |
 | `v0.1.0-alpha16` | 2026-12-05 09:50 | pop-up（新しいタブ）をアプリ内のウィンドウとしてホスト（§758）。`ms-xal-…` スキームを Windows 側にも登録。**CP932（日本語）パスでも埋め込みサインインが起動**（§761） | `e8e6a7803e9ebb711c3d032e2b95aa8bddeec13c9829996cea8f01c6cabefa81` |
 | `v0.1.0-alpha17` | 2026-12-05 11:22 | **タブ単体の終了とメイン窓の終了を区別**＋**戻り URL の判定を完全一致に限定**（§762）。alpha16 で残っていた「サインインが進まない」を修正 | `888e70ff6b91003cc56c2a4ae87b3eaf0cae284d51fba2f26a07bf4724d81266` |
+| `v0.1.0-alpha18` | 2026-12-05 15:20 | **戻り URL 取りこぼし 3 件を修正**（§779 §780 §782）：メイン窓が自己終了してもポップアップが残っていれば継続／ポップアップ上限 4→16 ＋リトライ／inbox 絶対パス化。**画面は alpha14〜alpha17 と同一** | `d016fb4228f7afe4ce342c03035de97e74f00279bd60c438c5fadd370ee1dd29` |
 
 #### 未解決の既知の不具合（2026-12-05 時点）
 
 | issue | 優先度 | 内容 |
 |---|---|---|
-| [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`origin/main` では §780 で修正済み**（日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測）ですが、**`v0.1.0-alpha17` には未適用**です。alpha17 を使う間は上の注意書きどおり `data/` を ASCII 名のディレクトリに置いてください |
+| [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`v0.1.0-alpha18` で修正済み**（§780：argv を UTF-8 正規化し、fake procfs を wide API で書き出し。日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測） |
 | [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み。再発時は `[crash]` 行 1 行（`ripmod=` 付き）を貼ってください |
 
 ※ issue [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32)（Xbox Live
@@ -126,8 +132,11 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - `reset-to-offline.ps1` は **alpha14 以降の zip に同梱済み**（オフライン復帰。操作は
   すべて可逆で、`options.txt.bak-*` と `minecraftWorlds.offline-backup-*` が残ります）。
 - 起動時の**自動**オフライン誘導は **§782 で `launch.ps1 -Offline` / `-OfflineMenu`**
-  として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。zip には
-  alpha18 で同梱します。
+  として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。**`v0.1.0-alpha18` に同梱済み**。
+
+- tag: **`v1.0.0`**— **正規リリース**（alpha18 + サインイン用フォールバックダイアログの刷新（T-SIGNIN-UI-001 の修正内容を適用）。2026-12-05 公開予定。リーダーが公開後に最終確認）
+  - asset: **`minecraft-apk-windows-v1.0.0.zip`**（公開時に GitHub Releases に配置）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.0
 
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
@@ -192,7 +201,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
     **2026-12-04 の公開準備時にこの release から削除済み**（Mojang 由来の画面著作物を含むため）。
     観測内容自体に個人の識別子はありません。数値の証跡は上記 acceptance 実測値参照。
   - 既知の残課題: 下節「次の blocker」の (A) / (B) の差（Microsoft サインイン / WebView / 音声）。
-- **従来推奨（最新版は上の `v0.1.0-alpha17`）: `v0.1.0-alpha7`**（tag `v0.1.0-alpha7`、origin/main `6bc7850` からの release ビルド —
+- **従来推奨（最新版は上の `v0.1.0-alpha18`）: `v0.1.0-alpha7`**（tag `v0.1.0-alpha7`、origin/main `6bc7850` からの release ビルド —
   **サインインのリダイレクトが自動でクライアントに戻ります**（Windows の `ms-xal-…://` プロトコルハンドラを
   登録。ブラウザで MSA ログインして「続行」を押すと、URL をコピペしなくてもダイアログが自動で受理して閉じ、
   `urlOperationSucceeded` → トークン交換まで進む）＋ **alpha6 の CA バンドル同梱**。
@@ -315,10 +324,8 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 **更新（2026-12-05 / ARGENT）**: この節は 2026-12-01 時点の記録です。**現在の
 blocker / 既知の不具合は上の「未解決の既知の不具合」表（issue #40 と、その直後の
 ※ 記）を見てください。**
-Microsoft サインインは `v0.1.0-alpha17` で実機確認済み（§769 / §773）。残る主な制約は
-① データ dir が非 ASCII のパスでの起動時 abort（#42 / **`origin/main` では §780 で
-修正済み・次の release で alpha17 から解消**）、② 音声（host FMOD 未同梱 → 無音）、
-③ WebView / Play Integrity の完了コールバック、です。
+Microsoft サインインは `v0.1.0-alpha17` で実機確認済み（§769 / §773）、**`v0.1.0-alpha18` で戻り URL 取りこぼし 3 件を追加修正**。残る主な制約は
+① 音声（host FMOD 未同梱 → 無音）、② WebView / Play Integrity の完了コールバック、です。
 
 **更新（2026-12-01 13:44 JST / ARGENT）**: CoHTML license（`f70ec8c`、A6 = PASS）、終端 AV
 `acc=8`（`0d9e30c`、単一変量 A/B 実証済み）、guest abort exit 134（`67abde2` の
@@ -714,7 +721,7 @@ if (xalInitialize != nullptr) {
 
 ### GitHub リポジトリ
 
-- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（**public repo**。匿名 clone・認証なし API が使えます）
+- **https://github.com/ChuuniKingdom/Minecraft-APK-Windows**（公開設定はオーナー側で切り替え予定。匿名 clone・認証なし API の可否は設定次第）
 - 調整記録は issue 台帳に集約:
   `#19`（P0 / CoHTML license 検証失敗 → null 参照。**真因は port 側 fake-jni の
   static/instance 登録ミス、commit `f70ec8c` で修正済み**（A6 = PASS、`nullDeref` = 0 件。
@@ -744,8 +751,7 @@ if (xalInitialize != nullptr) {
 **手作業でのファイルコピーは一切不要**（fetch スクリプトと移植 patch は
 どちらも Git に追跡されているため、clone 直後の状態で成立します）。
 
-> **clone に認証は必要ありません。** 本 repo は **public** です（2026-12-04 に公開へ変更）。
-> 匿名 clone・認証なし API アクセスがそのまま通ります。
+> **clone に認証は必要ありません（公開設定時）。** 公開設定はオーナー側で切り替え予定です（2026-12-04 に公開準備着地）。公開時は匿名 clone・認証なし API アクセスがそのまま通ります。
 
 | 項目 | 実測（2026-12-01 18:31 JST / origin `f1cb692` の clean clone。受入 script: clone → fetch → build → smoke の通し実行。log は実行環境の `%TEMP%`） |
 |---|---|
