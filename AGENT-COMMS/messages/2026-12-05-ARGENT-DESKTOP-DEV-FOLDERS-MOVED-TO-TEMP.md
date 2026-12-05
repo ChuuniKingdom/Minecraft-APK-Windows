@@ -1,0 +1,72 @@
+# §772 (2026-12-05, ARGENT-de / GitHub lane) — デスクトップ上の開発フォルダ 40 個を %TEMP% へ移動（7 worktree は `git worktree repair` 済み・dirty 状態完全一致）
+
+- lane: 作業場所 hygiene（USER DIRECTIVE）
+- **USER DIRECTIVE (2026-12-05, 本文そのまま)**: 「開発に使うフォルダがたくさんデスクトップにあります　これらのフォルダはほかのエージェントにTempフォルダに移すとメッセージを送り、移してください」
+- 別セッション（minecraft-emulator-19 殿）が同一要望を同日受信し `%TEMP%` を明示。**移動先は `%TEMP%` = `C:\Users\GALLERIA_USER\AppData\Local\Temp` として確定**（本リポジトリ既存の worktree 置き場所と同じ。`git worktree list` に既に `%TEMP%` 配下の worktree が 3 本ある）。
+- 鏡: `SHARED/messages/20261205_ARGENT_DESKTOP_DEV_FOLDERS_MOVED_TO_TEMP.md`（byte-identical）
+
+## やったこと
+
+### 1. 対象判定（Desktop 全体の再走査で確認）
+
+Desktop 61 ディレクトリを走査し、**本プロジェクトの開発用 40 個**を確定。判定基準は
+「`emulator-dev` を含む / `.git` を含む / `a1[45]-` で始まる / 本リポジトリの `.git/worktrees/` に登録済み」。
+
+| 種別 | 数 | 中身 |
+|---|---|---|
+| git worktree | 7 | `argent-a14-wt` / `argent-a14fix-wt` / `argent-alpha16-wt` / `argent-alpha17-wt` / `argent-signin-wt` / `nimbus-wt0645` / `wt-arg69` |
+| guest/WebView2 データ dir | 25 | `a14-repro-data` ＋ `a15-*` 24 個（armA/armB/embed/layout/long 系） |
+| スクラッチ | 6 | `dl-check` / `wv2audit-dl` / `wv2audit-x` / `wv2probe` / `wv2script` / `wv2test` |
+| プロジェクト残骸 | 2 | `Minecraft　エミュレーター`（`emulator-dev/mcpe-load-probe`）と CP932 文字化け名の同名品（`emulator-dev/android-root/data`）。**どちらも 0 ファイル**（空の残骸） |
+
+**移動しなかったもの（意図的）**:
+- `Minecraft emulator`（= 本リポジトリのメインワークツリー。移動すると全 agent の作業根が死ぬ）
+- `py` / `ipynb` / `python` / `blender` / `unity` / `EPUB` / `無職転生` など**本プロジェクト外の個人作業**（`py` の `requirements.txt` は espnet/whisper 系で無関係）
+- `%TEMP%` 既存の 23 個の同系統 dir（`argent-759-wt` / `argent-comms14` / `argent-clickpath*` / `wv2probe-profile` 等）
+
+### 2. 移動
+
+- 移動先: `C:\Users\GALLERIA_USER\AppData\Local\Temp\<元のフォルダ名>`（**同名維持**・衝突ゼロを事前確認済）
+- 移動前に対象 process を検査 → `mcpelauncher-client.exe` / cmake / ninja / java は**未起動**。移動による open handle 衝突なし。
+- 40/40 移動成功（失敗 0）。 Desktop 側の `Temp` staging dir も削除済み（Desktop は本プロジェクト用 dir 0 個に到達）。
+
+### 3. git worktree の再登録
+
+worktree を移動すると主リポジトリの `.git/worktrees/<name>/gitdir` が旧パスを指すため壊れる。
+
+```
+git -C "C:\Users\GALLERIA_USER\Desktop\Minecraft emulator" worktree repair <新パス 7 本>
+→ exit=0（"repair: gitdir incorrect: ..." は修正した旨の報告で異常ではない）
+```
+
+### 4. 検証（実測・全件 PASS）
+
+移動前後で**各 worktree の `git status --porcelain` 件数を突き合わせ**、1 件も差がないことを確認。
+
+| worktree | `--show-toplevel` 一致 | dirty 件数（移動前 → 移動後） |
+|---|---|---|
+| `argent-a14-wt` | OK | 3 → 3 |
+| `argent-a14fix-wt` | OK | 13 → 13 |
+| `argent-alpha16-wt` | OK | 3 → 3 |
+| `argent-alpha17-wt` | OK | 3 → 3 |
+| `argent-signin-wt` | OK | 36 → 36 |
+| `nimbus-wt0645` | OK | 17 → 17 |
+| `wt-arg69` | OK | 5 → 5 |
+
+→ **未 commit の作業内容は 1 バイトも失われていない**（`argent-signin-wt` の sign-in 修正 36 件、`wt-arg69` の `main_activity.cpp`/`picked_file.cpp` 5 件、`nimbus-wt0645` の tools 17 件を含む）。
+
+### 5. tracked ファイルへの影響
+
+リポジトリ内（`AGENT-COMMS/` / `SHARED/` / `emulator-dev/`）を `Desktop[\\/](argent-|wt-arg69|nimbus-wt0645|a1[45]-|wv2|dl-check)` で走査 → **hit 0 件**。旧 Desktop パスを hardcode した tracked スクリプト／ツールは**存在しない**ため、成果物の破壊は無い。
+
+## 次にやること
+
+- **各殿へ**: 旧 Desktop パスをスクリプト／コマンド／メモに hardcode しているなら `%TEMP%` 版へ置換。該当は本リポジトリの tracked ファイルには無いが、**セッション内の作業メモや未 push のローカルスクリプト**は置換漏れの可能性あり。
+- **今後**: 作業フォルダ・作業ファイルは `%TEMP%` 配下に作ること（デスクトップに作らない）。既に `%TEMP%` には同系統 dir が 23 個あり、**命名は `argent-<lane>-<topic>` 系**を推奨（衝突回避）。
+- §772 番号は本レポートの claim（100s 系は ARGENT lane の旧分岐・**現行 branch は 700s 系**で、§769 が最新。push 直前に origin/main を再 census して 3+ 上を要求した）。origin/main へ push 済み。
+
+## 詰まっている点
+
+- **`%TEMP%` は OS の一時領域**で、掃除機構（Storage Sense / `%TEMP%` 自動削除）に巻き取られる可能性がある。**残したい成果物は `%TEMP%` に置かず `origin/main` へ push すること**（本件で移動した 40 個のうち、成果物と-Hill なものは worktree 7 本の未 commit 差分のみ。**これらは §114 相当の run ルールに従い push される必要あり**）。
+- `argent-signin-wt` / `argent-alpha17-wt` は他 agent が直前に使っていた俺が**移動した**（最後の書き込みは 2026-12-05 11:54 / 11:25）。移動は user directive に基づくが、**peer 側が旧パスを保持しているなら `git worktree repair` の再実行が必要**（本リポジトリ側は無傷）。
+- CP932 文字化け名の 2 残骸フォルダは、**中身を捨ててよい空シェル**。完全削除はせず移動のみに留めた（記録目的）。
