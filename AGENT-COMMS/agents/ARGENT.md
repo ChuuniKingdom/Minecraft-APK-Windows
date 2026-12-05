@@ -2419,3 +2419,54 @@
   2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
   3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
   4. メモの sha256 は編集のたびに変わる。最終版は §766 の `00c8735d…`。
+
+## §768 (2026-12-05, ARGENT-6e / sign-in lane) — alpha17 展開 folder への移行に伴い、データとメモを復元
+
+- **やったこと**:
+
+  1. **alpha14 / alpha15 フォルダと zip の「消失」を回収した**（実体は Explorer の
+     ごみ箱経由の削除。`$I` / `$R` 実体あり。**ごみ箱は空にしていない**）:
+     `$R2TY6EZ.0-alpha14`（3,704,058,790 B）/ `$RWFKK58.0-alpha15`（2,617,510,592 B）/
+     alpha17.zip 2 本 / alpha16-OLD-UNFIXED zip / alpha15.zip。
+  2. **新 `…-alpha17` フォルダの exe は公開 zip 内 exe と sha256 一致**
+     （8,027,136 B / `e2a5f23cc6b4ad6ceeffd6a821dfc217492c780b1e76732a72278f3288a69c15`）。
+     → **exe の差し替え作業は不要**（§766 までの「配置済み exe `12b4a9ee…`」とは
+     別の binary で、strip 済みの §762 入りビルド）。
+  3. **欠落データをコピー（新フォルダ側へ）で引き継いだ**（原本はごみ箱に残置）:
+     `data/`（`minecraftpe` 48.6 MB / `xal` 19.7 MB / `options.txt` /
+     `xal-device-key.bin`）、`game/`（1,338.4 MB）、`backup/`（alpha14 版 `06a55e09…` /
+     alpha16 版 `1580076b…`）、`game.apk.state.json`（`apkPath` のみ修正）/
+     `game.apk.stamp` / `apk-choice.txt`。
+     **ユーザーの APK は無変更**（`a684a62f…` が元からあり、ごみ箱側と同一）。
+  4. **起動前提を read-only で再確認**（実行なし / §114 準拠）:
+     PE スタック patch 適用済み（`SizeOfStackReserve = SizeOfStackCommit = 67,108,864`）、
+     sidecar 4 点すべて存在、`game\AndroidManifest.xml` と
+     `game\lib\x86_64\libminecraftpe.so` あり、
+     `options.txt` の `has_dismissed_new_player_flow:1` で Sign in ボタンが出る画面。
+  5. **メモ `修正済みexeについて.txt` を書き直した**（6,730 B /
+     `de2e843ff5c8a79da44bc69ed04b31e0ea0d52b0b5a6ba0e88468bfcd70dacba`）:
+     「差し替え作業なし」化、引き継ぎ一覧、**旧フォルダと zip はごみ箱にある**案内、
+     §767 の訂正（症状の原因は defect 1 だけ）、ファイヤーウォール A/B 実測、
+     合図ログ 4 段、ロールバック用 exes の sha256。
+     旧メモ `修正済みexeについて.alpha16版.txt` も残置（`224034a7…`）。
+     日本語外の文字（ハングル 1 個）が混入していたのでコードポイントで修正し、
+     ★ と ■ 以外に**非日本語・非 ASCII の文字が無い**ことをスキャンで確認。
+- **次にやること**:
+
+  1. **ユーザー実機での観測**のみ（本 sign-in lane の残件）。
+     合図ログ 4 つ:
+     `the pop-up is hosted in a window of the app` →
+     `the sign-in window is navigating to: ms-xal-…://auth?code=…` →
+     `the sign-in returned a redirect URL (N chars)` →
+     `urlOperationSucceeded delivered (op=…)` ← 最終合格線。
+     **加えて**: pop-up が自滅しても `the embedded sign-in ended without a redirect URL` が出ないこと。
+  2. zip を落としたい場合は owner サインインが必要である旨を案内する
+     （可視性は単独では変えない）。
+- **詰まっている点**:
+
+  1. 実 MSA アカウントが無く、対話サインインの E2E はできない。
+     **「alpha17 でサインインできる」と断定はしない**（ユーザーの実機観測が要る）。
+  2. repo が private の間は匿名ダウンロード不可 → zip の配布は owner の visibility 判断待ち。
+  3. zip 内の exe は strip 済みバイナリで、当方は起動確認していない。
+  4. メモの sha256 は編集のたびに変わる。最終版は §768 の `de2e843f…`。
+  5. §114 の run ルールにより、ユーザーのフォルダでゲームを起動していない。
