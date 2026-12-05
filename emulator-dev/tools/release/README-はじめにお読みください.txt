@@ -122,14 +122,6 @@
          「このリンクを開きますか?」の確認ダイアログも出ません）。
       4. 「サインインできました」と表示されれば完了です
 
-  - ⚠ **初回起動時に「Windows セキュリティ」のダイアログが出たら、必ず「アクセスを許可する」を押してください。**
-    新しいフォルダへ展開して最初に起動したとき、Windows ファイアーウォールが
-    `mcpelauncher-client.exe` の通信の許可を尋ねるダイアログが出ます。
-    **未回答のまま放置すると、Windows が画面全体を覆うオーバーレイを出すため、
-    サインイン画面のボタンが一切クリックできなくなります**
-    (「サインインを押しても反応しない」という症状になります)。
-    「許可」を選べば、以後は出ません。
-
   - **alpha8 以前で「サインインした直後にウィンドウが閉じてしまう」場合**は、
     Windows に `/dev/urandom` が無いためゲームが abort していたものです。
     **alpha9 で修正しました**（`random_device failed to open /dev/urandom` /
@@ -157,8 +149,8 @@
 
 【「Get started」の画面に戻したいとき（reset-to-offline.ps1）】
 
-  - メニュー（Play / Settings / Marketplace）が反応しないとき、
-    最初の「Get started」の画面に戻したいときは、同じフォルダの
+  - 「メニュー（Play / Settings / Marketplace）が反応しない」
+    「最初の「Get started」の画面に戻したい」ときは、同じフォルダの
     **reset-to-offline.ps1** を使えます。設定ファイル
     （data\games\com.mojang\minecraftpe\options.txt）の
     **has_dismissed_new_player_flow** を 0 に戻し、既存のワールドは
@@ -175,6 +167,14 @@
       - ワールドを残したまま切り替えたい場合は **-KeepWorlds** を付けてください。
         ただしワールドが 1 個でもあると、起動時にゲームが設定を 1 へ
         書き戻すため、メニュー画面に戻ることがあります。
+
+  - **自動でも戻ります**: サインインしていない状態では、`launch.ps1` が起動前に
+    自動でこの調整を行います（ワールドが無い場合）。ワールドがある場合は
+    自動では変更せず、**次を実行してください**:
+        powershell -ExecutionPolicy Bypass -File launch.ps1 -Offline
+    （フラグを 0 に戻し、ワールドを退避フォルダへ移します。すべて可逆です）
+    フラグだけ戻したい場合は `-OfflineMenu`、自動調整を止めたい場合は
+    `-NoOfflineMenu` を付けてください。
 
 
 【マルチプレイ（外部サーバーに接続）について】

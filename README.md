@@ -29,7 +29,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件）。**2026-12-03 に既定を反転** — `MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` では **stub せず guest 自身の XAL スタックを初期化**します（MSA エラーコードも upstream 値に統一） |
-| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → redirect URL を `urlOperationSucceeded` で guest へ返す。**`v0.1.0-alpha7` 以降はブラウザのリダイレクトが protocol handler 経由で自動で戻る（コピペ不要）**。**出荷 zip の release 配置でも全段実測**（`arg-proto-rel7` / §57: https 52 件すべて `ret=0`、`ret=77` 0 件、exit 0）。**2026-12-05 完了**: ユーザーが `v0.1.0-alpha17` を自分の PC で実行し、**本物の MSA ログインで MSA/XSTS トークンを取得 → The Hive 3PP に参加**（`recentlyPlayed` に `{"displayName":"The Hive 3PP"}`）まで確認済み（§769 / §773 で証拠の有効性を再確認）。サインインはアプリ内ウィンドウで完結し URL のコピペは不要（§120 §757 §758 §761 §762）。**残*: なし（issue #42 = 非 ASCII データ dir の起動時 abort は §780 で修正済み） |
+| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → redirect URL を `urlOperationSucceeded` で guest へ返す。**`v0.1.0-alpha7` 以降はブラウザのリダイレクトが protocol handler 経由で自動で戻る（コピペ不要）**。**出荷 zip の release 配置でも全段実測**（`arg-proto-rel7` / §57: https 52 件すべて `ret=0`、`ret=77` 0 件、exit 0）。**2026-12-05 完了**: ユーザーが `v0.1.0-alpha17` を自分の PC で実行し、**本物の MSA ログインで MSA/XSTS トークンを取得 → The Hive 3PP に参加**（`recentlyPlayed` に `{"displayName":"The Hive 3PP"}`）まで確認済み（§769 / §773 で証拠の有効性を再確認）。サインインはアプリ内ウィンドウで完結し URL のコピペは不要（§120 §757 §758 §761 §762）。**残*: データ dir のパスが非 ASCII の場合のみ起動時に guest が abort する既知の P1 不具合（issue #42） |
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
@@ -56,8 +56,10 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
   追加インストールは不要です。
 - 解凍先フォルダ名に **空白や日本語が入っていてもそのまま動きます**（実測済み:
   `テスト 初学者` のようなパスで展開・起動ともに EXIT=0）。
-  ✅ **データ dir（`data/`）のパスが非 ASCII でも起動できます**（issue #42 は §780 で
-  修正: 日本語 / ① / U+FFFD を含む data dir で exit 134 の abort は起きません）。
+  ⚠️ ただし **データ dir（`data/`）のパスが非 ASCII の場合のみ、起動時に guest が
+  abort する既知の P1 不具合があります**（issue #42 / exit 134 / XNNPACK cpuinfo。
+  ASCII なパスでは起きません）。日本語フォルダに展開したときは `data/` の置き場所
+  だけ ASCII 名のディレクトリにするのが安全です。
 - この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
   （exe の strip と同梱物の検算込み）。
 
@@ -113,12 +115,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | issue | 優先度 | 内容 |
 |---|---|---|
+| [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。alpha14 の素の exe でも再現し、サインイン系の改修とは無関係です |
 | [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32) | **P1** | Xbox Live ユーザー無しではメインメニュー (A) が無効（Play / Settings / Sign in が効かない）。`reset-to-offline.ps1` でオフライン復帰できます |
 | [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み。再発時は `[crash]` 行 1 行（`ripmod=` 付き）を貼ってください |
-
-※ **issue #42（非 ASCII のデータ dir で起動時に guest が abort / exit 134 / XNNPACK cpuinfo）は
-§780 で修正済み**（argv の ACP→UTF-8 変換と host path の wide API 化。日本語 / ① / U+FFFD の
-data dir で実測 OK）。上の表からは外しました。
 
 - tag: **`v0.1.0-alpha1`**（commit `49909b2`）— Minecraft の main menu まで到達する最初の build
 - asset: **`minecraft-apk-windows-v0.1.0-alpha1.zip`**（9.6 MB）
@@ -303,11 +302,11 @@ Windows の named pipe は `poll()` では通知されないため poll が永�
 
 ### 次の blocker
 
-**更新（2026-12-05 / ARGENT / §780）**: この節は 2026-12-01 時点の記録です。**現在の
-blocker / 既知の不具合は上の「未解決の既知の不具合」表（issue #32 / #40）を見てください。**
-Microsoft サインインは `v0.1.0-alpha17` で実機確認済み（§769 / §773）。データ dir が
-非 ASCII のパスでの起動時 abort（#42）も §780 で修正済み。残る主な制約は
-① 音声（host FMOD 未同梱 → 無音）、② WebView / Play Integrity の完了コールバック、です。
+**更新（2026-12-05 / ARGENT）**: この節は 2026-12-01 時点の記録です。**現在の
+blocker / 既知の不具合は上の「未解決の既知の不具合」表（issue #42 / #32 / #40）を見てください。**
+Microsoft サインインは `v0.1.0-alpha17` で実機確認済み（§769 / §773）。残る主な制約は
+① データ dir が非 ASCII のパスでの起動時 abort（#42）、② 音声（host FMOD 未同梱 → 無音）、
+③ WebView / Play Integrity の完了コールバック、です。
 
 **更新（2026-12-01 13:44 JST / ARGENT）**: CoHTML license（`f70ec8c`、A6 = PASS）、終端 AV
 `acc=8`（`0d9e30c`、単一変量 A/B 実証済み）、guest abort exit 134（`67abde2` の
@@ -1075,6 +1074,31 @@ APK 内の `libc++_shared.so` / `libfmod.so` が供給します。
   入れ替えます（壊れた APK が残った状態で起動できない状態を作りません）。
   直前のバージョンは `game.prev` に残ります。切替のたびにワールドデータを
   `backup/` へバックアップします（最新 3 世代まで保持）。
+
+### オフラインのプレイ画面への自動誘導（issue #32）
+
+サインイン済みの Xbox Live アカウントが無い場合、main menu（`Play` / `Settings` /
+`Marketplace` + `Sign In`）のボタンは動きません。`launch.ps1` は起動前にこの状況を
+検出して、プレイ可能な「Get started」画面（新規プレイヤー route）へ自動で誘導します。
+
+- `options.txt` の `has_dismissed_new_player_flow` が画面を分けます（`:0` →
+  「Get started」、`:1` → main menu）。ただし **ワールドが 1 個以上あるとゲームが
+  起動時にフラグを 1 に書き戻す**（実測 §62）ため、ワールドがある profile では
+  フラグだけでは (B) に戻りません。
+- 既定 (`auto`): `data/xal/` にサインイン済みトークン（`"uhs"` を含む Utoken）が
+  **無い**場合、ワールドが無ければフラグを 0 に書き戻します（`options.txt.bak-<時刻>`
+  にバックアップ）。ワールドがある場合は profile を変更せず、案内を表示します。
+  サインイン済みの場合は何もしません。
+- `launch.ps1 -Offline` … フラグを 0 にし、**ワールドも `minecraftWorlds.offline-backup-<時刻>`
+  へ退避**します（すべて可逆。undo は退避先を元に戻すだけ）。これで次回起動は
+  確実に「Get started」から始まります。
+- `launch.ps1 -OfflineMenu` … フラグのみ 0 にします（ワールドは動かしません）。
+- `launch.ps1 -NoOfflineMenu`（または環境変数 `MCPELAUNCHER_OFFLINE_MENU=never`）…
+  自動調整を無効化します。`flag` / `force` を指定すると強制モードになります。
+- 手動の救済スクリプトとして同梱の `reset-to-offline.ps1` もあります
+  （`-KeepWorlds` でワールド退避をスキップ）。
+- 実装は `emulator-dev/tools/release/offline-menu.ps1`
+  （`offline-menu-selftest.ps1` で 37/37 selftest 済み。ゲームは起動しません）。
 
 ### 状態ファイル
 

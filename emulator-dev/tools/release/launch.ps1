@@ -25,6 +25,12 @@
 #   -NoMenu      never ask, use the last pick (or the newest file)
 #   -Rollback    go back to the version that was installed before
 #   -Reinstall   unpack the APK again even if it is already installed
+#   -Offline     put the profile on the playable offline route ("Get started"):
+#                rewrites has_dismissed_new_player_flow to 0 AND moves the
+#                worlds aside (reversible, timestamped backups).  Issue #32
+#   -OfflineMenu like -Offline but only rewrites the flag (worlds stay put)
+#   -NoOfflineMenu  disables the automatic offline-route adjustment
+#   (env MCPELAUNCHER_OFFLINE_MENU = auto (default) | flag | force | never)
 
 param(
     [switch]$NoLaunch,
@@ -34,7 +40,10 @@ param(
     [switch]$Menu,
     [switch]$NoMenu,
     [switch]$Rollback,
-    [switch]$Reinstall
+    [switch]$Reinstall,
+    [switch]$Offline,
+    [switch]$OfflineMenu,
+    [switch]$NoOfflineMenu
 )
 
 # test/CI hook: MCPELAUNCHER_NOGAME=1 behaves like -NoLaunch (extract+validate only)
@@ -290,6 +299,24 @@ if (-not (Test-Path (Join-Path $gameDir 'lib\x86_64\libminecraftpe.so'))) {
 if ($NoLaunch) {
     Write-Host '検証 OK（-NoLaunch のためゲームは起動しません）。'
     exit 0
+}
+
+# ---- 6.5 offline route (issue #32) ------------------------------------------
+# サインイン済みの Xbox Live アカウントが無い場合、main menu (A) のボタンは
+# 動きません。既定 (auto) では、ワールドが無ければ has_dismissed_new_player_flow
+# を 0 に書き戻してプレイ可能な (B) 画面へ誘導します（§62 実測: ワールドが
+# あると guest が起動時にフラグを 1 へ書き戻すため、その場合は案内のみ表示）。
+# -Offline はワールドも退避します。-NoOfflineMenu / 環境変数で無効化できます。
+$offlineMenuLib = Join-Path $root 'offline-menu.ps1'
+if (Test-Path $offlineMenuLib) {
+    . $offlineMenuLib
+    $offlineMode = Resolve-OfflineMenuMode -Offline:$Offline -OfflineMenu:$OfflineMenu -NoOfflineMenu:$NoOfflineMenu
+    if ($offlineMode -ne 'never') {
+        $offRes = Set-OfflineRoute -DataDir $dataDir -Mode $offlineMode
+        foreach ($line in $offRes.Messages) { Write-Host $line }
+    }
+} else {
+    Write-Warning 'offline-menu.ps1 が見つかりません（offline route の自動調整はスキップします）。zip をすべて解凍してください。'
 }
 
 # ---- 7. launch -------------------------------------------------------------

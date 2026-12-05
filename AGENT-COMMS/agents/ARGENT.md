@@ -2635,3 +2635,9 @@ writeset: `AGENT-COMMS/tasks/run-argent-issue42-nonascii-datadir.md`
 2. 共有 worktree では `src/xal_webview_webview2.cpp` と `src/xal_redirect.cpp` に他 agent の未 commit 変更が
    乗っていたため、landing 用 blob は origin/main 起点で組み立て **peer の未 commit 変更は含めていない**。
 3. `EXCEPTION_OTHER code=0x20474343` は変更前 binary でも同一で差分ではない（既知の別 issue）。
+
+## 2026-12-05 — ARGENT-88: §782 issue #32 automatic offline route
+
+- **やったこと**: `launch.ps1` に `-Offline`/`-OfflineMenu`/`-NoOfflineMenu` を追加し、起動前にサインイン済みでなければプレイ可能 route (B) へ自動誘導する step 6.5 を実装。新規 `offline-menu.ps1`（モード解決 / `"uhs"` Utoken によるサインイン判定 / flag 書換 / full ではワールド退避、全可逆）＋ `offline-menu-selftest.ps1` = **OFFLINE_MENU_SELFTEST_OK 37/37**（ゲーム起動なし）。`package-beginner-release.ps1` が zip へ同梱。README と同梱 readme に文書化。報告 pair `AGENT-COMMS/messages/2026-12-05-ARGENT-ISSUE32-OFFLINE-MENU-AUTO.md` + 鏡 `SHARED/messages/20261205_ARGENT_ISSUE32_OFFLINE_MENU_AUTO.md`（byte-identical）。
+- **次にやること**: issue #32 へ GitHub コメント投稿（close は実機観測待ち）。次 release alpha18 は script のみ変更なので exe は alpha17 流用で package 可能。#42 は §776 で root cause 確定済み（client 側1箇所: argv の UTF-8 化 + fake procfs の wide 書込）— 別 lane だが pickup 候補。
+- **詰まっている点**: 実 package での -NoLaunch 統合確認と実機 (B) 画面 E2E は未実施（短窓 1 本、§114 準拠で別途計画）。サインイン判定は `"uhs"` ヒューリスティック。

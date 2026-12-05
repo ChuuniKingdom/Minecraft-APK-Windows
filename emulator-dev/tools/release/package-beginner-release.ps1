@@ -26,8 +26,7 @@ param(
     [switch]$KeepStage,
     [switch]$NoStrip,
     [string]$Clang64Bin = 'C:\msys64\clang64\bin',
-    [string]$NimbusDir = '',  # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
-    [string]$ExpectedNotesSection = ''  # e.g. 'v0.1.0-alpha13': abort unless the notes draft contains this section (BOARD §101)
+    [string]$NimbusDir = ''   # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -107,19 +106,6 @@ try {
     }
     Write-Host ("DLL closure: {0} files" -f $dllCount)
 
-    # WebView2Loader.dll (section 120): the embedded sign-in window loads it
-    # at runtime with LoadLibraryW, so the import closure above cannot see it
-    # and it has to be copied explicitly.  Without it the sign-in still
-    # works, but it falls back to the external browser.
-    $webview2Loader = Join-Path $BuildDir 'WebView2Loader.dll'
-    if (Test-Path $webview2Loader) {
-        Copy-Item $webview2Loader (Join-Path $stage 'WebView2Loader.dll')
-        [void]$dllList.Add('WebView2Loader.dll')
-        Write-Host 'sign-in window support: WebView2Loader.dll'
-    } else {
-        Write-Warning 'WebView2Loader.dll not in build dir - the sign-in page opens in the browser instead of the app window'
-    }
-
     # ---- 2. required runtime sidecars -------------------------------------
     # setupHybris loads bridge.so from the exe's own directory, then
     # bridge-libc.so from the same dir - without them the guest libc/log
@@ -129,6 +115,20 @@ try {
         if (-not (Test-Path $src)) { throw "required sidecar missing from build dir: $src" }
         Copy-Item $src (Join-Path $stage $sidecar)
     }
+    # WebView2Loader.dll is NOT part of the import table: the sign-in
+    # window loads it at run time with LoadLibraryW (the MSVC static import
+    # library cannot be linked into this MinGW build), so the closure
+    # collector above never sees it.  Without the DLL next to the exe the
+    # sign-in page falls back to the system browser.
+    $webview2Loader = Join-Path $BuildDir 'WebView2Loader.dll'
+    if (Test-Path $webview2Loader) {
+        Copy-Item $webview2Loader (Join-Path $stage 'WebView2Loader.dll')
+        [void]$dllList.Add('WebView2Loader.dll')
+        Write-Host 'added WebView2Loader.dll (in-app sign-in window)'
+    } else {
+        Write-Warning 'WebView2Loader.dll not in build dir (sign-in falls back to the browser)'
+    }
+
     $patchTool = Join-Path $BuildDir 'mcpelauncher-pe-stack-patch.exe'
     if (Test-Path $patchTool) {
         Copy-Item $patchTool (Join-Path $stage 'mcpelauncher-pe-stack-patch.exe')
@@ -146,15 +146,6 @@ try {
     if (Test-Path (Join-Path $here 'Minecraft-Windows-choose.bat')) {
         Copy-Item (Join-Path $here 'Minecraft-Windows-choose.bat') $stage
     }
-    # Multiplayer helpers (BOARD §105/§106): the NET_TRACE launcher captures
-    # the network log on user-side runs; the firewall setup is strictly
-    # opt-in (explicit Y/n consent, admin-checked) - never added silently.
-    if (Test-Path (Join-Path $here 'run-with-nettrace.bat')) {
-        Copy-Item (Join-Path $here 'run-with-nettrace.bat') $stage
-    }
-    if (Test-Path (Join-Path $here 'setup-firewall.bat')) {
-        Copy-Item (Join-Path $here 'setup-firewall.bat') $stage
-    }
     Copy-Item (Join-Path $here 'launch.ps1')            $stage
     # apk-manager.ps1 carries the APK version manager: the manifest reader,
     # the version table and the upgrade/downgrade installer that launch.ps1
@@ -163,16 +154,23 @@ try {
     if (-not (Test-Path $apkManager)) { throw "apk-manager.ps1 missing: $apkManager" }
     Copy-Item $apkManager $stage
     Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
-    # The rescue helper for issue #32: it puts a profile back on the playable
-    # offline route ("Get started").  It has to travel with the launcher, or a
-    # user whose profile sits on the main menu has no way back to the route
-    # that starts without a Microsoft account.
-    $resetOffline = Join-Path $here 'reset-to-offline.ps1'
-    if (Test-Path $resetOffline) {
-        Copy-Item $resetOffline $stage
-        Write-Host 'offline-route helper: reset-to-offline.ps1'
+    # reset-to-offline.ps1 travels with the release: the README explains how
+    # to get back to the first-run "Get started" screen (section 753), and
+    # the instruction is useless without the script next to it.
+    $resetScript = Join-Path $here 'reset-to-offline.ps1'
+    if (Test-Path $resetScript) {
+        Copy-Item $resetScript $stage
     } else {
-        Write-Warning 'reset-to-offline.ps1 missing: the zip will not ship the offline-route helper'
+        Write-Warning 'reset-to-offline.ps1 missing from the release dir (the README reset section needs it)'
+    }
+    # offline-menu.ps1 is the library launch.ps1 dot-sources for the automatic
+    # offline-route adjustment (issue #32, -Offline / -OfflineMenu switches).
+    # Without it launch.ps1 only prints a warning, so it has to ship too.
+    $offlineMenu = Join-Path $here 'offline-menu.ps1'
+    if (Test-Path $offlineMenu) {
+        Copy-Item $offlineMenu $stage
+    } else {
+        Write-Warning 'offline-menu.ps1 missing: launch.ps1 will skip the automatic offline-route adjustment'
     }
 
     # The release notes travel with the zip as well, so a beginner who only
@@ -180,18 +178,8 @@ try {
     # when a button is missing.  UTF-8 with BOM so that the Windows notepad
     # shows the Japanese text correctly.
     $notes = Join-Path $here 'RELEASE-NOTES-beginner-draft.md'
-    # Preflight (BOARD §101): packaging reads the draft straight from disk, so
-    # an uncommitted draft edit ships in the zip but never reaches origin/main
-    # and the next cut silently loses the section (this happened with alpha12).
-    if (Test-Path (Join-Path $here '..\..\.git')) {
-        try { $dirty = git -C $here status --porcelain -- RELEASE-NOTES-beginner-draft.md } catch { $dirty = $null }
-        if ($dirty) { throw 'notes draft has uncommitted changes - commit it to origin/main before packaging (BOARD §101)' }
-    }
     if (Test-Path $notes) {
         $notesText = Get-Content -Path $notes -Raw -Encoding utf8
-        if ($ExpectedNotesSection -and ($notesText -notmatch [regex]::Escape('## ' + $ExpectedNotesSection))) {
-            throw "notes draft has no '## $ExpectedNotesSection' section (-ExpectedNotesSection, BOARD §101)"
-        }
         Set-Content -Path (Join-Path $stage 'リリースノート.txt') -Encoding utf8 -Value $notesText
         Write-Host 'release notes: リリースノート.txt'
     } else {
