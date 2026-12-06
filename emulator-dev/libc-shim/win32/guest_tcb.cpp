@@ -142,8 +142,9 @@ bool has_fs_segment_override(const uint8_t* code, size_t available) {
 // the process down inside the handler.
 size_t readable_prefix(const void* address, size_t wanted) {
     // Fast path: the only caller passes the faulting instruction's address,
-    // and the CPU raised the data fault only AFTER fetching that instruction
-    // in full, so the page holding it is mapped and readable. When the whole
+    // and the CPU raised the *data* fault only AFTER fetching that
+    // instruction in full, so the page holding it is mapped and readable.
+    // (Execute faults never reach here: fs_repair_handler rejects them.) When the whole
     // scan window stays inside that page, the bytes are readable without
     // asking the OS; only a window that crosses into the next page (an
     // instruction ending within `wanted` bytes of the boundary) falls back to
@@ -414,8 +415,18 @@ LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if (record->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    // An access violation whose access type is 8 is an *execute* fault: the
+    // CPU was fetching an instruction at ExceptionAddress and never got
+    // there, so there is no instruction to inspect and the page is not
+    // readable. That is never a TLS data access, so it is not repairable --
+    // and reading the bytes would fault inside this handler (issue #40).
+    if (record->ExceptionInformation[0] == 8) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     const auto* code = static_cast<const uint8_t*>(record->ExceptionAddress);
     // Reading the instruction bytes must not fault inside the handler.
+    // readable_prefix() is only valid here because the data fault above
+    // implies the instruction was fetched, so its page is mapped.
     if (!has_fs_segment_override(code, readable_prefix(code, kPrefixScanLength))) {
         return EXCEPTION_CONTINUE_SEARCH;
     }

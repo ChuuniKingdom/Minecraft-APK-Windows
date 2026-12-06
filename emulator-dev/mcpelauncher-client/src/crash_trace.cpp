@@ -528,19 +528,32 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // The bytes of the faulting instruction. Reading them must not fault
     // inside the handler, so the readable length is checked first.
     const auto *code = static_cast<const uint8_t *>(record->ExceptionAddress);
-    // Fast path for the readable check: the CPU raised the data fault only
+    // An access violation whose access type is 8 is an *execute* fault: the
+    // CPU was fetching an instruction at ExceptionAddress and never got
+    // there, so the page holding it is not mapped and there is no instruction
+    // to read. The fetch data-fault reasoning below does not apply, and
+    // reading even one byte would fault inside this handler -- the nested
+    // exception then reports *this* frame and hides the real one (issue #40).
+    const bool executeFault =
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        record->NumberParameters >= 1 &&
+        record->ExceptionInformation[0] == 8;
+    // Fast path for the readable check: the CPU raised a *data* fault only
     // AFTER fetching this instruction in full, so the page holding
     // ExceptionAddress is mapped and readable. While the 16-byte scan window
     // of hasFsSegmentOverride stays inside that page, the VirtualQuery in
     // readablePrefix is not needed -- one kernel transition per TLS storm
     // fault less (the shim's repair handler in guest_tcb.cpp drops its own
     // copy of that syscall the same way). Only a window crossing the page
-    // boundary still pays for the query.
+    // boundary still pays for the query. Execute faults skip the scan
+    // entirely: there is no fetched instruction to inspect.
     const uintptr_t codePageOffset = reinterpret_cast<uintptr_t>(code) & 0xFFF;
-    const size_t readable = codePageOffset <= 0x1000 - 16
-                                ? 16
-                                : readablePrefix(record->ExceptionAddress);
-    const bool fs_override = hasFsSegmentOverride(code, readable);
+    const size_t readable =
+        executeFault ? 0
+        : codePageOffset <= 0x1000 - 16 ? 16
+                                        : readablePrefix(record->ExceptionAddress);
+    const bool fs_override =
+        !executeFault && hasFsSegmentOverride(code, readable);
 
     // Classify the fault the way the shim's repair handler does: a guest TLS
     // access whose FS base was lost is repaired and the guest continues, so
@@ -594,7 +607,7 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     }
 
     // ExceptionInformation[0] is the access type (0 = read, 1 = write,
-    // 2 = execute) and ExceptionInformation[1] the faulting address. Without
+    // 8 = execute) and ExceptionInformation[1] the faulting address. Without
     // the access type a fault whose address equals the instruction pointer
     // cannot be told apart from a data fault.
     const unsigned accessType =
@@ -626,7 +639,7 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     fprintf(stderr,
             "[crash] %s code=0x%08lx tid=%lu rip=0x%llx fault=0x%llx "
             "fs_base=0x%llx tcb=%p repairs=%llu reverify=%llu "
-            "acc=%u fs_ovr=%d tls_faults=%u mem=%s ripmod=%s%s\n",
+            "acc=%u fs_ovr=%d tls_faults=%u mem=%s ripmod=%s%s%s\n",
             exceptionName(record->ExceptionCode),
             (unsigned long) record->ExceptionCode,
             (unsigned long) GetCurrentThreadId(),
@@ -650,11 +663,16 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // The bytes of the faulting instruction: an FS override prefix (0x64)
     // identifies a guest TLS access.
     {
-        fprintf(stderr, "[crash] instruction bytes:");
-        const size_t count = readable < 12 ? readable : 12;
-        for (size_t i = 0; i < count; ++i)
-            fprintf(stderr, " %02x", code[i]);
-        fprintf(stderr, "\n");
+        if (executeFault) {
+            // The fetch never happened; there are no bytes to show.
+            fprintf(stderr, "[crash] instruction bytes: (fetch fault, not read)\n");
+        } else {
+            fprintf(stderr, "[crash] instruction bytes:");
+            const size_t count = readable < 12 ? readable : 12;
+            for (size_t i = 0; i < count; ++i)
+                fprintf(stderr, " %02x", code[i]);
+            fprintf(stderr, "\n");
+        }
     }
     // The stack of the thread that faulted -- not the stack of the reporter,
     // which is what RtlCaptureStackBackTrace() would have returned here.
