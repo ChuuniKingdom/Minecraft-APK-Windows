@@ -169,7 +169,17 @@ bool isAcceptableUrl(const std::string& url, const std::string& prefix) {
     if(prefix.empty()) {
         return true;
     }
-    return url.find(prefix) != std::string::npos;
+    // Trim leading whitespace and require the address to START with the prefix
+    // (like isRedirectAddress). This avoids accepting pages that merely mention
+    // the prefix in a query parameter (e.g. redirect_uri=...).
+    size_t begin = 0;
+    while(begin < url.size() && (unsigned char) url[begin] <= ' ') {
+        begin++;
+    }
+    if(begin >= url.size()) {
+        return false;
+    }
+    return url.compare(begin, prefix.size(), prefix) == 0;
 }
 
 // True when the address is the redirect address itself and not a page that
@@ -353,20 +363,19 @@ bool captureRedirect(SessionState* state, const std::string& address) {
         Log::warn("XalWebViewEmbed", "captureRedirect ignored an address that does not match the redirect prefix: %s", sanitizeUrlForLog(address).c_str());
         return false;
     }
-    if(!hasOAuthResult(address)) {
-        // The address belongs to the sign-in (it carries the redirect prefix)
-        // but holds neither a code nor an error, so it is not the answer: the
-        // sign-in continues and the window stays open.  The user can retry,
-        // or close the window and continue in the system browser.
-        Log::warn("XalWebViewEmbed", "an address with the redirect prefix arrived without a sign-in code "
-                                     "(%zu chars) - the sign-in continues", address.size());
-        return false;
-    }
+    // The address matches the redirect prefix.  Accept it as the final redirect
+    // regardless of whether it carries code/error - the game (XAL) parses the
+    // ms-xal URL itself.  Log differently for visibility but always close.
     state->result = normalizeUrl(address, state->endPrefix);
     state->accepted = true;
     state->finished = true;
-    Log::info("XalWebViewEmbed", "the sign-in returned a redirect URL (%zu chars), closing the window",
-              state->result.size());
+    if(hasOAuthResult(address)) {
+        Log::info("XalWebViewEmbed", "the sign-in returned a redirect URL with code/error (%zu chars), closing the window",
+                  state->result.size());
+    } else {
+        Log::info("XalWebViewEmbed", "the ms-xal redirect arrived without a code/error - handing it to the game (the game parses it) (%zu chars), closing the window",
+                  state->result.size());
+    }
     if(state->hwnd) {
         // The window is closed by a posted message: this code runs inside a
         // WebView2 callback, and the webview may not be released while the
@@ -947,7 +956,7 @@ void hostPopup(std::shared_ptr<SessionState> state, ICoreWebView2NewWindowReques
     if(!state || !args) {
         return;
     }
-    Log::info("XalWebViewEmbed", "the sign-in page opens a pop-up (%.140s)", address.c_str());
+    Log::info("XalWebViewEmbed", "the sign-in page opens a pop-up: %s", sanitizeUrlForLog(address).c_str());
     if(!state->environment || !state->hwnd) {
         Log::warn("XalWebViewEmbed", "the pop-up cannot be hosted - the engine opens it without the host");
         return;
