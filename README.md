@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-06 時点 — 最新は **`v1.0.3`**）
+### リリース（2026-12-06 時点 — 最新は **`v1.0.4`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.0.3`**（下の「現在の推奨」節に詳細。**2026-12-06 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
-> → asset **`minecraft-apk-windows-v1.0.3.zip`** をダウンロード
-> （直前の正規リリース **`v1.0.2`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.0.4`**（下の「現在の推奨」節に詳細。**2026-12-06 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.4
+> → asset **`minecraft-apk-windows-v1.0.4.zip`** をダウンロード
+> （直前の正規リリース **`v1.0.3`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -70,19 +70,19 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v1.0.3`（および `v1.0.2`・`v1.0.1`）の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v1.0.4`（および `v1.0.3`・`v1.0.2`・`v1.0.1`）の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.0.3`**（2026-12-06 公開・正規リリース）
+#### 現在の推奨: **`v1.0.4`**（2026-12-06 公開・正規リリース）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
-> → asset **`minecraft-apk-windows-v1.0.3.zip`**
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.4
+> → asset **`minecraft-apk-windows-v1.0.4.zip`**
 > （公開済み・正規リリース。sha256 は GitHub Releases ページで確認可能）
 >
-> **直前の正規リリース**: `v1.0.2`（2026-12-06 公開）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.2
-> → asset **`minecraft-apk-windows-v1.0.2.zip`**
+> **直前の正規リリース**: `v1.0.3`（2026-12-06 公開）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
+> → asset **`minecraft-apk-windows-v1.0.3.zip`**
 > （GitHub Releases ページで sha256 確認可能）
 >
 > **α系列最新**: `v0.1.0-alpha18`（2026-12-05 公開）
@@ -132,6 +132,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | **`v1.0.1`** | **2026-12-06** | **埋め込みサインインが自動完了**（§796 §798）：診断ログ＋失敗時ダイアログ追加／第2レグ目 ms-xal リダイレクト受理修正。v1.0.0（alpha18＋フォールバック刷新）の全機能を継承。実機で「完璧」確認済み（§801） | `d68c59e7505c53df074bf7fd6a9fbc090a5a05207b28a28e0967b87c2cb82a54` (exe: `00afb022d7ab46c0e190c06b3eb88fd0b846d9bee3452ea23cefc77b731d428f`) |
 | **`v1.0.2`** | **2026-12-06** | **ブラウザ fallback を廃止、埋め込み窓のみに一本化**（§803）：WebView2 必須化、ブラウザ fallback とそのダイアログ（T-SIGNIN-UI-001 刷新含む）を削除。xal_redirect.cpp（inbox 受付口）は埋め込み経路の一部として残す。v1.0.1 の全機能（診断ログ §796・第2レグ目 ms-xal 受理修正 §798・自動完了・alpha18 同等）を継承 | `9a207251e3edbf93721899ee4322da039f04a9beaf4387447cfbb9fe5f4ee0e1` (exe: `885d135914e4b7ba4e9c55a01de25a99db6fd7d96f02f93d8652662ea82e28eb`) |
 | **`v1.0.3`** | **2026-12-06** | **クラッシュハンドラ自身が落ちる問題を修正（issue #40 / §811）**：実行フォールト（`acc=8`）では命令バイトを読まないようにし、v1.0.2 まで `[crash]` 行がハンドラ内部のアドレス（`rip=mcpelauncher-client.exe+0x1e894f fault=0xe1 acc=0`）を表示していた問題を解消。次回の再発時は本当の落ち場所（`acc=8`）が出力される。v1.0.2 の全機能を継承 | `e96ec6898c8264dd5f48fd92a470176f246b82047a5c44192c965bc183813df1` (exe: `8fed6380b4779df2d31293c64e0c699e18267da1a36088c4a6168ff02a9ac26c`) |
+| **`v1.0.4`** | **2026-12-06** | **サインイン窓を × で閉じても「完了しませんでした」ダイアログを出さない（§809）**：埋め込みサインインの窓を途中で × ボタンで閉じても「埋め込みサインインが完了しませんでした / WebView2 ランタイムがインストールされているか確認してください」が出ていた問題を修正。ユーザーが自分で閉じた場合はダイアログを出さずに静かに終了する（「WebView2 ランタイム」の案内は実際に埋め込み窓を起動できなかった場合だけ出る）。v1.0.3 の全機能を継承 | `0d8c0a317499cf4d14efc7304cc661dbe0747293dc39d8952da4164343226bc8` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`) |
 
 #### 未解決の既知の不具合（2026-12-06 時点）
 
@@ -147,6 +148,9 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - 起動時の**自動**オフライン誘導は **§782 で `launch.ps1 -Offline` / `-OfflineMenu`**
   として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。**`v0.1.0-alpha18` に同梱済み**。
 
+- tag: **`v1.0.4`**— **正規リリース**（v1.0.3 + **サインイン窓を × で閉じたときの警告ダイアログを廃止（§809）**：埋め込みサインインを途中で × ボタンで閉じると「埋め込みサインインが完了しませんでした / WebView2 ランタイムがインストールされているか確認してください」が出ていた問題を修正。ユーザーが自分で閉じた場合はダイアログを出さずに静かに終了する。v1.0.3 の全機能を継承）。**公開済み (2026-12-06)**）
+  - asset: **`minecraft-apk-windows-v1.0.4.zip`**（GitHub Releases に配置済み）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.4
 - tag: **`v1.0.3`**— **正規リリース**（v1.0.2 + **クラッシュハンドラ自身が落ちる問題を修正（issue #40 / §811）**：実行フォールト（`acc=8`）では命令バイトを読まないようにし、v1.0.2 まで `[crash]` 行がハンドラ内部のアドレス（`rip=mcpelauncher-client.exe+0x1e894f fault=0xe1 acc=0`）を表示していた問題を解消。次回の再発時は本当の落ち場所（`acc=8`）が出力される。v1.0.2 の全機能を継承）。**公開済み (2026-12-06)**）
   - asset: **`minecraft-apk-windows-v1.0.3.zip`**（GitHub Releases に配置済み）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
@@ -1067,7 +1071,7 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
    （同意画面が出たら「続行」）
 3. **「始めましょう」を押すと、そのまま自動でサインインが完了します**
    （埋め込みウィンドウ内で redirect URL を自動受理し、閉じてゲームに戻ります。コピペは一切不要です）
-4. 受理できなかった場合は「埋め込みサインインが完了しませんでした」と表示されて終了します
+4. 途中で × を押して閉じた場合は案内ダイアログは表示されず、そのまま終了します（サインインは未完了のままです）。セッションが自動で終了した場合のみ「もう一度お試しください」の案内ダイアログが出ます
 
 - ブラウザが開く前にサインインが止まる場合は、**exe の隣に `cacert.pem` があるか**を確認してください。
   `v0.1.0-alpha6` 以降の zip には同梱されていますが、`cacert.pem` がない配置では
