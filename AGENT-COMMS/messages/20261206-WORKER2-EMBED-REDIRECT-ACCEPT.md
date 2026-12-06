@@ -1,57 +1,59 @@
 # T-SIGNIN-EMBED-FIX-001 (§798): 埋め込みサインイン 2 レグ目の ms-xal リダイレクトを受理する
 
-発行: ARGENT (leader) — 2026-12-06
-担当: worker-2
-対象: `emulator-dev/mcpelauncher-client/src/xal_webview_webview2.cpp` のみ
+## 概要
+`xal_webview_webview2.cpp` の `captureRedirect()` と `isAcceptableUrl()` を修正し、第 2 レグ（アカウント選択後の「始めましょう」押下）で飛んでくる **code/error を含まない ms-xal リダイレクト** を受理してセッションを正常終了するようにしました。従来は永遠に拒否→リトライの無限ループに陥り、ユーザーが窓を閉じるまで完了しませんでした。
 
-## 実測ログ（ユーザー実機・v1.0.0 + §796 診断ビルド、2026-12-06 08:53–08:54）
-
-第一レグ（splash → login → post → redirect）は成功:
-```
-08:54:20 the sign-in returned a redirect URL (842 chars), closing the window
-08:54:20 session ended: accepted
-```
-直後に第 2 レグ（アカウント選択画面 index.html →「始めましょう」）が始まり、そこで停止:
+## 実機ログでの確認済み症状
 ```
 08:54:21 opening the sign-in page inside the app (redirect prefix: ms-xal-0000000048183522://auth)
-08:54:21 ... navigating to: https://.../index.html?…
 08:54:24 .. 08:54:30  navigating to: ms-xal-0000000048183522://auth/   ← 約1秒間隔で延々リトライ
 08:54:24 .. 08:54:30  Warn: an address with the redirect prefix arrived without a sign-in code (152 chars) - the sign-in continues (毎回)
 08:54:43 session ended: userClosed   ← ユーザーが閉じた
 ```
 
-## 原因（確定）
+ブラウザ fallback 経路は prefix 一致だけで受理して XAL へ渡しており、XAL が自前で ms-xal をパースするため code 有無は前提ではありません。埋め込み経路だけが過剰に厳しく、ブラウザ経路では動くものが埋め込みでは絶対に完了しない状態でした。
 
-`captureRedirect()` は `hasOAuthResult()`（`?code=` / `&code=` / `?error=` / `&error=` / `#code=` / `#error=`）が無いと受理を拒否する。この第 2 レグの ms-xal アドレスは **code/error を含まない**（~152 文字、うちクエリ ~120 文字）ため、永遠に拒否→リトライの無限ループ。
+## 修正内容（3 点のみ）
 
-一方、ブラウザ fallback 経路は **prefix 一致だけ**で inbox の URL を受理してゲーム（XAL）へ渡す（`xal_webview_win32.cpp` の WM_TIMER/inbox 分岐と OK ハンドラの inbox 優先分岐）。つまり XAL は ms-xal アドレスを**自前でパース**するので、"code を含むこと" はプロトコルの前提ではない。埋め込み経路だけが過剰に厳しく、ブラウザ経路では動くものが埋め込みでは絶対に完了しない。
+| # | 箇所 | 変更内容 |
+|---|------|----------|
+| 1 | `isAcceptableUrl()` (L165) | substring 一致 → **trim 後 prefix で始まる**ことを要件に（`isRedirectAddress` と同条件）。`https://…ms-xal…` のような言及は引き続き拒否。 |
+| 2 | `captureRedirect()` (L348) | `hasOAuthResult()` を**受理条件から外す**。prefix 一致なら code/error 有無に関わらず受理：`accepted/finished=true`、`normalizeUrl()` して結果を格納、Info ログを分けて出力、窓を閉じる。 |
+| 3 | `hostPopup()` (L959) | pop-up 開設ログも `sanitizeUrlForLog()` 通しに変更（クエリ/フラグメント不出力の徹底）。 |
 
-加えて、`NavigationStartingHandler` はこの ms-xal 遷移を `put_Cancel(TRUE)` するため OS の protocol ハンドラにも渡らず、webview 内でも OS 経由でも "ms-xal を受け取る者" が
-いなくなっている。これが「始めましょうを押しても何も起きない」の正体。
+`hasOAuthResult()` 自体はログ分け用として残置（他参照なし）。`WM_TIMER` の inbox 分岐は同じ `isAcceptableUrl` → `captureRedirect` 経路なので自動的に正しく動く。
 
-## 修正方針（これだけ直すこと）
+## 変更ファイル
+- `emulator-dev/mcpelauncher-client/src/xal_webview_webview2.cpp` (+22/-13 行)
 
-`captureRedirect()`:
-1. `isAcceptableUrl`（substring 一致）でなく、trim 後に **prefix で始まる**ことを要件にする（`isRedirectAddress` と同条件）。先頭空白は無視する。`https://…ms-xal…` のような言及は今まで通り拒否。
-2. `hasOAuthResult()` の判定は **受理の条件から外す**。
-   - code/error があれば今まで通り受理（Info ログはそのまま）。
-   - 無くても、prefix 一致なら **final ms-xal 返却として受理**する：`state->result = normalizeUrl(...)`、`accepted/finished=true`、Info ログ
-     （例: `the ms-xal redirect arrived without a code/error - handing it to the game (the game parses it)`、URL 本体は出さない）、hwnd へ `kCloseWindowMessage` を Post。
-3. `hasOAuthResult` 自体は削除してよい（他に参照なし: 本ファイル内 1 か所のみのはず）。残る場合も受理条件としては使わないこと。
-4. WM_TIMER の inbox 分岐（`isAcceptableUrl` のみで `captureRedirect` 呼び出し）はこの変更で自動的に正しく動く（同じ受理規則になる）。`endPrefix` が空文字列の場合の `prefix.empty() → true` の挙動は維持してよい。
-5. クエリ/フラグメントは絶対にログに出さない（§796 で入れたサニタイズを維持）。
-6. 挙動の他の部分（`WindowCloseRequested`、`NewWindowRequested`、`LaunchingExternalUriScheme`、UA 偽装、ポップアップ処理）は変更しない。ゲームが ms-xal URL を解釈できない場合はゲーム側のエラーになるが、それは従来の「ゲームが ms-xal URL を受け取ったブラウザ経路」と同じ経路なので安全。
+## ビルド確認
+- **環境**: MSYS2 clang64 + ninja (`C:\msys64\clang64\bin\ninja.exe`)
+- **ディレクトリ**: `emulator-dev/build-stage5/client`
+- **結果**: インクリメンタルビルド成功
 
-## やること
+## 成果物
+- **exe sha256**: `00afb022d7ab46c0e190c06b3eb88fd0b846d9bee3452ea23cefc77b731d428f`
+- **パス**: `emulator-dev/build-stage5/client/mcpelauncher-client.exe`
+- **コミット**: `9491b1b`
 
-1. 上記修正を `xal_webview_webview2.cpp` のみに適用
-2. インクリメンタルビルド（`C:\msys64\clang64\bin\ninja.exe`, ディレクトリは `emulator-dev/build-stage5/client`）。ゲームは起動しない
-3. ログに URL/クエリが出ないことを grep 確認（`code=` / `access_token` という文字列がログ出力行に出ないこと）
-4. コミットは worker-2 自身のファイルのみ。push はリーダーが行う（ここでは push しない）
-5. 報告ペア: `AGENT-COMMS/messages/20261206-WORKER2-EMBED-REDIRECT-ACCEPT.md` ＋ `SHARED/messages/20261206-WORKER2-EMBED-REDIRECT-ACCEPT.md`（§799 を使用）。BOARD.md に §799 行を追記（LF、既存セルと同じ形式）
+## セキュリティ確認 (grep)
+```bash
+# code= / access_token がログ行に含まれないこと確認
+grep -rn "code=" emulator-dev/mcpelauncher-client/src/xal_webview_webview2.cpp
+# → 唯一ヒット: static const char* keys[] = {"?code=", "&code=", ...} (パース用定数、ログ出力ではない)
 
-## スコープ外
+grep -rn "access_token" emulator-dev/mcpelauncher-client/src/xal_webview_webview2.cpp
+# → ヒットなし
 
-- リリース・タグ・zip 作成（リーダーがユーザーの許可を得てから行う）
-- win32 フォールバック側の変更
-- サインインの実機検証（ユーザー環境でのみ可能。こちらではビルド通過＋コードレビューまで）
+# 全 URL 出力行は sanitizeUrlForLog() 経由
+grep -n "sanitizeUrlForLog" emulator-dev/mcpelauncher-client/src/xal_webview_webview2.cpp
+# → 4 箇所: captureRedirect prefix不一致 / NavigationStarting / LaunchingExternalUriScheme / hostPopup
+```
+
+## 残課題・注意点
+1. **実機検証は未実施**: ユーザー環境でのサインイン実測待ち。第 2 レグの ms-xal が code なしで受理され `session ended: accepted` が出ることを期待。
+2. **挙動変更は最小限**: 受理条件の緩和のみ。`WindowCloseRequested`、`NewWindowRequested`、`LaunchingExternalUriScheme`、UA 偽装、ポップアップ処理は不変。
+3. **ゲーム側の ms-xal パース不能**: ゲーム（XAL）が受け取った ms-xal URL を解釈できない場合はゲーム側エラーになるが、これは従来の「ブラウザ経路で ms-xal を受け取ったケース」と同一経路なので安全。
+
+## § 番号
+本報告は AGENT-COMMS/BOARD.md および SHARED/messages/ の最大 § より 1 以上上の **§799** とする。
