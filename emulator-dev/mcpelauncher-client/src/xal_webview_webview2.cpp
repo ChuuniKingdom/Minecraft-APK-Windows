@@ -254,6 +254,11 @@ struct SessionState {
         // The session that owns this pop-up.  It is weak, so the pop-up does
         // not keep the session alive; the session owns the pop-up.
         std::weak_ptr<SessionState> session;
+        // Set when the pop-up is closed by something other than the user: the
+        // page called window.close(), or the host could not host the webview.
+        // A close that the user started with the [X] button is not the page's
+        // doing.
+        bool closedByPageOrHost = false;
     };
     std::vector<std::shared_ptr<PopupHost>> popups;
 
@@ -628,6 +633,7 @@ struct WindowCloseRequestedHandler : ComHandlerBase<ICoreWebView2WindowCloseRequ
             // session keeps waiting for the redirect.
             auto host = findPopupByWebview(state, sender);
             if(host && host->hwnd) {
+                host->closedByPageOrHost = true;
                 PostMessageW(host->hwnd, WM_CLOSE, 0, 0);
             }
             return S_OK;
@@ -792,6 +798,12 @@ LRESULT CALLBACK embedPopupWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 owner = findPopupByHost(session, host);
             }
             if(session && owner) {
+                // If the close was not initiated by the page or the host (i.e.,
+                // the user clicked the [X] button), mark it as user-closed so
+                // the session ends silently without a warning dialog.
+                if(!host->closedByPageOrHost) {
+                    session->userClosed = true;
+                }
                 discardPopup(session, owner);
             } else {
                 if(host && host->controller) {
@@ -907,6 +919,7 @@ struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreW
             // WebView2 callback, and the controller must not be released while
             // the engine is still in it.
             if(host_->hwnd && IsWindow(host_->hwnd)) {
+                host_->closedByPageOrHost = true;
                 PostMessageW(host_->hwnd, WM_CLOSE, 0, 0);
             }
             deferral_->Complete();
@@ -920,6 +933,7 @@ struct PopupControllerCompletedHandler : ComHandlerBase<ICoreWebView2CreateCoreW
             // WebView2 callback, and the controller must not be released while
             // the engine is still in it.
             if(host_->hwnd && IsWindow(host_->hwnd)) {
+                host_->closedByPageOrHost = true;
                 PostMessageW(host_->hwnd, WM_CLOSE, 0, 0);
             }
             deferral_->Complete();
@@ -1481,17 +1495,25 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     // fallback any more; just inform the user and return empty.
     if(state->failed) {
         Log::warn("XalWebViewEmbed", "the embedded sign-in could not start");
+        MessageBoxW(nullptr,
+                    L"埋め込みサインインを開始できませんでした。\n\n"
+                    L"Failed to start the embedded sign-in.\n\n"
+                    L"WebView2 ランタイムがインストールされているか確認してください。\n"
+                    L"Please ensure the WebView2 runtime is installed.",
+                    L"Microsoft sign-in / Microsoft サインイン", MB_OK | MB_ICONERROR);
     } else if(state->userClosed) {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in window was closed without a redirect URL");
+        // User closed the window with [X] - no dialog, just log and return empty.
+        Log::info("XalWebViewEmbed", "the user closed the sign-in window without a redirect URL");
     } else {
+        // cancelled or noAcceptedRedirect - show a neutral warning without WebView2 runtime mention.
         Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL");
+        MessageBoxW(nullptr,
+                    L"埋め込みサインインが完了しませんでした。\n\n"
+                    L"The embedded sign-in did not complete.\n\n"
+                    L"もう一度お試しください。\n"
+                    L"Please try again.",
+                    L"Microsoft sign-in / Microsoft サインイン", MB_OK | MB_ICONWARNING);
     }
-    MessageBoxW(nullptr,
-                L"埋め込みサインインが完了しませんでした。\n\n"
-                L"The embedded sign-in did not complete.\n\n"
-                L"WebView2 ランタイムがインストールされているか確認してください。\n"
-                L"Please ensure the WebView2 runtime is installed.",
-                L"Microsoft sign-in / Microsoft サインイン", MB_OK | MB_ICONWARNING);
     return std::string();
 }
 
