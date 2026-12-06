@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-06 時点 — 最新は **`v1.0.2`**）
+### リリース（2026-12-06 時点 — 最新は **`v1.0.3`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.0.2`**（下の「現在の推奨」節に詳細。**2026-12-06 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.2
-> → asset **`minecraft-apk-windows-v1.0.2.zip`** をダウンロード
-> （直前の正規リリース **`v1.0.1`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.0.3`**（下の「現在の推奨」節に詳細。**2026-12-06 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
+> → asset **`minecraft-apk-windows-v1.0.3.zip`** をダウンロード
+> （直前の正規リリース **`v1.0.2`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -70,19 +70,19 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が
 > alpha1 の tag `49909b2` にはまだ存在しないためです）。
-> 上の 3 ステップは **`v1.0.2`（および `v1.0.1`）の初学者 zip** の使い方です（ZIP の中に
+> 上の 3 ステップは **`v1.0.3`（および `v1.0.2`・`v1.0.1`）の初学者 zip** の使い方です（ZIP の中に
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.0.2`**（2026-12-06 公開・正規リリース）
+#### 現在の推奨: **`v1.0.3`**（2026-12-06 公開・正規リリース）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.2
-> → asset **`minecraft-apk-windows-v1.0.2.zip`**
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
+> → asset **`minecraft-apk-windows-v1.0.3.zip`**
 > （公開済み・正規リリース。sha256 は GitHub Releases ページで確認可能）
 >
-> **直前の正規リリース**: `v1.0.1`（2026-12-06 公開）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.1
-> → asset **`minecraft-apk-windows-v1.0.1.zip`**
+> **直前の正規リリース**: `v1.0.2`（2026-12-06 公開）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.2
+> → asset **`minecraft-apk-windows-v1.0.2.zip`**
 > （GitHub Releases ページで sha256 確認可能）
 >
 > **α系列最新**: `v0.1.0-alpha18`（2026-12-05 公開）
@@ -131,13 +131,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | `v0.1.0-alpha18` | 2026-12-05 15:20 | **戻り URL 取りこぼし 3 件を修正**（§779 §780 §782）：メイン窓が自己終了してもポップアップが残っていれば継続／ポップアップ上限 4→16 ＋リトライ／inbox 絶対パス化。**画面は alpha14〜alpha17 と同一** | `d016fb4228f7afe4ce342c03035de97e74f00279bd60c438c5fadd370ee1dd29` |
 | **`v1.0.1`** | **2026-12-06** | **埋め込みサインインが自動完了**（§796 §798）：診断ログ＋失敗時ダイアログ追加／第2レグ目 ms-xal リダイレクト受理修正。v1.0.0（alpha18＋フォールバック刷新）の全機能を継承。実機で「完璧」確認済み（§801） | `d68c59e7505c53df074bf7fd6a9fbc090a5a05207b28a28e0967b87c2cb82a54` (exe: `00afb022d7ab46c0e190c06b3eb88fd0b846d9bee3452ea23cefc77b731d428f`) |
 | **`v1.0.2`** | **2026-12-06** | **ブラウザ fallback を廃止、埋め込み窓のみに一本化**（§803）：WebView2 必須化、ブラウザ fallback とそのダイアログ（T-SIGNIN-UI-001 刷新含む）を削除。xal_redirect.cpp（inbox 受付口）は埋め込み経路の一部として残す。v1.0.1 の全機能（診断ログ §796・第2レグ目 ms-xal 受理修正 §798・自動完了・alpha18 同等）を継承 | `9a207251e3edbf93721899ee4322da039f04a9beaf4387447cfbb9fe5f4ee0e1` (exe: `885d135914e4b7ba4e9c55a01de25a99db6fd7d96f02f93d8652662ea82e28eb`) |
+| **`v1.0.3`** | **2026-12-06** | **クラッシュハンドラ自身が落ちる問題を修正（issue #40 / §811）**：実行フォールト（`acc=8`）では命令バイトを読まないようにし、v1.0.2 まで `[crash]` 行がハンドラ内部のアドレス（`rip=mcpelauncher-client.exe+0x1e894f fault=0xe1 acc=0`）を表示していた問題を解消。次回の再発時は本当の落ち場所（`acc=8`）が出力される。v1.0.2 の全機能を継承 | `e96ec6898c8264dd5f48fd92a470176f246b82047a5c44192c965bc183813df1` (exe: `8fed6380b4779df2d31293c64e0c699e18267da1a36088c4a6168ff02a9ac26c`) |
 
-#### 未解決の既知の不具合（2026-12-05 時点）
+#### 未解決の既知の不具合（2026-12-06 時点）
 
 | issue | 優先度 | 内容 |
 |---|---|---|
 | [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`v0.1.0-alpha18` で修正済み**（§780：argv を UTF-8 正規化し、fake procfs を wide API で書き出し。日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測） |
-| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み。再発時は `[crash]` 行 1 行（`ripmod=` 付き）を貼ってください |
+| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み（§750）。v1.0.3 でクラッシュハンドラ自身の二次障害を修正（§811）：再発時は `[crash]` 行 1 行（`acc=8` の行）を貼ってください。根本原因（ゲームが 0xe1 へ飛ぶ理由）は次回のログ待ち |
 
 ※ issue [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32)（Xbox Live
 ユーザー無しでメインメニュー (A) が無効）は **§778 でクローズ済み**です。
@@ -146,11 +147,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - 起動時の**自動**オフライン誘導は **§782 で `launch.ps1 -Offline` / `-OfflineMenu`**
   として追加済み（`offline-menu.ps1`。サインイン済みなら通常起動）。**`v0.1.0-alpha18` に同梱済み**。
 
+- tag: **`v1.0.3`**— **正規リリース**（v1.0.2 + **クラッシュハンドラ自身が落ちる問題を修正（issue #40 / §811）**：実行フォールト（`acc=8`）では命令バイトを読まないようにし、v1.0.2 まで `[crash]` 行がハンドラ内部のアドレス（`rip=mcpelauncher-client.exe+0x1e894f fault=0xe1 acc=0`）を表示していた問題を解消。次回の再発時は本当の落ち場所（`acc=8`）が出力される。v1.0.2 の全機能を継承）。**公開済み (2026-12-06)**）
+  - asset: **`minecraft-apk-windows-v1.0.3.zip`**（GitHub Releases に配置済み）
+  - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.3
 - tag: **`v1.0.2`**— **正規リリース**（v1.0.1 + **ブラウザ fallback を廃止し埋め込み窓のみに一本化**（§803）：WebView2 必須化、ブラウザ fallback とそのダイアログ（T-SIGNIN-UI-001 刷新含む）を削除。xal_redirect.cpp（inbox 受付口）は埋め込み経路の一部として残す。v1.0.1 の全機能（診断ログ §796・第2レグ目 ms-xal 受理修正 §798・自動完了・alpha18 同等）を継承）。**公開済み (2026-12-06)**）
   - asset: **`minecraft-apk-windows-v1.0.2.zip`**（GitHub Releases に配置済み）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.2
 
-- tag: **`v1.0.1`**— **直前の正規リリース**（v1.0.0 + 埋め込みサインインの自動完了：診断ログ＋失敗時ダイアログ（§796）、第2レグ目 ms-xal リダイレクト受理修正（§798）。**公開済み (2026-12-06)**）
+- tag: **`v1.0.1`**— **正規リリース**（v1.0.0 + 埋め込みサインインの自動完了：診断ログ＋失敗時ダイアログ（§796）、第2レグ目 ms-xal リダイレクト受理修正（§798）。**公開済み (2026-12-06)**）
   - asset: **`minecraft-apk-windows-v1.0.1.zip`**（GitHub Releases に配置済み）
   - ダウンロード: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.1
 
