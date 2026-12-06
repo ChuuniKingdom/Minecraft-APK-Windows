@@ -4,7 +4,6 @@
 #ifdef XAL_WEBVIEW_USE_WEBVIEW2
 
 #include "xal_redirect.h"
-#include "xal_webview_win32.h"
 
 #include <log.h>
 #include <mcpelauncher/path_helper.h>
@@ -312,8 +311,8 @@ std::shared_ptr<SessionState::PopupHost> findPopupByHost(const std::shared_ptr<S
 // error).  The redirect prefix alone is not enough: the sign-in page itself
 // mentions the prefix in the redirect_uri of the authorize URL, and a page
 // that merely mentions it is not the answer.  Accepting such an address
-// would end the sign-in without a code - the same reason the system-browser
-// flow refuses it (see xal_webview_win32.cpp).
+// would end the sign-in without a code - the same reason the old system-browser
+// flow refused it.
 bool hasOAuthResult(const std::string& url) {
     static const char* keys[] = {"?code=", "&code=", "?error=", "&error=", "#code=", "#error="};
     for(const char* key : keys) {
@@ -1431,20 +1430,15 @@ bool XalWebViewWebview2::runtimeAvailable() {
 }
 
 std::string XalWebViewWebview2::show(std::string starturl, std::string endurlprefix) {
-    // The sign-in URL and the redirect prefix are kept here as well: the
-    // fallback to the system browser needs them after the embedded window has
-    // run (and they must not be moved away before that).
-    std::string browserUrl = starturl;
-    std::string browserPrefix = endurlprefix;
-
     if(!runtimeAvailable()) {
-        Log::warn("XalWebViewEmbed", "the WebView2 runtime is not installed - using the system browser flow");
-#if defined(XAL_WEBVIEW_USE_WIN32)
-        XalWebViewWindows fallback;
-        return fallback.show(browserUrl, browserPrefix);
-#else
+        Log::warn("XalWebViewEmbed", "the WebView2 runtime is not installed - the embedded sign-in cannot be used");
+        MessageBoxW(nullptr,
+                    L"Microsoft Edge WebView2 ランタイムが必要です。\n\n"
+                    L"The WebView2 runtime is required for sign-in.\n\n"
+                    L"インストールしてから再起動してください。\n"
+                    L"Please install it and restart the app.",
+                    L"Microsoft sign-in / Microsoft サインイン", MB_OK | MB_ICONERROR);
         return std::string();
-#endif
     }
 
     Log::info("XalWebViewEmbed", "opening the sign-in page inside the app (redirect prefix: %s)", endurlprefix.c_str());
@@ -1457,9 +1451,9 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
     std::future<std::string> finished = done.get_future();
     std::thread worker(runSignInSession, state, std::move(done));
 
-    // Blocks the calling (game) thread exactly like the system-browser dialog
-    // did; the sign-in itself runs on its own thread with a private message
-    // loop, so the game window's messages stay queued.
+    // Blocks the calling (game) thread; the sign-in itself runs on its own
+    // thread with a private message loop, so the game window's messages
+    // stay queued.
     std::string result = finished.get();
     worker.join();
 
@@ -1483,48 +1477,22 @@ std::string XalWebViewWebview2::show(std::string starturl, std::string endurlpre
         return result;
     }
 
-    // The embedded window did not return a redirect.  Without a way out the
-    // sign-in would end here, so the system-browser flow takes over - that is
-    // the flow that worked before the sign-in page was embedded, and it is
-    // the one the user can always finish.
+    // The embedded window did not return a redirect.  There is no browser
+    // fallback any more; just inform the user and return empty.
     if(state->failed) {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start - prompting to continue in browser");
-        int answer = MessageBoxW(nullptr,
-                                 L"埋め込みサインインが完了しませんでした。\n\n"
-                                 L"The embedded sign-in did not complete.\n\n"
-                                 L"ブラウザでサインインを続行しますか？\n"
-                                 L"Continue the sign-in in your default browser?",
-                                 L"Microsoft sign-in / Microsoft サインイン", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-        if(answer != IDYES) {
-            return std::string();
-        }
+        Log::warn("XalWebViewEmbed", "the embedded sign-in could not start");
     } else if(state->userClosed) {
         Log::warn("XalWebViewEmbed", "the embedded sign-in window was closed without a redirect URL");
-        int answer = MessageBoxW(nullptr,
-                                 L"The Microsoft sign-in did not finish.\n\n"
-                                 L"Continue the sign-in in your default browser?",
-                                 L"Microsoft sign-in", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-        if(answer != IDYES) {
-            return std::string();
-        }
     } else {
-        Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL - prompting to continue in browser");
-        int answer = MessageBoxW(nullptr,
-                                 L"埋め込みサインインが完了しませんでした。\n\n"
-                                 L"The embedded sign-in did not complete.\n\n"
-                                 L"ブラウザでサインインを続行しますか？\n"
-                                 L"Continue the sign-in in your default browser?",
-                                 L"Microsoft sign-in / Microsoft サインイン", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-        if(answer != IDYES) {
-            return std::string();
-        }
+        Log::warn("XalWebViewEmbed", "the embedded sign-in ended without a redirect URL");
     }
-#if defined(XAL_WEBVIEW_USE_WIN32)
-    XalWebViewWindows fallback;
-    return fallback.show(browserUrl, browserPrefix);
-#else
+    MessageBoxW(nullptr,
+                L"埋め込みサインインが完了しませんでした。\n\n"
+                L"The embedded sign-in did not complete.\n\n"
+                L"WebView2 ランタイムがインストールされているか確認してください。\n"
+                L"Please ensure the WebView2 runtime is installed.",
+                L"Microsoft sign-in / Microsoft サインイン", MB_OK | MB_ICONWARNING);
     return std::string();
-#endif
 }
 
 #else  // !XAL_WEBVIEW_USE_WEBVIEW2
