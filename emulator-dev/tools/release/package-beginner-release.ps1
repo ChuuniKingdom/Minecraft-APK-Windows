@@ -119,14 +119,14 @@ try {
     # window loads it at run time with LoadLibraryW (the MSVC static import
     # library cannot be linked into this MinGW build), so the closure
     # collector above never sees it.  Without the DLL next to the exe the
-    # sign-in page falls back to the system browser.
+    # in-app sign-in window cannot start.
     $webview2Loader = Join-Path $BuildDir 'WebView2Loader.dll'
     if (Test-Path $webview2Loader) {
         Copy-Item $webview2Loader (Join-Path $stage 'WebView2Loader.dll')
         [void]$dllList.Add('WebView2Loader.dll')
         Write-Host 'added WebView2Loader.dll (in-app sign-in window)'
     } else {
-        Write-Warning 'WebView2Loader.dll not in build dir (sign-in falls back to the browser)'
+        Write-Warning 'WebView2Loader.dll not in build dir (the in-app sign-in window cannot start)'
     }
 
     $patchTool = Join-Path $BuildDir 'mcpelauncher-pe-stack-patch.exe'
