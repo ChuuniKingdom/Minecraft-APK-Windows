@@ -132,12 +132,10 @@
     **alpha9 で修正しました**（`random_device failed to open /dev/urandom` /
     終了コード 134）。alpha9 に更新してください。
 
-  - ※ WebView2 ランタイムが入っていない PC では、サインインのときだけ自動で
-    **ブラウザ方式**（規定のブラウザ + URL 取り込みダイアログ）に切り替わります。
-    この方式でも URL はダイアログが自動で取り込みます。ごくまれに自動で
-    取り込めないときは、ブラウザのアドレス欄の URL 全文をコピーして
-    ダイアログに貼り付けてください（`state` を含む **URL 全体**が必要です。
-    `code` だけの URL は「Error Code: Pufferfish」で拒否されます）。
+  - ⚠ **WebView2 ランタイムが必要です**（Windows 10/11 なら標準で入っています。
+    入っていない場合は Windows Update または https://developer.microsoft.com/microsoft-edge/webview2/ から
+    「Evergreen Bootstrapper」をダウンロードしてインストールしてください）。
+    WebView2 がない環境ではサインイン機能は利用できません（オフラインプレイは可能です）。
 
   - サインイン時に「RST timestamp … is -32399 s away from the host clock」と
     出る場合は、**PC の時計がずれています**。Windows の時刻同期
@@ -202,7 +200,8 @@
         このパッケージは非公式のファンプロジェクトで、コード署名していません。
   - 「DLL が見つかりません」というエラーが出る
       → zip の解凍漏れの可能性があります。zip をすべて解凍してから起動してください。
-  - サインインを押してもブラウザも開かず、そのまま失敗する
+  - サインインを押してもアプリ内のウィンドウが開かず、そのまま失敗する
+      → WebView2 ランタイムがインストールされているか確認してください。
       → exe の隣に `cacert.pem` があるか確認してください（zip の解凍漏れの
         可能性）。無いと https 通信がすべて失敗します。
   - 「mcpelauncher-client.exe」を直接ダブルクリックしていないか
