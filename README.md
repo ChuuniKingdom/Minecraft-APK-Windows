@@ -29,7 +29,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest の進行 | ✅ **main menu 到達**（2026-12-02）— loading 39% で停止しなくなった。39% 直後に guest が exit 134 で死ぬ自己和が 2 つ: **(a) port の `api_setjmp` が guest の 88-byte bionic `jmp_buf` へ 104 bytes を書いて stack canary（`env+96` = `[rbp-0x30]`）を 0 で潰していた**（guest 自身の `__stack_chk_fail` → fortify abort。libpng の PNG 書き込み関数 `libminecraftpe.so+0x13217c20` が該当。commit `7bdba5a` で修正）+ **(b) port 側 fake-JNI の `JMethodID::STATIC` flag 欠落と store listener の未チェック呼び出し**（shared tree の 59 件 + null guard 入りで解消）。実測: acceptance harness `acc-cinder-setjmp-fix.*` / `acc-argus-rel-v001.*` で **A1-A6 全て PASS**、画面は Minecraft の main menu。**release `v0.1.0-alpha1` として公開済み**。**同じ内容が `origin/main`（`03f9f34`）に着地**し、packaged asset を再検証した **`v0.1.0-alpha3`** として公開（下記「リリース」節） |
 | CoHTML license 検証 | ✅ **解決** — **port 側の JNI 登録漏れ**が真因で commit `f70ec8c` で修正。NIMBUS acc16 で **A6 = PASS**、`nullDeref` = **0 件**（前: license error 1 / null 参照で終端） |
 | Xbox Live (XAL) 初期化 | ✅ **解決** — guest の `XalInitialize` を in-place で stub し、`Xal::Exception` による abort を解消（NIMBUS acc12: guest abort 0 件）。**2026-12-03 に既定を反転** — `MCPELAUNCHER_XBL_GUEST_XAL` 未設定または `=1` では **stub せず guest 自身の XAL スタックを初期化**します（MSA エラーコードも upstream 値に統一） |
-| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ システムブラウザ起動 → 「Microsoft sign-in」ダイアログ → redirect URL を `urlOperationSucceeded` で guest へ返す。**`v0.1.0-alpha7` 以降はブラウザのリダイレクトが protocol handler 経由で自動で戻る（コピペ不要）**。**出荷 zip の release 配置でも全段実測**（`arg-proto-rel7` / §57: https 52 件すべて `ret=0`、`ret=77` 0 件、exit 0）。**2026-12-05 完了**: ユーザーが `v0.1.0-alpha17` を自分の PC で実行し、**本物の MSA ログインで MSA/XSTS トークンを取得 → The Hive 3PP に参加**（`recentlyPlayed` に `{"displayName":"The Hive 3PP"}`）まで確認済み（§769 / §773 で証拠の有効性を再確認）。サインインはアプリ内ウィンドウで完結し URL のコピペは不要（§120 §757 §758 §761 §762）。**残*: データ dir のパスが非 ASCII の場合のみ起動時に guest が abort する既知の P1 不具合（issue #42） |
+| Microsoft サインイン（Sign in ボタン） | ✅ **port 側チェーンは実測済み**（2026-12-03）— `Sign in` → sisu 200（694 B `MsaOauthRedirect`）→ **アプリ内の埋め込み WebView2 ウィンドウが開き、Microsoft sign-in ページを表示** → redirect URL を `urlOperationSucceeded` で guest へ返す。**`v1.0.2` 以降はブラウザを一切開かず、埋め込み窓で自動受理・自動完了**（URL コピペ不要）。**出荷 zip の release 配置でも全段実測**（`arg-proto-rel7` / §57: https 52 件すべて `ret=0`、`ret=77` 0 件、exit 0）。**2026-12-05 完了**: ユーザーが `v0.1.0-alpha17` を自分の PC で実行し、**本物の MSA ログインで MSA/XSTS トークンを取得 → The Hive 3PP に参加**（`recentlyPlayed` に `{"displayName":"The Hive 3PP"}`）まで確認済み（§769 / §773 で証拠の有効性を再確認）。サインインはアプリ内ウィンドウで完結し URL のコピペは不要（§120 §757 §758 §761 §762）。**残*: データ dir のパスが非 ASCII の場合のみ起動時に guest が abort する既知の P1 不具合（issue #42） |
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
@@ -1032,7 +1032,7 @@ RST timestamp 2026-12-02T12:20:14Z is -32399 s away from the host clock - the pr
 port 側のチェーンは、ブラウザ leg まで実測で確認済みです。
 
 実測したログの流れ（alpha6: `acc-arg-alpha6-asset2` / 出荷 zip 展開後の `acc-paste-paste-alpha6-zip`、
-alpha7: 出荷 zip 展開後の `arg-proto-rel7` / §57）:
+alpha7: 出荷 zip 展開後の `arg-proto-rel7` / §57）**— これは alpha6/alpha7 時代の実測で、v1.0.2 ではブラウザを開かず埋め込み窓が自動受理する**：
 
 ```
 [CorePatches] Guest XalInitialize is NOT stubbed - the guest will initialise its own XAL stack
@@ -1059,21 +1059,12 @@ Sign in を押す → sisu https://sisu.xboxlive.com/authenticate が 200（694 
      （この操作で `options.txt` の `has_dismissed_new_player_flow` が 1 になります）
    - **main menu「Play / Settings / Realms / Marketplace」（画面左下に白い Sign in）**:
      左下の **「Sign in」** を押す
-2. 自動でブラウザが開くので、そこで Microsoft アカウントにログインする
+2. **アプリ内の埋め込みウィンドウが開き、そこで Microsoft アカウントにログインする**
    （同意画面が出たら「続行」）
-   ※ Chromium などのブラウザは外部プロトコルの起動時に確認を出すので、
-   **「このアプリを開きますか?」の「はい」を 1 回押す**必要があります
-   （押さないとブラウザのアドレスバーに止まったままです）
-3. ブラウザが `ms-xal-0000000048183522://auth?code=...&state=...` に戻そうとしたら、
-   **alpha7 以降はそのまま OK**（ダイアログが自動で受理して閉じます。コピペは不要）
-4. 自動で取り込まれなかった場合だけ、アドレス欄の **URL 全体**をコピーして、
-   表示されるダイアログに貼り付け **OK** を押す
-   （ダイアログがクリップボードから URL を自動で見つけることがあります）
+3. **「始めましょう」を押すと、そのまま自動でサインインが完了します**
+   （埋め込みウィンドウ内で redirect URL を自動受理し、閉じてゲームに戻ります。コピペは一切不要です）
+4. 受理できなかった場合は「埋め込みサインインが完了しませんでした」と表示されて終了します
 
-- `code` の無い URL（`ms-xal-...://auth?state=...`）だと guest が state を検証して棄却し、
-  token 交換に進みません。**`state` を含む URL 全体**を貼り付けてください。
-- 貼り付けた URL が形式違いだと `Pasted text does not look like the expected URL` と表示されます。
-  ブラウザのアドレス欄からコピーし直してください。
 - ブラウザが開く前にサインインが止まる場合は、**exe の隣に `cacert.pem` があるか**を確認してください。
   `v0.1.0-alpha6` 以降の zip には同梱されていますが、`cacert.pem` がない配置では
   https リクエストがすべて `ret=77 / Problem with the SSL CA cert` で失敗し、
