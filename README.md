@@ -87,6 +87,33 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 「配布ワールド・アドオンの入れ方」を参照（実装: `emulator-dev/tools/release/pack-importer.ps1`、
 自己テスト: `pack-importer-selftest.ps1` 24 checks）。
 
+#### 自動更新（新しいリリースの検知と `はい/いいえ` 更新）
+
+`Minecraft-Windows.bat` 起動時に GitHub の最新リリースをチェックし、現在より
+新しいバージョンが公開されていれば
+
+```
+新しいリリースがあります: v1.0.6 -> v1.0.7
+更新しますか？ [はい/いいえ]
+```
+
+と聞きます（issue #44）。**`はい`**（空入力 / `y` も可）で最新版をダウンロードして
+ランチャー本体を差し替え、終わると自動で再起動します。**`いいえ`** でそのまま起動。
+オフライン・タイムアウト（5 秒）・API 失敗のときは黙ってそのまま起動します。
+
+- **保持されるもの**: ワールド・設定（`data\`）、APK（`apk\`）、展開済みゲーム（`game\`）、
+  `mods\` フォルダ、`backup\`。差し替わるのはランチャー本体（exe・DLL・スクリプト）だけ
+- **ロールバック**: 更新直前のランチャーは `backup\prev-release\` に保存されます。
+  `launch.ps1 -RollbackRelease` で戻せます
+- **止めたいとき**: `updater.ps1` を削除（または `-NoUpdate` パラメータ / 環境変数
+  `MCPELAUNCHER_NOUPDATE=1`）
+- **バージョンの記録**: zip 内の `release-version.txt`（更新後に書き換わる。無い場合は
+  updater 同梱開始バージョンを基準にする）
+
+実装: `emulator-dev/tools/release/updater.ps1`（`launch.ps1` の step 6.4 フック /
+`-ReleaseVersion` 付き `package-beginner-release.ps1` で同梱）、
+自己テスト: `updater-selftest.ps1` 41 checks（オフライン / canned JSON で実ネットワーク不要）。
+
 > ⚠️ **公開済みの alpha1 / alpha3 の asset は「開発者向け」です。** 中身は
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が

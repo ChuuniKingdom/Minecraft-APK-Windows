@@ -31,6 +31,8 @@
 #   -OfflineMenu like -Offline but only rewrites the flag (worlds stay put)
 #   -NoOfflineMenu  disables the automatic offline-route adjustment
 #   (env MCPELAUNCHER_OFFLINE_MENU = auto (default) | flag | force | never)
+#   -NoUpdate       skip the new-release check (issue #44)
+#   -RollbackRelease  restore the launcher files saved by the last update
 
 param(
     [switch]$NoLaunch,
@@ -43,7 +45,9 @@ param(
     [switch]$Reinstall,
     [switch]$Offline,
     [switch]$OfflineMenu,
-    [switch]$NoOfflineMenu
+    [switch]$NoOfflineMenu,
+    [switch]$NoUpdate,
+    [switch]$RollbackRelease
 )
 
 # test/CI hook: MCPELAUNCHER_NOGAME=1 behaves like -NoLaunch (extract+validate only)
@@ -64,6 +68,23 @@ Set-Location $root
 $exe = Join-Path $root 'mcpelauncher-client.exe'
 if (-not (Test-Path $exe)) {
     Fail "mcpelauncher-client.exe が見つかりません。zip をすべて解凍してから起動してください（解凍せず zip 内で実行していませんか）。"
+}
+
+# ---- -RollbackRelease: put back the launcher files of the previous release --
+# Runs before the runtime completeness check ON PURPOSE: a half-applied update
+# can be missing DLLs, and this switch is the way out of that state.
+if ($RollbackRelease) {
+    $updaterLib = Join-Path $root 'updater.ps1'
+    if (Test-Path $updaterLib) {
+        . $updaterLib
+        $null = Invoke-ReleaseRollback -Root $root
+        Write-Host ''
+        Write-Host 'Minecraft-Windows.bat をもう一度実行してください。'
+    } else {
+        Write-Host 'updater.ps1 が見つかりません（このバージョンにはリリースのロールバックがありません）。'
+    }
+    Read-Host 'Enter キーで閉じます'
+    exit 0
 }
 
 # ---- 0. runtime completeness ---------------------------------------------
@@ -299,6 +320,30 @@ if (-not (Test-Path (Join-Path $gameDir 'lib\x86_64\libminecraftpe.so'))) {
 if ($NoLaunch) {
     Write-Host '検証 OK（-NoLaunch のためゲームは起動しません）。'
     exit 0
+}
+
+# ---- 6.4 release update check (issue #44) ------------------------------------
+# GitHub の最新リリースが今より新しければ「更新しますか？ [はい/いいえ]」と聞き、
+# はいならランチャー本体（exe・DLL・スクリプト）だけを差し替える。
+# ワールド・設定（data/）、APK（apk/）、展開済みゲーム（game/）、mods は触らない。
+# オフラインや取得失敗のときは黙ってそのまま起動する。更新後は新しい
+# launch.ps1 で立ち上げ直す（新しいスクリプトを全部読み直すため）。
+if (-not $NoUpdate -and $env:MCPELAUNCHER_NOUPDATE -ne '1') {
+    $updaterLib = Join-Path $root 'updater.ps1'
+    if (Test-Path $updaterLib) {
+        . $updaterLib
+        $upd = Update-CheckAndPrompt -Root $root
+        if ($upd.Updated) {
+            Write-Host ''
+            Write-Host '更新後のバージョンで起動し直します...'
+            $pass = @{}
+            foreach ($k in $PSBoundParameters.Keys) {
+                if ($k -ne 'NoUpdate') { $pass[$k] = $PSBoundParameters[$k] }
+            }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path @pass
+            exit $LASTEXITCODE
+        }
+    }
 }
 
 # ---- 6.5 offline route (issue #32) ------------------------------------------

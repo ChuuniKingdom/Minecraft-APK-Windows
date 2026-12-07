@@ -26,7 +26,8 @@ param(
     [switch]$KeepStage,
     [switch]$NoStrip,
     [string]$Clang64Bin = 'C:\msys64\clang64\bin',
-    [string]$NimbusDir = ''   # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
+    [string]$NimbusDir = '',  # tools/nimbus/release (THIRD-PARTY-NOTICES / setup-game-data / dllclosure)
+    [string]$ReleaseVersion = ''  # e.g. '1.0.6': written to release-version.txt for the auto-updater
 )
 
 $ErrorActionPreference = 'Stop'
@@ -181,6 +182,21 @@ try {
                  'unregister-pack-handler.bat') {
         $src = Join-Path $here $f
         if (Test-Path $src) { Copy-Item $src $stage } else { Write-Warning "pack importer file missing: $src" }
+    }
+
+    # self-updater (issue #44): launch.ps1 dot-sources updater.ps1 before the
+    # launch to offer "更新しますか [はい/いいえ]" when a newer release exists.
+    # -ReleaseVersion stamps the version so the updater knows what is installed
+    # (without the stamp it falls back to the version this script first shipped in).
+    $updater = Join-Path $here 'updater.ps1'
+    if (Test-Path $updater) {
+        Copy-Item $updater $stage
+        if ($ReleaseVersion) {
+            Set-Content -Path (Join-Path $stage 'release-version.txt') -Encoding ascii -Value $ReleaseVersion
+            Write-Host ("release-version.txt: " + $ReleaseVersion)
+        }
+    } else {
+        Write-Warning 'updater.ps1 missing: launch.ps1 will skip the release update check'
     }
     $modsDir = Join-Path $stage 'mods'
     New-Item -ItemType Directory -Force $modsDir | Out-Null
