@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-07 時点 — 最新は **`v1.0.6`**）
+### リリース（2026-12-07 時点 — 最新は **`v1.0.7`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.0.6`**（下の「現在の推奨」節に詳細。**2026-12-07 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.6
-> → asset **`minecraft-apk-windows-v1.0.6.zip`** をダウンロード
-> （直前の正規リリース **`v1.0.5`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.0.7`**（下の「現在の推奨」節に詳細。**2026-12-07 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
+> → asset **`minecraft-apk-windows-v1.0.7.zip`** をダウンロード
+> （直前の正規リリース **`v1.0.6`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -126,16 +126,19 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.0.6`**（2026-12-07 公開・正規リリース — 自動更新対応）
+#### 現在の推奨: **`v1.0.7`**（2026-12-07 公開・正規リリース — 自動更新対応）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.6
-> → asset **`minecraft-apk-windows-v1.0.6.zip`**（9,819,971 B / 46 エントリ /
-> zip sha256 `61113a0892c60ebd58448bded06759731feef43416bd521c21afd6b8f7b4055a`、
-> exe sha256 `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`（v1.0.4 / v1.0.5 と同一））
-> 公開済み・API 再取得で sha 一致確認済み。**この版から起動時の自動更新が効きます**
-> （新しいリリースが出ると「更新しますか？ [はい/いいえ]」で聞いて更新。上の「自動更新」節参照）
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
+> → asset **`minecraft-apk-windows-v1.0.7.zip`**（9,823,775 B / 46 エントリ /
+> zip sha256 `04b5b3cfd6797f4cfd0c929e26c11c86e779da01776ab5336e3085b1595f5fbf`、
+> exe sha256 `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`（v1.0.4 以降同一））
+> 公開済み・publish 往復で sha 一致確認済み。**mods の同名上書き → 自動更新、
+> 消したファイル → マーカー掃引で確実にアンインストール（issue #45 / §818）**
+> （v1.0.6 ユーザーは起動時に「更新しますか？」で更新可能。上の「自動更新」節参照）
 >
-> **直前の正規リリース**: `v1.0.5`（2026-12-07 公開）
+> **直前の正規リリース**: `v1.0.6`（2026-12-07 公開）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.6
+> → asset **`minecraft-apk-windows-v1.0.6.zip`**（9,819,971 B / 46 エントリ /
 > https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.5
 > → asset **`minecraft-apk-windows-v1.0.5.zip`**（9,814,061 B / 44 エントリ /
 > zip sha256 `ed94afa2bdcdb146211a4ad97279710c88cbbdc4dfca324a314a682306dc45bd`）
@@ -178,6 +181,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.0.7`** | **2026-12-07** | **mods 上書き自動更新 + 確実なアンインストール（issue #45 / §818）**：同名ファイルの入れ替えを sha256 判定して自動更新、各インストール先の `.mcpe-import-meta.json` マーカー掃引で状態ファイル喪失後も削除が機能、state 自己修復・手動コピー統合。8.3 短パスでの自滅修正。ゲーム本体（exe）は v1.0.4 以降同一 | `04b5b3cfd6797f4cfd0c929e26c11c86e779da01776ab5336e3085b1595f5fbf` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | **`v1.0.6`** | **2026-12-07** | **自動更新（issue #44 / §816）**：起動時に GitHub の最新リリースをチェックし、新しいバージョンがあれば「更新しますか？ [はい/いいえ]」で更新。**はい**でランチャー本体を差し替え（ワールド・設定・APK・mods・backup は保持）、終わったら自動再起動。オフライン時は黙って起動。ロールバックは `launch.ps1 -RollbackRelease`（`backup\prev-release\`）。停止は updater.ps1 削除。ゲーム本体（exe）は v1.0.4 / v1.0.5 と同一 | `61113a0892c60ebd58448bded06759731feef43416bd521c21afd6b8f7b4055a` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | **`v1.0.5`** | **2026-12-07** | **配布ワールド・アドオンの自動取り込み（issue #43 / §814）**：zip 展開先の **`mods` フォルダ**に `.mcworld` / `.mctemplate` / `.mcpack` / `.mcaddon` を入れて起動すると、起動前に自動取り込み。前からあったファイルは無変更（冪等）、前回から消えたファイルは**自動アンインストール**（対応付けは `data\pack-imports.json`、削除先は `games\com.mojang` 配下に限定）。**ダブルクリック対応**（`register-pack-handler.bat` で HKCU 関連付け・管理者権限不要）。ゲーム本体（exe）は v1.0.4 と同一 | `ed94afa2bdcdb146211a4ad97279710c88cbbdc4dfca324a314a682306dc45bd` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | `v0.1.0-alpha13` | 2026-12-04 19:43 | `setsockopt`/`getsockopt` の定数翻訳を修正 → **The Hive などの外部サーバーへの参加が通る**（§110）。`setup-firewall.bat` / `run-with-nettrace.bat` を同梱 | `d43b908d8b8a850a1868e0fd3463778fc1a6df7b254806397b7e322aeb854f5e` |
