@@ -319,6 +319,19 @@ if (Test-Path $offlineMenuLib) {
     Write-Warning 'offline-menu.ps1 が見つかりません（offline route の自動調整はスキップします）。zip をすべて解凍してください。'
 }
 
+# ---- 6.6 pack imports (mods folder, issue #43) ------------------------------
+# mods フォルダに入れた .mcworld / .mctemplate / .mcpack / .mcaddon を
+# 起動前に自動で取り込みます。前回から消えたファイルは自動で
+# アンインストール、前からあったファイルは何もしません（issue #43）。
+$packImporter = Join-Path $root 'pack-importer.ps1'
+if (Test-Path $packImporter) {
+    . $packImporter
+    $null = Import-Packs -DataDir $dataDir -ImportsDir (Join-Path $root 'mods')
+} else {
+    # a partial unzip must not block the game itself
+    Write-Warning 'pack-importer.ps1 が見つかりません（mods フォルダの自動取り込みはスキップします）。'
+}
+
 # ---- 7. launch -------------------------------------------------------------
 # 実測済みの省 CPU 設定（guest の select spin を抑える。無くても動作する）。
 $env:MCPELAUNCHER_POLL_REAL = '3'

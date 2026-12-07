@@ -180,6 +180,51 @@
     `-NoOfflineMenu` を付けてください。
 
 
+【配布ワールド・アドオンの入れ方（.mcworld / .mcpack / .mcaddon）】
+
+  配布されているワールドやアドオンは、次の 2 とおりの入れ方ができます。
+
+  ■ 方法 1: mods フォルダに入れるだけ（かんたん・おすすめ）
+
+      1. 解凍したフォルダの「mods」フォルダに、ダウンロードした
+         .mcworld / .mcpack / .mcaddon を入れる
+      2. 「Minecraft-Windows.bat」を起動する
+      3. 起動前に自動で取り込み（インストール）されます
+
+    規則は 3 つだけです:
+      - 新しく入れたファイル     -> 自動でインストールします
+      - 前からあったファイル     -> 何も変わりません
+      - 前にあって消したファイル -> 自動でアンインストールします
+        （mods から削除すると、ゲーム内のワールド一覧などからも消えます）
+
+    ※ mods フォルダに入れたファイル自体は消さないでください
+      （消すとインストールした内容もまとめて消えます）。
+
+  ■ 方法 2: ダブルクリックで取り込む（登録が必要・1 回だけ）
+
+      1. 解凍したフォルダの「register-pack-handler.bat」をダブルクリックする
+         （管理者権限は不要です。解除するときは
+          「unregister-pack-handler.bat」を使います）
+      2. これ以降、.mcworld / .mcpack / .mcaddon をダブルクリックすると、
+         このフォルダの mods に取り込まれます
+         （取り込み後に「ゲームを起動しますか？」と聞かれます）
+
+
+  【手動で入れたいとき（上級者向け）】
+
+    - ワールド: .mcworld の中身は zip です。拡張子を .zip に変えて解凍し、
+      中身のフォルダ（level.dat が直に入っているもの）を
+      data\games\com.mojang\minecraftWorlds\ にコピーします
+    - リソースパック: 解凍して manifest.json が直に入っているフォルダを
+      data\games\com.mojang\resource_packs\ にコピーします
+    - ビヘイビアパック: 同様に data\games\com.mojang\behavior_packs\ に
+      コピーします（有効化はゲーム内のワールド設定から）
+    - .mcaddon は中身に複数のパックが入っています。それぞれ種類に応じて
+      分けて入れてください
+    - 取り込み状態は data\pack-imports.json に記録されます
+      （このファイルを消すと、mods に入れたままのファイルが
+       再取り込みされます）
+
 【マルチプレイ（外部サーバーに接続）について】
 
   - alpha11 で「Multiplayer Connection Failed / Search help.minecraft.net

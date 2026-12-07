@@ -66,6 +66,27 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 - この形の zip は `emulator-dev/tools/release/package-beginner-release.ps1` で作れます
   （exe の strip と同梱物の検算込み）。
 
+#### 配布ワールド・アドオンの入れ方（`mods` フォルダ・ダブルクリック対応）
+
+配布されているワールド / アドオン（`.mcworld` / `.mctemplate` / `.mcpack` / `.mcaddon`）は、
+**zip 展開先の `mods` フォルダに入れてゲームを起動するだけ**で取り込まれます
+（起動前に `launch.ps1` が自動処理。issue #43）:
+
+- 新しく入れたファイル → `data\games\com.mojang\` 配下（`minecraftWorlds` / `resource_packs` /
+  `behavior_packs` / `skin_packs` / `world_templates`）へ自動展開
+- 前回もあったファイル → 何もしない（冪等）
+- 前回から消えたファイル → 自動アンインストール（取り込んだフォルダを削除。
+  対応付けは `data\pack-imports.json` に記録。削除先は `games\com.mojang` 配下に限定していて、
+  そこ以外のパスは拒否します）
+
+`.mcworld` 等を**ダブルクリック**で取り込みたい場合は、同梱の
+`register-pack-handler.bat` を 1 回実行してください（HKCU にユーザー単位の
+関連付けを登録・管理者権限不要。`unregister-pack-handler.bat` で解除）。
+ダブルクリックすると `mods` に取り込み、ゲームを起動するか確認します。
+手順の詳細は zip 同梱の `README-はじめにお読みください.txt` の
+「配布ワールド・アドオンの入れ方」を参照（実装: `emulator-dev/tools/release/pack-importer.ps1`、
+自己テスト: `pack-importer-selftest.ps1` 24 checks）。
+
 > ⚠️ **公開済みの alpha1 / alpha3 の asset は「開発者向け」です。** 中身は
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
 > 動く `Minecraft-Windows.bat` は **含まれていません**（`emulator-dev/tools/release/` が

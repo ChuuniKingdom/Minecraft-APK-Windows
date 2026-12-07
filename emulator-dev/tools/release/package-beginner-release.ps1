@@ -173,6 +173,31 @@ try {
         Write-Warning 'offline-menu.ps1 missing: launch.ps1 will skip the automatic offline-route adjustment'
     }
 
+    # pack importer (issue #43): the mods/ folder auto-import + the
+    # double-click association.  launch.ps1 dot-sources pack-importer.ps1
+    # before starting the game; the register bat writes the HKCU keys.
+    foreach ($f in 'pack-importer.ps1', 'pack-import-onclick.ps1',
+                 'register-pack-handler.ps1', 'register-pack-handler.bat',
+                 'unregister-pack-handler.bat') {
+        $src = Join-Path $here $f
+        if (Test-Path $src) { Copy-Item $src $stage } else { Write-Warning "pack importer file missing: $src" }
+    }
+    $modsDir = Join-Path $stage 'mods'
+    New-Item -ItemType Directory -Force $modsDir | Out-Null
+    Set-Content -Path (Join-Path $modsDir 'README-ここにワールドやアドオンを入れてください.txt') -Encoding utf8 -Value @'
+このフォルダに、配布されているワールドやアドオンを入れておくと、
+次に「Minecraft-Windows.bat」を起動したときに自動で取り込み（インストール）されます。
+
+  対応ファイル:  .mcworld  .mctemplate  .mcpack  .mcaddon
+
+  - 新しく入れたファイル  -> 自動でインストールします
+  - 前からあったファイル  -> 何も変わりません
+  - 前にあって消したファイル -> 自動でアンインストールします
+
+詳しくは同梱の「README-はじめにお読みください.txt」の
+「配布ワールド・アドオンの入れ方」をお読みください。
+'@
+
     # The release notes travel with the zip as well, so a beginner who only
     # has the extracted folder can still read what changed and what to do
     # when a button is missing.  UTF-8 with BOM so that the Windows notepad
