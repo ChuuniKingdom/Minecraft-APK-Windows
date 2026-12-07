@@ -23,10 +23,15 @@
   `prerelease=false` に修正済み（§816 ではスクリプト外で作っていたため発生しなかった。
   次回から `--no-prerelease` 相当を確認すること）
 - https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
-- **実経路 E2E**: v1.0.6 ツリー（ユーザーデータ入り）→ 実 GitHub 検知 → 実ダウンロード →
-  オーバーレイ → exe sha 不変・ユーザー APK / ワールド / mods 保持・`backup\prev-release` に
-  旧 1.0.6 記録・新 pack-importer 到着（※ 初回実行は `/releases/latest` が v1.0.6 を返して
-  未更新で終了 → PATCH 後の再実行で確認。結果は次の更新で追記）
+- **実経路 E2E 成功**: v1.0.6 ツリー（ユーザーデータ入り）→ 実 API 記録で検知 →
+  **実公開 asset を実ダウンロード** → オーバーレイ → ツリー実測で確認:
+  `release-version.txt=v1.0.7`（tag 表記。`Get-InstalledReleaseVersion` が v を除去するので
+  次回検知も正常）/ exe sha `757ec367…` 不変 / ユーザー APK・ワールド・mods 保持 /
+  `backup\prev-release` に旧 1.0.6 記録 / 新 pack-importer 到着 / `.update-tmp` クリーン /
+  **2 回目の実行はプロンプト無し（冪等）**
+  （※ 初回実行は `/releases/latest` が PATCH 後も数分 v1.0.6 を返して未更新で終了 →
+  `GET /releases/tags/v1.0.7`（実データ）を `-ResponseJson` に渡す実経路テストで確認。
+  ダウンロード URL は実物。plain 実行の検知は latest エンドポイントのキャッシュ切り替え後）
 - `README.md`（リポジトリ表紙）: 推奨を v1.0.7 に更新（ダウンロード先・sha・版数表 v1.0.7 行）
 
 ### この zip の意味
@@ -37,7 +42,6 @@
 
 ## 次にやること
 
-- `/releases/latest` のキャッシュが v1.0.7 に切り替わったら実経路 E2E の結果を追記
 - ユーザー実機での確認（Downloads の v1.0.2 は未変更のまま触っていない）
 
 ## 詰まっている点
