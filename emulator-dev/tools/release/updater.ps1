@@ -3,7 +3,9 @@
 #   launch.ps1 calls Update-CheckAndPrompt before starting the game:
 #     1. read the installed version (release-version.txt, else the version
 #        this script first shipped in)
-#     2. ask GitHub for the latest release (5 s timeout, silent on failure)
+#     2. ask GitHub for the latest release (10 s timeout, silent on failure;
+#        the releases list is checked first so a lagging /releases/latest
+#        pointer cannot hide a new release)
 #     3. if it is newer: show the versions and prompt 更新しますか [はい/いいえ]
 #     4. はい -> download the release zip, validate, back up the launcher
 #        files, overlay them onto the install root
@@ -70,7 +72,36 @@ function Get-InstalledReleaseVersion([string]$Root) {
 # ---- GitHub query -----------------------------------------------------------
 
 # Returns TagName / ZipUrl / ReleaseName, or $null when the check failed.
-# -ResponseJson is the test hook: parse a canned API response instead of the net.
+# -ResponseJson is the test hook: parse a canned API response instead of the
+# net (a single release object, or the array that GET /releases returns).
+function Convert-UpdateRelease([object]$Rel) {
+    if (-not $Rel -or -not $Rel.tag_name) { return $null }
+    if ($Rel.draft -or $Rel.prerelease) { return $null }
+    $zipUrl = ''
+    foreach ($a in @($Rel.assets)) {
+        if ($a.name -like '*.zip') {
+            if ($a.name -match [regex]::Escape([string]$Rel.tag_name) -or -not $zipUrl) { $zipUrl = $a.browser_download_url }
+            if ($zipUrl -and $a.name -match [regex]::Escape([string]$Rel.tag_name)) { break }
+        }
+    }
+    if (-not $zipUrl) { return $null }
+    return [pscustomobject]@{
+        TagName     = [string]$Rel.tag_name
+        ZipUrl      = $zipUrl
+        ReleaseName = [string]$Rel.name
+    }
+}
+
+function Select-NewestUpdateRelease([object[]]$Rels) {
+    $cands = @($Rels | ForEach-Object { Convert-UpdateRelease $_ } | Where-Object { $_ })
+    if ($cands.Count -eq 0) { return $null }
+    $best = $cands[0]
+    foreach ($c in @($cands | Select-Object -Skip 1)) {
+        if (Test-IsNewerVersion $c.TagName $best.TagName) { $best = $c }
+    }
+    return $best
+}
+
 function Get-LatestRelease {
     [CmdletBinding()]
     param(
@@ -78,30 +109,31 @@ function Get-LatestRelease {
     )
     try {
         if ($ResponseJson) {
-            $rel = $ResponseJson | ConvertFrom-Json
-        } else {
-            $old = [Net.ServicePointManager]::SecurityProtocol
+            $parsed = $ResponseJson | ConvertFrom-Json
+            if ($parsed -is [System.Array]) {
+                return Select-NewestUpdateRelease @($parsed)
+            }
+            return (Convert-UpdateRelease $parsed)
+        }
+        $old = [Net.ServicePointManager]::SecurityProtocol
+        try {
+            try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+            # 1. the releases list first: independent of the /releases/latest
+            #    pointer, which can serve the previous release for minutes
+            #    after publishing (observed 2026-12-07, ~25 min)
+            $list = $null
             try {
-                try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
-                $rel = Invoke-RestMethod -Uri ("https://api.github.com/repos/{0}/releases/latest" -f $script:UpdateOwnerRepo) `
-                        -TimeoutSec 5 -Headers @{ 'User-Agent' = 'Minecraft-APK-Windows-updater' }
-            } finally {
-                try { [Net.ServicePointManager]::SecurityProtocol = $old } catch {}
-            }
-        }
-        if (-not $rel -or -not $rel.tag_name) { return $null }
-        $zipUrl = ''
-        foreach ($a in @($rel.assets)) {
-            if ($a.name -like '*.zip') {
-                if ($a.name -match [regex]::Escape([string]$rel.tag_name) -or -not $zipUrl) { $zipUrl = $a.browser_download_url }
-                if ($zipUrl -and $a.name -match [regex]::Escape([string]$rel.tag_name)) { break }
-            }
-        }
-        if (-not $zipUrl) { return $null }
-        return [pscustomobject]@{
-            TagName     = [string]$rel.tag_name
-            ZipUrl      = $zipUrl
-            ReleaseName = [string]$rel.name
+                $list = Invoke-RestMethod -Uri ("https://api.github.com/repos/{0}/releases?per_page=10" -f $script:UpdateOwnerRepo) `
+                        -TimeoutSec 10 -Headers @{ 'User-Agent' = 'Minecraft-APK-Windows-updater' }
+            } catch { $list = $null }
+            $best = if ($list) { Select-NewestUpdateRelease @($list) } else { $null }
+            if ($best) { return $best }
+            # 2. fallback: the /releases/latest pointer
+            $rel = Invoke-RestMethod -Uri ("https://api.github.com/repos/{0}/releases/latest" -f $script:UpdateOwnerRepo) `
+                    -TimeoutSec 10 -Headers @{ 'User-Agent' = 'Minecraft-APK-Windows-updater' }
+            return (Convert-UpdateRelease $rel)
+        } finally {
+            try { [Net.ServicePointManager]::SecurityProtocol = $old } catch {}
         }
     } catch {
         return $null   # offline / rate-limited / timeout: never block the game

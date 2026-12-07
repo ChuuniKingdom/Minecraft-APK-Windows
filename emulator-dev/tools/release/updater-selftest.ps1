@@ -119,6 +119,26 @@ Check 'no zip asset -> null'     ($null -eq (Get-LatestRelease -ResponseJson $js
 Check 'malformed -> null'        ($null -eq (Get-LatestRelease -ResponseJson '{ not json'))
 Check 'no tag -> null'           ($null -eq (Get-LatestRelease -ResponseJson '{"assets":[]}'))
 
+# list response (GET /releases shape): newest stable wins; prerelease/draft skipped
+$listJson = @(
+    @{ tag_name = 'v1.0.7'; name = 'v1.0.7'; prerelease = $false; draft = $false;
+       assets = @(@{ name = 'minecraft-apk-windows-v1.0.7.zip'; browser_download_url = ([Uri]$zipA).AbsoluteUri }) },
+    @{ tag_name = 'v1.0.8'; name = 'v1.0.8'; prerelease = $true; draft = $false;
+       assets = @(@{ name = 'minecraft-apk-windows-v1.0.8.zip'; browser_download_url = 'https://x/v108.zip' }) },
+    @{ tag_name = 'v1.0.6'; name = 'v1.0.6'; prerelease = $false; draft = $false;
+       assets = @(@{ name = 'minecraft-apk-windows-v1.0.6.zip'; browser_download_url = 'https://x/v106.zip' }) }
+) | ConvertTo-Json -Depth 5
+$relList = Get-LatestRelease -ResponseJson $listJson
+Check 'list: newest stable picked'  ($relList -and $relList.TagName -eq 'v1.0.7')
+Check 'list: picked zip url'        ($relList -and $relList.ZipUrl -eq ([Uri]$zipA).AbsoluteUri)
+$listOnlyPre = @( @{ tag_name = 'v1.1.0'; prerelease = $true; draft = $false;
+                    assets = @(@{ name = 'z.zip'; browser_download_url = 'https://x/z.zip' }) } ) | ConvertTo-Json -Depth 5
+Check 'list: only prerelease -> null' ($null -eq (Get-LatestRelease -ResponseJson $listOnlyPre))
+$listOnlyDraft = @( @{ tag_name = 'v1.1.0'; prerelease = $false; draft = $true;
+                      assets = @(@{ name = 'z.zip'; browser_download_url = 'https://x/z.zip' }) } ) | ConvertTo-Json -Depth 5
+Check 'list: only draft -> null'      ($null -eq (Get-LatestRelease -ResponseJson $listOnlyDraft))
+Check 'list: empty -> null'           ($null -eq (Get-LatestRelease -ResponseJson '[]'))
+
 # ---- 4. Invoke-ReleaseUpdate with a local zip ---------------------------------
 
 Write-Host '[4] Invoke-ReleaseUpdate (local zip)'
