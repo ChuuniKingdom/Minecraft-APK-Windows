@@ -56,6 +56,7 @@ try {
 
     $lines = New-Object System.Collections.Generic.List[string]
     foreach ($n in $res.Imported) { $lines.Add("インストールしました: " + $n) }
+    foreach ($n in $res.Updated) { $lines.Add("更新しました（上書き検知）: " + $n) }
     foreach ($n in $res.Kept) { $lines.Add("もう入っています（変更なし）: " + $n) }
     foreach ($n in $res.Failed) { $lines.Add("取り込みに失敗しました: " + $n) }
     if ($lines.Count -eq 0) { $lines.Add("取り込めるファイルが見つかりませんでした。") }

@@ -74,9 +74,13 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 - 新しく入れたファイル → `data\games\com.mojang\` 配下（`minecraftWorlds` / `resource_packs` /
   `behavior_packs` / `skin_packs` / `world_templates`）へ自動展開
-- 前回もあったファイル → 何もしない（冪等）
+- 前回もあったファイル → 内容（sha256）が同じなら何もしない（冪等）
+- **同じ名前のまま中身を入れ替えたファイル → 自動更新**（旧バージョンのフォルダを削除して
+  新しい内容を再取り込み。issue #45）
 - 前回から消えたファイル → 自動アンインストール（取り込んだフォルダを削除。
-  対応付けは `data\pack-imports.json` に記録。削除先は `games\com.mojang` 配下に限定していて、
+  対応付けは `data\pack-imports.json` に記録し、各インストール先にも
+  `.mcpe-import-meta.json` マーカーを書き込むため、**状態ファイルを失っても
+  アンインストールは機能し続けます**。削除先は `games\com.mojang` 配下に限定していて、
   そこ以外のパスは拒否します）
 
 `.mcworld` 等を**ダブルクリック**で取り込みたい場合は、同梱の
@@ -85,7 +89,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 ダブルクリックすると `mods` に取り込み、ゲームを起動するか確認します。
 手順の詳細は zip 同梱の `README-はじめにお読みください.txt` の
 「配布ワールド・アドオンの入れ方」を参照（実装: `emulator-dev/tools/release/pack-importer.ps1`、
-自己テスト: `pack-importer-selftest.ps1` 24 checks）。
+自己テスト: `pack-importer-selftest.ps1` 50 checks）。
 
 #### 自動更新（新しいリリースの検知と `はい/いいえ` 更新）
 
