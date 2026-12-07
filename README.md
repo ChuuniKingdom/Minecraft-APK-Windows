@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-07 時点 — 最新は **`v1.0.7`**）
+### リリース（2026-12-07 時点 — 最新は **`v1.0.8`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.0.7`**（下の「現在の推奨」節に詳細。**2026-12-07 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
-> → asset **`minecraft-apk-windows-v1.0.7.zip`** をダウンロード
-> （直前の正規リリース **`v1.0.6`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.0.8`**（下の「現在の推奨」節に詳細。**2026-12-07 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.8
+> → asset **`minecraft-apk-windows-v1.0.8.zip`** をダウンロード
+> （直前の正規リリース **`v1.0.7`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -103,7 +103,11 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 と聞きます（issue #44）。**`はい`**（空入力 / `y` も可）で最新版をダウンロードして
 ランチャー本体を差し替え、終わると自動で再起動します。**`いいえ`** でそのまま起動。
-オフライン・タイムアウト（5 秒）・API 失敗のときは黙ってそのまま起動します。
+オフライン・タイムアウト（10 秒）・API 失敗のときは黙ってそのまま起動します。
+検知は `/releases?per_page=10` の一覧から最新安定版を自前比較で選ぶ方式で
+（v1.0.8 / §820）、公開直後の `/releases/latest` ポインタの遅延に引きずられません。
+**※ v1.0.5 までのインストールには updater が同梱されていないため、自動更新は動きません
+（最初の 1 回だけ最新版の手動ダウンロードが必要です）。**
 
 - **保持されるもの**: ワールド・設定（`data\`）、APK（`apk\`）、展開済みゲーム（`game\`）、
   `mods\` フォルダ、`backup\`。差し替わるのはランチャー本体（exe・DLL・スクリプト）だけ
@@ -116,7 +120,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 実装: `emulator-dev/tools/release/updater.ps1`（`launch.ps1` の step 6.4 フック /
 `-ReleaseVersion` 付き `package-beginner-release.ps1` で同梱）、
-自己テスト: `updater-selftest.ps1` 41 checks（オフライン / canned JSON で実ネットワーク不要）。
+自己テスト: `updater-selftest.ps1` 46 checks（オフライン / canned JSON で実ネットワーク不要）。
 
 > ⚠️ **公開済みの alpha1 / alpha3 の asset は「開発者向け」です。** 中身は
 > `mcpelauncher-client.exe` と MSYS2 runtime DLL 一式のみで、APK を `apk/` に入れるだけで
@@ -126,17 +130,22 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.0.7`**（2026-12-07 公開・正規リリース — 自動更新対応）
+#### 現在の推奨: **`v1.0.8`**（2026-12-07 公開・正規リリース — 更新チェックの信頼性向上）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
-> → asset **`minecraft-apk-windows-v1.0.7.zip`**（9,823,775 B / 46 エントリ /
-> zip sha256 `04b5b3cfd6797f4cfd0c929e26c11c86e779da01776ab5336e3085b1595f5fbf`、
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.8
+> → asset **`minecraft-apk-windows-v1.0.8.zip`**（9,824,822 B / 46 エントリ /
+> zip sha256 `ec2c15387c64c76372cd89a60c037a25dd20718bb0fbe0fde4f84d6b0413a451`、
 > exe sha256 `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`（v1.0.4 以降同一））
-> 公開済み・publish 往復で sha 一致確認済み。**mods の同名上書き → 自動更新、
-> 消したファイル → マーカー掃引で確実にアンインストール（issue #45 / §818）**
-> （v1.0.6 ユーザーは起動時に「更新しますか？」で更新可能。上の「自動更新」節参照）
+> 公開済み・publish 往復で sha 一致確認済み。**更新検知をリリース一覧ベースに強化
+> （issue #44 / §820）**。**v1.0.5 までのインストールには updater が無く自動更新は効きません**
+> （v1.0.6 / v1.0.7 ユーザーは起動時に「更新しますか？」で更新可能。上の「自動更新」節参照）
 >
-> **直前の正規リリース**: `v1.0.6`（2026-12-07 公開）
+> **直前の正規リリース**: `v1.0.7`（2026-12-07 公開）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.7
+> → asset **`minecraft-apk-windows-v1.0.7.zip`**（9,823,775 B / 46 エントリ /
+> zip sha256 `04b5b3cfd6797f4cfd0c929e26c11c86e779da01776ab5336e3085b1595f5fbf`）
+>
+> **さらに前の正規リリース**: `v1.0.6`（2026-12-07 公開）
 > https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.6
 > → asset **`minecraft-apk-windows-v1.0.6.zip`**（9,819,971 B / 46 エントリ /
 > https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.5
@@ -181,6 +190,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.0.8`** | **2026-12-07** | **更新チェックの信頼性向上（issue #44 / §820）**：`/releases/latest` ポインタ（公開直後数分は旧版を指す遅延を実測）に依存せず `/releases?per_page=10` の一覧から draft / prerelease を除く最新安定版を自前比較で選択。API タイムアウト 5 秒 → 10 秒。README / リリースノートに「v1.0.5 までのインストールには updater が無く自動更新が効かない」注意書きを追加。ゲーム本体（exe）は v1.0.4 以降同一 | `ec2c15387c64c76372cd89a60c037a25dd20718bb0fbe0fde4f84d6b0413a451` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | **`v1.0.7`** | **2026-12-07** | **mods 上書き自動更新 + 確実なアンインストール（issue #45 / §818）**：同名ファイルの入れ替えを sha256 判定して自動更新、各インストール先の `.mcpe-import-meta.json` マーカー掃引で状態ファイル喪失後も削除が機能、state 自己修復・手動コピー統合。8.3 短パスでの自滅修正。ゲーム本体（exe）は v1.0.4 以降同一 | `04b5b3cfd6797f4cfd0c929e26c11c86e779da01776ab5336e3085b1595f5fbf` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | **`v1.0.6`** | **2026-12-07** | **自動更新（issue #44 / §816）**：起動時に GitHub の最新リリースをチェックし、新しいバージョンがあれば「更新しますか？ [はい/いいえ]」で更新。**はい**でランチャー本体を差し替え（ワールド・設定・APK・mods・backup は保持）、終わったら自動再起動。オフライン時は黙って起動。ロールバックは `launch.ps1 -RollbackRelease`（`backup\prev-release\`）。停止は updater.ps1 削除。ゲーム本体（exe）は v1.0.4 / v1.0.5 と同一 | `61113a0892c60ebd58448bded06759731feef43416bd521c21afd6b8f7b4055a` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
 | **`v1.0.5`** | **2026-12-07** | **配布ワールド・アドオンの自動取り込み（issue #43 / §814）**：zip 展開先の **`mods` フォルダ**に `.mcworld` / `.mctemplate` / `.mcpack` / `.mcaddon` を入れて起動すると、起動前に自動取り込み。前からあったファイルは無変更（冪等）、前回から消えたファイルは**自動アンインストール**（対応付けは `data\pack-imports.json`、削除先は `games\com.mojang` 配下に限定）。**ダブルクリック対応**（`register-pack-handler.bat` で HKCU 関連付け・管理者権限不要）。ゲーム本体（exe）は v1.0.4 と同一 | `ed94afa2bdcdb146211a4ad97279710c88cbbdc4dfca324a314a682306dc45bd` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
