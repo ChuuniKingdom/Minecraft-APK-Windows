@@ -14,6 +14,14 @@ namespace jnivm {
         // never throws. clazz/method are copied (bounded) so transient strings
         // stay readable after the call returns.
         void NoteDispatch(const char* clazz, const char* method);
+
+        // §878 (issue #40, dc proposal): same record with a one-char variant
+        // tag rendered as "X:Class.method" in the ring. Tag 'M' = the Win64
+        // vararg slot body, which on Windows only HOST-direct calls reach
+        // (guest M-slot calls go through the SysV bridge and re-enter the
+        // jvalue* path) - so an M: entry in a crash ring is direct evidence
+        // of host-side dispatch, and its absence marks guest-table traffic.
+        void NoteTagged(char tag, const char* clazz, const char* method);
     }
 }
 

@@ -34,8 +34,14 @@ namespace jnivm {
             Slot g_ring[kRingSlots];
             std::atomic<uint64_t> g_counter{0};
 
-            void CopyName(char* dst, const char* clazz, const char* method) {
+            void CopyName(char* dst, char tag, const char* clazz, const char* method) {
                 size_t i = 0;
+                if(tag) {
+                    if(i + 2 < kNameMax) {
+                        dst[i++] = tag;
+                        dst[i++] = ':';
+                    }
+                }
                 if(clazz) {
                     while(i + 1 < kNameMax && *clazz) dst[i++] = *clazz++;
                 }
@@ -47,7 +53,7 @@ namespace jnivm {
             }
         }
 
-        void NoteDispatch(const char* clazz, const char* method) {
+        void NoteTagged(char tag, const char* clazz, const char* method) {
             uint64_t ticket = g_counter.fetch_add(1, std::memory_order_relaxed);
             Slot& s = g_ring[ticket % kRingSlots];
             uint64_t before = s.seq.fetch_add(1, std::memory_order_relaxed); // odd: writing
@@ -57,8 +63,12 @@ namespace jnivm {
 #else
             s.tid = (uint32_t)(uintptr_t)pthread_self();
 #endif
-            CopyName(s.name, clazz, method);
+            CopyName(s.name, tag, clazz, method);
             s.seq.store(before + 2, std::memory_order_release); // even: done
+        }
+
+        void NoteDispatch(const char* clazz, const char* method) {
+            NoteTagged(0, clazz, method);
         }
 
         namespace {

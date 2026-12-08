@@ -17,6 +17,16 @@ static inline void NoteDispatchRing(Class* cl, Method* mid) {
     }
 }
 
+// ARGENT §879 diag (dc §878 proposal): tagged variant of the ring hook -
+// renders "M:Class.method" in [crash] jni-recent (see dispatchring.h
+// NoteTagged). 'M' marks the Win64 vararg slot body, which only host-direct
+// calls reach on Windows.
+static inline void NoteDispatchRing(char tag, Class* cl, Method* mid) {
+    if(mid && mid->name.data()) {
+        diag::NoteTagged(tag, cl && cl->name.data() ? cl->name.data() : "", mid->name.data());
+    }
+}
+
 template<bool isStatic, bool ReturnNull, bool AllowNative, bool trace>
 JNIVM_SYSV jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const char *str1) {
     std::shared_ptr<Method> next;
@@ -423,6 +433,10 @@ template<class T, class... Y> JNIVM_SYSV T jnivm::MDispatchBase<T, Y...>::CallMe
 // with the regular va_arg walker and re-enter the jvalue* variants (never
 // the va_list variants, which expect SysV __va_list_tag pointers here).
 template<class T, class... Y> T jnivm::MDispatch<T, Y...>::CallMethod(JNIEnv *env, Y ...p, jmethodID id, ...) {
+    // §879 diag: host-direct vararg marker (guest M calls never reach this
+    // body on Windows - they go through the SysV bridge into the jvalue*
+    // path, which the untagged hook already records).
+    NoteDispatchRing('M', nullptr, (Method *)id);
     va_list l;
     va_start(l, id);
 #ifdef _WIN32
@@ -437,6 +451,8 @@ template<class T, class... Y> T jnivm::MDispatch<T, Y...>::CallMethod(JNIEnv *en
 
 // Variadic: host-Win64 on Windows, same host-only path as above.
 template<class... Y> void jnivm::MDispatch<void, Y...>::CallMethod(JNIEnv *env, Y ...p, jmethodID id, ...) {
+    // §879 diag: host-direct vararg marker (see the MDispatch<T,...> body).
+    NoteDispatchRing('M', nullptr, (Method *)id);
     va_list l;
     va_start(l, id);
 #ifdef _WIN32

@@ -824,6 +824,53 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             }
             fprintf(stderr, "\n");
         }
+        // ARGENT §880 (dc §878 proposal 3, merged with -7a's exec-anon
+        // census): enumerate anonymous executable private regions. If the
+        // caller page is slid runtime-generated code (guest mmap(PROT_EXEC)
+        // emulation or a guest lib's own VirtualAlloc, e.g. pairipcore), it
+        // shows up here; module-backed regions are skipped. Runs only for
+        // call-to-null execute faults (rare) - never on the TLS repair
+        // storms. Bounded: first 8 blocks, one VirtualQuery per region, no
+        // allocation, VEH-safe (8d's assessment).
+        if (context && context->Rip && context->Rip < 0x10000) {
+            fprintf(stderr, "[crash] exec-anon=");
+            const uintptr_t retAddr =
+                rspReadable >= 8
+                    ? *reinterpret_cast<const uintptr_t *>(rsp)
+                    : 0;
+            size_t found = 0;
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            uintptr_t probe = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+            const uintptr_t maxAddr = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+            MEMORY_BASIC_INFORMATION mb;
+            while (probe < maxAddr && found < 8) {
+                if (VirtualQuery(reinterpret_cast<const void *>(probe), &mb, sizeof(mb)) == 0) break;
+                const uintptr_t regionEnd = probe + mb.RegionSize;
+                if (mb.State == MEM_COMMIT && mb.Type == MEM_PRIVATE &&
+                    (mb.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                                   PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0 &&
+                    (mb.Protect & PAGE_GUARD) == 0) {
+                    ++found;
+                    const char *prot;
+                    switch (mb.Protect & ~(PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE)) {
+                    case PAGE_EXECUTE: prot = "x"; break;
+                    case PAGE_EXECUTE_READ: prot = "rx"; break;
+                    case PAGE_EXECUTE_READWRITE: prot = "rwx"; break;
+                    case PAGE_EXECUTE_WRITECOPY: prot = "xwc"; break;
+                    default: prot = "?"; break;
+                    }
+                    fprintf(stderr, "%s0x%llx+0x%llx(%s%s)", found > 1 ? " " : "",
+                            (unsigned long long) probe,
+                            (unsigned long long) mb.RegionSize, prot,
+                            (retAddr >= reinterpret_cast<uintptr_t>(mb.AllocationBase) &&
+                             retAddr < regionEnd && mb.AllocationBase != 0) ? ",ret*" : "");
+                }
+                probe = regionEnd;
+            }
+            if (found == 0) fprintf(stderr, "(none)");
+            fprintf(stderr, "\n");
+        }
         {
             char ring[512];
             size_t n = jnivm_dispatch_ring_recent(ring, sizeof(ring), 8);
