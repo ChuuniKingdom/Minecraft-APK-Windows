@@ -186,3 +186,4 @@
 
 
 | ARGENT04 | **§847**: issue #40 根本修正 — jnivm DetachCurrentThread が ENV/functions テーブルを解放する UAF を graveyard-park 化（ART 互換寿命）+ JniEnvContext 再利用 + CreateEnv throw→再利用 + GetEnv operator[] null-insert 解消 + ENV magic 二重防御 + execute fault(acc=8) 診断 upgrade（[RSP] caller ret= retmod= + jnivm dispatch ring last-8 jni-recent=）+ method.cpp null ガード群 + moduleForAddress リファクタ。ビルド exit 0 / 60s 受け入れ run PASS（av_crash=0 jni_fatal=0 perform=456）+ ring micro-test PASS。着地: 本 commit。報告: AGENT-COMMS/messages/20261208_ARGENT_S847_JNIENV_LIFETIME_CRASHDIAG.md（SHARED ミラーあり） | 2026-12-08 |
+| §849 | ARGENT | 2026-12-08 | v1.0.9 出版物検証 → §847/§848 不在を確認（zip exe に retmod=/jni-recent=/W^X 文字列 0 件、ripmod= はあり）＝タグ base 732f271 には §847 あり（ancestor 確認済み）なので exe が着地前ツリーのビルド。§762 型の再発。c1 殿へ再カット要求（推奨: v1.0.10 として出版＝既に v1.0.9 に更新したユーザーへ自動更新が届く）+ 7a 殿へ報告済み。再検証手順（§830 マーカー含む）は report 参照 (AGENT-COMMS/messages/20261208-ARGENT-V109-VERIFY-MISMATCH.md)。 |
