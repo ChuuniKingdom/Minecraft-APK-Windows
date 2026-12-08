@@ -40,6 +40,14 @@ namespace jnivm {
         JNINativeInterface ninterface;
         // Map of all jni threads and local stuff by thread id
         std::unordered_map<pthread_t, std::shared_ptr<ENV>> jnienvs;
+        // §826 (issue #40): ENVs parked by DetachCurrentThread. Kept alive
+        // forever (ART never frees a JNIEnv's functions table, and guest
+        // natives may hold the raw JNIEnv* past the detach), but out of
+        // jnienvs so a recycled Windows thread id never reuses a dead
+        // thread's per-thread state. Unbounded only for pathological
+        // attach/detach churn; the client's per-request worker threads park
+        // one ENV each (a few KB) per thread lifetime.
+        std::vector<std::shared_ptr<ENV>> detachedEnvs;
     protected:
         void OverrideJNIInvokeInterface(const JNIInvokeInterface& iinterface);
         // If you override this, you have to use the contructor with skipInit=true and call VM::initialize in your derived Class
@@ -76,8 +84,16 @@ namespace jnivm {
         JavaVM * GetJavaVM();
         // Returns the jni JNIEnv of the current thread
         JNIEnv * GetJNIEnv();
-        // Returns the Env of the current thread
-        const std::shared_ptr<ENV>& GetEnv();
+        // Returns the Env of the current thread, or null if this thread never
+        // attached. §826 (issue #40): by value on purpose - the map can be
+        // mutated concurrently, and a caller that keeps the shared_ptr alive
+        // must not race a DetachCurrentThread erase.
+        std::shared_ptr<ENV> GetEnv();
+        // Shared_ptr to this thread's ENV if attached (empty otherwise). The
+        // shared_ptr keeps the ENV alive even if the thread detaches while the
+        // caller holds it - this is the ART-compatible lifetime contract the
+        // guest's captured JNIEnv* relies on.
+        std::shared_ptr<ENV> GetEnvForCurrentThread();
 
         static VM* FromJavaVM(JavaVM * env);
 

@@ -540,6 +540,16 @@ JNIVM_SYSV jint jnivm::VM::jni_DetachCurrentThread(JavaVM *vm) {
 	auto fe = nvm.jnienvs.end();
 	auto f = nvm.jnienvs.find(pthread_self());
 	if(f != fe) {
+		// §826 (issue #40): park the ENV instead of destroying it. ART never
+		// frees a thread's JNIEnv on detach - the functions table stays valid
+		// for the process lifetime, so late/stray calls on a pointer the
+		// guest captured are benign. jnivm used to destroy the ENV (and its
+		// JNINativeInterface) here while the guest's natives had already
+		// captured the raw JNIEnv*; the next use jumped through freed memory
+		// (the 0xe1 execute fault in issue #40). The ENV leaves the map so a
+		// recycled Windows thread id cannot pick up a dead thread's
+		// per-thread state, and re-attaching creates a fresh ENV.
+		nvm.detachedEnvs.push_back(std::move(f->second));
 		nvm.jnienvs.erase(f);
 	}
 	return JNI_OK;
@@ -642,15 +652,25 @@ JavaVM *VM::GetJavaVM() {
 }
 
 JNIEnv *VM::GetJNIEnv() {
-	return GetEnv()->GetJNIEnv();
+	auto env = GetEnvForCurrentThread();
+	return env ? env->GetJNIEnv() : nullptr;
 }
 
-const std::shared_ptr<ENV>& VM::GetEnv() {
+std::shared_ptr<ENV> VM::GetEnv() {
 #ifdef EnableJNIVMGC
-	return jnienvs[pthread_self()];
+	std::lock_guard<std::mutex> lock(mtx);
+	auto f = jnienvs.find(pthread_self());
+	return f != jnienvs.end() ? f->second : nullptr;
 #else
-	return jnienvs.begin()->second;
+	std::lock_guard<std::mutex> lock(mtx);
+	return jnienvs.empty() ? nullptr : jnienvs.begin()->second;
 #endif
+}
+
+std::shared_ptr<ENV> VM::GetEnvForCurrentThread() {
+	std::lock_guard<std::mutex> lock(mtx);
+	auto f = jnienvs.find(pthread_self());
+	return f != jnienvs.end() ? f->second : nullptr;
 }
 
 void jnivm::VM::OverrideJNIInvokeInterface(const JNIInvokeInterface &iinterface) {

@@ -24,8 +24,15 @@ FakeJni::Jvm::Jvm() : Jvm(false, true) {
 }
 
 std::shared_ptr<jnivm::ENV> FakeJni::Jvm::CreateEnv() {
-    if(FakeJni::JniEnvContext::env.env.lock()) {
-        throw std::runtime_error("Attempt to initialize a FakeJni::Env twice in one thread!");
+    // §826 (issue #40): re-attach on a thread that already has an Env now
+    // REUSES it instead of throwing. The Env is still alive in all cases:
+    // still attached (in the VM map) or detached (parked in the VM's
+    // graveyard, kept alive so guest-captured JNIEnv* stay valid). The JNI
+    // contract is that a re-attached thread gets the same JNIEnv back; the
+    // old throw fired exactly when a worker re-attached after its
+    // JniEnvContext detached, which is now a supported flow.
+    if(auto locked = FakeJni::JniEnvContext::env.env.lock()) {
+        return std::shared_ptr<jnivm::ENV>(locked, jnivm::ENV::FromJNIEnv(locked->GetJNIEnv()));
     }
     auto tmpl = GetNativeInterfaceTemplate();
 	for(auto && hook : jnienvhooks) {

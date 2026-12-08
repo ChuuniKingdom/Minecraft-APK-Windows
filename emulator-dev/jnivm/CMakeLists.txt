@@ -2,7 +2,7 @@ cmake_minimum_required (VERSION 3.1...4.0.0)
 
 project(jnivm LANGUAGES CXX VERSION 1.0.0)
 
-add_library(jnivm src/jnivm/internal/array.cpp src/jnivm/internal/bytebuffer.cpp src/jnivm/internal/field.cpp src/jnivm/internal/method.cpp src/jnivm/internal/string.cpp src/jnivm/internal/stringUtil.cpp src/jnivm/internal/findclass.cpp src/jnivm/internal/jValuesfromValist.cpp src/jnivm/internal/skipJNIType.cpp src/jnivm/env.cpp src/jnivm/method.cpp src/jnivm/vm.cpp src/jnivm/object.cpp include/jni.h include/jnivm.h)
+add_library(jnivm src/jnivm/internal/array.cpp src/jnivm/internal/bytebuffer.cpp src/jnivm/internal/field.cpp src/jnivm/internal/method.cpp src/jnivm/internal/string.cpp src/jnivm/internal/stringUtil.cpp src/jnivm/internal/findclass.cpp src/jnivm/internal/jValuesfromValist.cpp src/jnivm/internal/skipJNIType.cpp src/jnivm/env.cpp src/jnivm/method.cpp src/jnivm/vm.cpp src/jnivm/object.cpp src/jnivm/dispatchring.cpp include/jni.h include/jnivm.h)
 add_library(fake-jni src/fake-jni/fake-jni.cpp src/fake-jni/jvm.cpp src/fake-jni/method.cpp)
 target_link_libraries(fake-jni jnivm)
 add_library(baron src/baron/jvm.cpp)

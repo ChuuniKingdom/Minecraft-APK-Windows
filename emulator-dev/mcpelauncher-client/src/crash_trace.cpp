@@ -52,6 +52,12 @@
 // ran at all.
 #include "../../libc-shim/win32/guest_tcb.h"
 
+// §826 (issue #40): the last-N JNI dispatch ring. jnivm records every
+// dispatched method; on an execute fault we dump the recent ones so the
+// report says WHICH guest call the corrupted dispatch landed in. The ring
+// is lock-free and snapshot-safe from a VEH.
+#include <jnivm/dispatchring.h>
+
 namespace {
 
 constexpr ULONG kMaxFrames = 64;
@@ -352,21 +358,35 @@ bool hasFsSegmentOverride(const uint8_t *code, size_t available) {
     return false;
 }
 
+// §826: shared core of formatAddress()/formatAddressShort(). Resolves the
+// module that contains `addr` (Windows loader modules only - guest libraries
+// are mapped by the linker, not the loader) into `name` and its base into
+// *outModule. Returns false when `addr` is not inside any loader module.
+static bool moduleForAddress(uintptr_t addr, HMODULE *outModule,
+                             char *name, size_t namesz) {
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(addr), &module)) {
+        if (GetModuleFileNameA(module, name, static_cast<DWORD>(namesz)) != 0) {
+            *outModule = module;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Writes "<module>+0x<offset>" when the address belongs to a module the
 // Windows loader knows, otherwise "<no module>". Guest libraries are mapped
 // by the linker, not by the loader, so they show up as "<no module>" and are
 // resolved from the linker's load-base lines.
 void formatAddress(uintptr_t addr, char *buffer, size_t size) {
     HMODULE module = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(addr), &module)) {
-        char name[MAX_PATH] = {0};
-        if (GetModuleFileNameA(module, name, sizeof(name) - 1) != 0) {
-            snprintf(buffer, size, "%s+0x%llx", name,
-                     (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
-            return;
-        }
+    char name[MAX_PATH] = {0};
+    if (moduleForAddress(addr, &module, name, sizeof(name))) {
+        snprintf(buffer, size, "%s+0x%llx", name,
+                 (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
+        return;
     }
     snprintf(buffer, size, "<no module>");
 }
@@ -388,18 +408,14 @@ void describeAddress(uintptr_t addr) {
 // resolved offline from the linker's load-base lines.
 void formatAddressShort(uintptr_t addr, char *buffer, size_t size) {
     HMODULE module = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(addr), &module)) {
-        char name[MAX_PATH] = {0};
-        if (GetModuleFileNameA(module, name, sizeof(name) - 1) != 0) {
-            const char *base = strrchr(name, '\\');
-            if (base == nullptr) base = strrchr(name, '/');
-            base = base != nullptr ? base + 1 : name;
-            snprintf(buffer, size, "%s+0x%llx", base,
-                     (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
-            return;
-        }
+    char name[MAX_PATH] = {0};
+    if (moduleForAddress(addr, &module, name, sizeof(name))) {
+        const char *base = strrchr(name, '\\');
+        if (base == nullptr) base = strrchr(name, '/');
+        base = base != nullptr ? base + 1 : name;
+        snprintf(buffer, size, "%s+0x%llx", base,
+                 (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
+        return;
     }
     snprintf(buffer, size, "<no module>");
 }
@@ -657,6 +673,51 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             faultFar ? " fmod=" : "",
             faultFar ? faultMod : "");
     fflush(stderr);
+
+    // §826 (issue #40): execute faults get two extra default-mode lines that
+    // make the next field report self-locating.
+    //
+    // 1. The CALLER. An execute fault at a garbage address means an indirect
+    //    call/jmp through a corrupted pointer; the return address at [RSP]
+    //    belongs to the code that made that call and is almost always a
+    //    valid, module-resolvable site. Guarded with readablePrefix: RSP can
+    //    itself point anywhere by the time of the fault.
+    // 2. The last-N JNI dispatches (jnivm ring). Shows which guest native
+    //    dispatch the faulting call belongs to, e.g. the captured-JNIEnv
+    //    use-after-detach chain from the HTTP worker.
+    if (executeFault) {
+        const uintptr_t rsp = context ? context->Rsp : 0;
+        const size_t rspReadable =
+            rsp ? readablePrefix(reinterpret_cast<const void *>(rsp)) : 0;
+        if (rspReadable >= 8) {
+            const uintptr_t ret =
+                *reinterpret_cast<const uintptr_t *>(rsp);
+            if (ret >= 0x10000) {
+                char retMod[128];
+                formatAddressShort(ret, retMod, sizeof(retMod));
+                fprintf(stderr,
+                        "[crash] caller ret=0x%llx retmod=%s mem=%s\n",
+                        (unsigned long long) ret, retMod,
+                        memoryState(reinterpret_cast<const void *>(ret)));
+            } else {
+                fprintf(stderr, "[crash] caller ret=0x%llx (near-null)\n",
+                        (unsigned long long) ret);
+            }
+        } else {
+            fprintf(stderr, "[crash] caller ret unreadable (rsp=0x%llx mem=%s)\n",
+                    (unsigned long long) rsp,
+                    memoryState(reinterpret_cast<const void *>(rsp)));
+        }
+        {
+            char ring[512];
+            size_t n = jnivm_dispatch_ring_recent(ring, sizeof(ring), 8);
+            if (n > 0)
+                fprintf(stderr, "[crash] jni-recent=%s\n", ring);
+            else
+                fprintf(stderr, "[crash] jni-recent=(empty)\n");
+        }
+        fflush(stderr);
+    }
 
     if (!verbose) return EXCEPTION_CONTINUE_SEARCH;
 

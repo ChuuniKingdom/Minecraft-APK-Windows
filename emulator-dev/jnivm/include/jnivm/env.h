@@ -11,6 +11,17 @@ namespace jnivm {
     class Class;
     class Throwable;
     class ENV : public std::enable_shared_from_this<ENV> {
+        // §826 (issue #40): magic sentinels. A JNIEnv* handed to the guest can
+        // outlive its ENV (guest natives captured a JNIEnv* on a worker that
+        // later detached). FromJNIEnv() validates the magic before dereferencing
+        // anything else, so a use-after-free converts from a wild indirect call
+        // into a diagnosed abort. The magic is the FIRST member so the check
+        // touches only bytes of the object most likely still mapped.
+        static constexpr uint64_t kEnvMagic = 0x4A4E49564D454E56ULL;     // "JNIVMENV"
+        static constexpr uint64_t kEnvMagicDead = 0x4A4E495644454144ULL; // "JNIVDEAD"
+        // Must stay first: validation reads it via the functions->reserved0
+        // back pointer without knowing any other offset is valid.
+        uint64_t magic = kEnvMagic;
         // Reference to parent VM
         VM * vm;
         // Invocation Table
@@ -20,6 +31,7 @@ namespace jnivm {
     protected:
         void OverrideJNINativeInterface(const JNINativeInterface& ninterface);
     public:
+        ~ENV();
 #ifdef EnableJNIVMGC
         // All explicit local Objects are stored here controlled by push and pop localframe
         std::forward_list<std::vector<std::shared_ptr<Object>>> localframe;

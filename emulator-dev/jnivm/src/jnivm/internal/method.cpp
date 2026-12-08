@@ -1,12 +1,21 @@
 #include "method.h"
 #include "log.h"
 #include <jnivm/internal/jValuesfromValist.h>
+#include <jnivm/dispatchring.h>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
 #include <vector>
 
 using namespace jnivm;
+
+// §826 (issue #40): record the dispatch for the crash-time ring buffer.
+// Never throws, never allocates beyond the fixed ring.
+static inline void NoteDispatchRing(Class* cl, Method* mid) {
+    if(mid && mid->name.data()) {
+        diag::NoteDispatch(cl && cl->name.data() ? cl->name.data() : "", mid->name.data());
+    }
+}
 
 template<bool isStatic, bool ReturnNull, bool AllowNative, bool trace>
 JNIVM_SYSV jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const char *str1) {
@@ -306,7 +315,14 @@ static Method* findVirtualOverload(jnivm::ENV *env, Class*cl, Method*mid) {
     if(r != nullptr) {
         return r;
     } else {
-        return findVirtualOverload(env, mid->GetBaseClasses(env)[0].get(), mid);
+        // §826 (issue #40): GetBaseClasses can be empty (e.g. a lookup on a
+        // synthetic/unregistered class); indexing [0] on the empty vector is
+        // UB. No base left to search - report "no overload" (nullptr).
+        auto&& bases = mid->GetBaseClasses(env);
+        if(bases.empty()) {
+            return nullptr;
+        }
+        return findVirtualOverload(env, bases[0].get(), mid);
     }
 }
 
@@ -341,6 +357,14 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
     if (mid && mid->nativehandle) {
         auto cl = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), env->GetObjectClass(obj));
         mid = findVirtualOverload(ENV::FromJNIEnv(env), cl.get(), mid);
+        // §826 (issue #40): null-`this` guard (covers the wrap.h
+        // InstanceInvoke hazard at the single choke point every instance
+        // dispatch flows through) plus the findVirtualOverload-miss guard -
+        // both previously dereferenced a null/garbage pointer here.
+        if(!mid || !obj) {
+            return defaultVal<T>(ENV::FromJNIEnv(env), mid ? mid->signature : "");
+        }
+        NoteDispatchRing(cl.get(), mid);
 #ifdef JNI_TRACE
         LOG("JNIVM", "Call Member Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid->signature.data());
 #endif
@@ -449,11 +473,18 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
         }
     }
     if (mid && mid->nativehandle) {
-        auto clz = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), cl); 
+        auto clz = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), cl);
 #ifdef JNI_TRACE
         LOG("JNIVM", "Call NonVirtual Member Function Class=`%s` Method=`%s` Signature=`%s`", clz ? clz->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
 #endif
         mid = findNonVirtualOverload(clz.get(), mid);
+        // §826 (issue #40): findNonVirtualOverload returns nullptr on a miss
+        // and NonVirtualInstanceInvoke runs wrap code on `obj` - both null
+        // derefs guarded now.
+        if(!mid || !obj) {
+            return defaultVal<T>(ENV::FromJNIEnv(env), mid ? mid->signature : "");
+        }
+        NoteDispatchRing(clz.get(), mid);
         try {
             return static_cast<jnivm::impl::MethodHandleBase<T>*>(mid->nativehandle.get())->NonVirtualInstanceInvoke(ENV::FromJNIEnv(env), obj, param, jnivm::impl::MethodHandleBase<T>{});
         } catch (...) {
@@ -507,6 +538,7 @@ template<class T> JNIVM_SYSV T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env,
 #ifdef JNI_TRACE
         LOG("JNIVM", "Call Static Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
 #endif
+        NoteDispatchRing(cl.get(), mid);
         try {
              return static_cast<jnivm::impl::MethodHandleBase<T>*>(mid->nativehandle.get())->StaticInvoke(ENV::FromJNIEnv(env), cl.get(), param, jnivm::impl::MethodHandleBase<T>{});
         } catch (...) {

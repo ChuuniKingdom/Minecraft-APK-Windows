@@ -7,9 +7,22 @@
 FakeJni::JniEnvContext::JniEnvContext(FakeJni::Jvm &vm) {
 	env2 = env.env.lock();
     if (!env2) {
-		this->vm = &vm;
-        vm.AttachCurrentThread(nullptr, nullptr);
-		env2 = env.env.lock();
+		// §826 (issue #40): with detach no longer erasing the ENV, a worker
+		// thread that detached earlier still has a live ENV in the VM's map.
+		// Reuse it instead of creating a second Env (the old path would
+		// overwrite the map entry and leak the first, and
+		// Jvm::CreateEnv would throw "initialize twice" because the
+		// thread_local weak_ptr is still set by the reused ENV's context).
+		// Via VM*, not the Jvm object: Jvm inherits jnivm::VM protected, so
+		// the member is only reachable through the VM interface.
+		if(auto existing = jnivm::VM::FromJavaVM(&vm)->GetEnvForCurrentThread()) {
+			env2 = std::static_pointer_cast<FakeJni::Env>(existing);
+			this->vm = nullptr;
+		} else {
+			this->vm = &vm;
+			vm.AttachCurrentThread(nullptr, nullptr);
+			env2 = env.env.lock();
+		}
     } else {
 		this->vm = nullptr;
 	}
@@ -30,10 +43,9 @@ FakeJni::ThreadContext::~ThreadContext() {
 	auto _env = env.lock();
 	if(_env) {
 		_env->getVM().DetachCurrentThread();
-		_env = nullptr;
-		if(env.lock()) {
-			abort();
-		}
+		// §826 (issue #40): no abort here anymore. Detach no longer destroys
+		// the ENV (ART-compatible lifetime), so the thread_local weak_ptr can
+		// still lock afterwards - that is now the expected state, not a bug.
 	}
 }
 
