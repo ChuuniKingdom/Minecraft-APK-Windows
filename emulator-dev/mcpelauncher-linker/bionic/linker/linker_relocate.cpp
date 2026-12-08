@@ -31,6 +31,7 @@
 #include <elf.h>
 #include <link.h>
 
+#include <cstdio>
 #include <type_traits>
 
 #include "linker.h"
@@ -43,6 +44,127 @@
 #include "linker_sleb128.h"
 #include "linker_soinfo.h"
 #include "private/bionic_globals.h"
+
+// ARGENT §830 (issue #40): load-time audit for the "guest jumps to a tiny
+// address" crash class. Issue #40's fault was an execute fault at 0xe1 -
+// someone called through a function pointer holding a small garbage value.
+// A pointer written by a relocation to a non-null address below 0x1000 is
+// never valid on this port (the first page of the address space is never
+// mapped), so every such write is reported here, at load time, with the
+// module, the target offset, the value and the symbol name. The next field
+// crash of this class can then be matched against the load log instead of
+// being guessed at. Cost: one compare per applied relocation, and the
+// report is capped because a storm of them would drown the log.
+// The counter is plain: <atomic> cannot be included here (this translation
+// unit already carries <stdatomic.h> through the bionic headers, and the
+// two headers' atomic_exchange names collide), and relocation runs under
+// the loader's global mutex anyway.
+namespace {
+unsigned g_nearnull_reported = 0;
+constexpr unsigned kNearNullReportLimit = 16;
+void audit_reloc_target(soinfo* si, void* rel_target, ElfW(Addr) value,
+                        unsigned r_type, const char* sym_name) {
+    if (value == 0 || value >= 0x1000) return;
+    const unsigned reported = g_nearnull_reported++;
+    if (reported >= kNearNullReportLimit) return;
+    const uintptr_t target = reinterpret_cast<uintptr_t>(rel_target);
+    const uintptr_t base = si != nullptr ? si->base : 0;
+    if (base != 0 && target >= base) {
+        fprintf(stderr,
+                "[linker-reloc] near-null target: %s+0x%llx <- 0x%llx "
+                "(reloc type %u, symbol \"%s\", report %u/%u)\n",
+                si->get_realpath(),
+                (unsigned long long) (target - base),
+                (unsigned long long) value, r_type,
+                sym_name != nullptr ? sym_name : "", reported + 1,
+                kNearNullReportLimit);
+    } else {
+        fprintf(stderr,
+                "[linker-reloc] near-null target: %p <- 0x%llx "
+                "(reloc type %u, symbol \"%s\", report %u/%u)\n",
+                rel_target, (unsigned long long) value, r_type,
+                sym_name != nullptr ? sym_name : "", reported + 1,
+                kNearNullReportLimit);
+    }
+    fflush(stderr);
+}
+
+// ARGENT §830 (issue #40, peer-dc §827 M3): the "already-linked && sym_addr
+// == 0" skip in process_relocation keeps whatever value the slot already
+// holds - no write happens, so audit_reloc_target cannot observe it, and a
+// stale near-null value kept in a live GOT slot is exactly the crash class
+// being hunted (call through a small garbage pointer, e.g. the 0xe1 fault).
+// This audits the KEPT value instead: loudly when it is near-null (sharing
+// the near-null cap, same critical class), and in bounded form otherwise so
+// the skip path itself becomes observable. Only the three slot-carrying
+// types are audited: for R_X86_64_RELATIVE and PC-relative types rel_target
+// is not a pointer slot.
+unsigned g_kept_reported = 0;
+constexpr unsigned kKeptReportLimit = 16;
+void audit_kept_slot(soinfo* si, void* rel_target, unsigned r_type,
+                     const char* sym_name) {
+    switch (r_type) {
+        case R_GENERIC_JUMP_SLOT:
+        case R_GENERIC_ABSOLUTE:
+        case R_GENERIC_GLOB_DAT:
+            break;
+        default:
+            return;
+    }
+    const ElfW(Addr) value = *static_cast<ElfW(Addr)*>(rel_target);
+    const bool near_null = value != 0 && value < 0x1000;
+    const unsigned reported =
+        (near_null ? g_nearnull_reported : g_kept_reported)++;
+    if (near_null && reported >= kNearNullReportLimit) return;
+    if (!near_null && reported >= kKeptReportLimit) return;
+    const uintptr_t target = reinterpret_cast<uintptr_t>(rel_target);
+    const uintptr_t base = si != nullptr ? si->base : 0;
+    const char* where = nullptr;
+    unsigned long long off = 0;
+    if (base != 0 && target >= base) {
+        where = si->get_realpath();
+        off = (unsigned long long) (target - base);
+    }
+    if (near_null) {
+        if (where != nullptr) {
+            fprintf(stderr,
+                    "[linker-reloc] near-null KEPT slot: %s+0x%llx = 0x%llx "
+                    "(reloc type %u, symbol \"%s\", unresolved on "
+                    "re-relocation, report %u/%u)\n",
+                    where, off, (unsigned long long) value, r_type,
+                    sym_name != nullptr ? sym_name : "", reported + 1,
+                    kNearNullReportLimit);
+        } else {
+            fprintf(stderr,
+                    "[linker-reloc] near-null KEPT slot: %p = 0x%llx "
+                    "(reloc type %u, symbol \"%s\", unresolved on "
+                    "re-relocation, report %u/%u)\n",
+                    rel_target, (unsigned long long) value, r_type,
+                    sym_name != nullptr ? sym_name : "", reported + 1,
+                    kNearNullReportLimit);
+        }
+    } else {
+        if (where != nullptr) {
+            fprintf(stderr,
+                    "[linker-reloc] kept slot: %s+0x%llx = 0x%llx "
+                    "(reloc type %u, symbol \"%s\", unresolved on "
+                    "re-relocation, report %u/%u)\n",
+                    where, off, (unsigned long long) value, r_type,
+                    sym_name != nullptr ? sym_name : "", reported + 1,
+                    kKeptReportLimit);
+        } else {
+            fprintf(stderr,
+                    "[linker-reloc] kept slot: %p = 0x%llx "
+                    "(reloc type %u, symbol \"%s\", unresolved on "
+                    "re-relocation, report %u/%u)\n",
+                    rel_target, (unsigned long long) value, r_type,
+                    sym_name != nullptr ? sym_name : "", reported + 1,
+                    kKeptReportLimit);
+        }
+    }
+    fflush(stderr);
+}
+}  // namespace
 
 static bool is_tls_reloc(ElfW(Word) type) {
   switch (type) {
@@ -298,6 +420,9 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
   }
   if(relocator.si->is_linked()) {
     if(sym_addr == 0) {
+      // ARGENT §830 (peer-dc §827 M3): no write happens on this skip, so
+      // audit the value the slot keeps instead (slot-carrying types only).
+      audit_kept_slot(relocator.si, rel_target, r_type, sym_name);
       return true;
     }
   }
@@ -308,6 +433,7 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
       const ElfW(Addr) result = sym_addr + get_addend_norel();
       trace_reloc("RELO JMP_SLOT %16p <- %16p %s",
                   rel_target, reinterpret_cast<void*>(result), sym_name);
+      audit_reloc_target(relocator.si, rel_target, result, r_type, sym_name);
       *static_cast<ElfW(Addr)*>(rel_target) = result;
       return true;
     }
@@ -322,6 +448,7 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
       const ElfW(Addr) result = sym_addr + get_addend_rel();
       trace_reloc("RELO ABSOLUTE %16p <- %16p %s",
                   rel_target, reinterpret_cast<void*>(result), sym_name);
+      audit_reloc_target(relocator.si, rel_target, result, r_type, sym_name);
       *static_cast<ElfW(Addr)*>(rel_target) = result;
       return true;
     } else if (r_type == R_GENERIC_GLOB_DAT) {
@@ -332,6 +459,7 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
       const ElfW(Addr) result = sym_addr + get_addend_norel();
       trace_reloc("RELO GLOB_DAT %16p <- %16p %s",
                   rel_target, reinterpret_cast<void*>(result), sym_name);
+      audit_reloc_target(relocator.si, rel_target, result, r_type, sym_name);
       *static_cast<ElfW(Addr)*>(rel_target) = result;
       return true;
     } else if (r_type == R_GENERIC_RELATIVE) {
@@ -366,6 +494,11 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
         if (handle_text_relocs && !protect_segments()) return false;
         const ElfW(Addr) result = call_ifunc_resolver(ifunc_addr);
         if (handle_text_relocs && !unprotect_segments()) return false;
+        // The ifunc resolver is guest code: a resolver that answers with a
+        // small non-address value would put that value into the GOT and the
+        // next PLT call through it is exactly the issue #40 crash class.
+        audit_reloc_target(relocator.si, rel_target, result, r_type,
+                           "ifunc resolver result");
         *static_cast<ElfW(Addr)*>(rel_target) = result;
       }
       break;

@@ -256,6 +256,8 @@ void MainActivity::requestIntegrityToken(std::shared_ptr<FakeJni::JString> str) 
 }
 
 void MainActivity::launchUri(std::shared_ptr<FakeJni::JString> url) {
+    // ARGENT §830 (issue #40): a null URL used to crash in asStdString().
+    if(!url) return;
 #ifdef _WIN32
     // Windows port (BETA, stage5): no fork/exec - hand the URL to the shell
     ShellExecuteA(nullptr, "open", url->asStdString().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -274,10 +276,14 @@ void MainActivity::launchUri(std::shared_ptr<FakeJni::JString> url) {
 }
 
 void MainActivity::setClipboard(std::shared_ptr<FakeJni::JString> tocopy) {
+    // ARGENT §830 (issue #40): the guest can hand us a null string.
+    if(!tocopy) return;
     window->setClipboardText(tocopy->asStdString());
 }
 
 void MainActivity::share(std::shared_ptr<FakeJni::JString> title, std::shared_ptr<FakeJni::JString> string, std::shared_ptr<FakeJni::JString> url) {
+    // ARGENT §830 (issue #40): all three strings are guest-supplied.
+    if(!title || !string || !url) return;
     if((title->asStdString().find("\"") == std::string::npos) && (title->asStdString().find("\\") == std::string::npos) && (string->asStdString().find("\"") == std::string::npos) && (string->asStdString().find("\\") == std::string::npos)) {
 #ifdef _WIN32
         // Windows port (BETA, stage5): no zenity/osascript - open the URL, ignore text
@@ -300,6 +306,9 @@ void MainActivity::share(std::shared_ptr<FakeJni::JString> title, std::shared_pt
 }
 
 void MainActivity::shareFile(std::shared_ptr<FakeJni::JString> title, std::shared_ptr<FakeJni::JString> string, std::shared_ptr<FakeJni::JString> path) {
+    // ARGENT §830 (issue #40): title and path are guest-supplied and were
+    // dereferenced unchecked; `string` is unused by this implementation.
+    if(!title || !path) return;
     auto picker = FilePickerFactory::createFilePicker();
     picker->setMode(FilePicker::Mode::SAVE);
     picker->setTitle(title->asStdString());
@@ -649,7 +658,10 @@ FakeJni::JInt MainActivity::getKeyFromKeyCode(FakeJni::JInt keyCode, FakeJni::JI
         return 0;
     }
 
-    if(keyCode >= AKEYCODE_F1 && keyCode <= AKEYCODE_F12 || textInput->isEnabled() /* Would cause flickering in commandblock textediting while in textedit mode */) {
+    // ARGENT §830 (issue #40): textInput is optional here (the Ctlr+V path
+    // above already treats it as nullable), so dereference it only when the
+    // guest gave us one - a null here crashed the tick loop's key lookup.
+    if(keyCode >= AKEYCODE_F1 && keyCode <= AKEYCODE_F12 || (textInput && textInput->isEnabled()) /* Would cause flickering in commandblock textediting while in textedit mode */) {
         return 0;
     }
     auto ret = lastChar;
@@ -699,8 +711,12 @@ void MainActivity::lockCursor() {
 }
 
 void MainActivity::unlockCursor() {
-    FakeJni::LocalFrame frame;
-    ((jnivm::VM&)frame.getJniEnv().getVM()).GenerateClassDump("/Users/christopher/Documents/minecraft/m1-build/cl.cpp");
+    // ARGENT §830 (issue #40): removed the upstream debug leftover that
+    // generated a full JNI class dump to a hardcoded macOS path on every
+    // mouse unlock. GenerateClassDump builds strings over every class the VM
+    // knows while live gameplay is waiting for the pointer, and the target
+    // path ("/Users/christopher/...") never existed on Windows - pure cost,
+    // no reader. The LocalFrame existed only for that call.
     CorePatches::showMousePointer();
 }
 
