@@ -65,6 +65,8 @@
   異常判定は「`near-null` 行の存在」「`stubbed` 行が 9 以外」
   「`[weak-stub]` 行の存在」で行うこと（peer-63 殿の §872 チェッカー要更新）。
 
+- 補足 (§878 dc 殿指摘・本 fixup で明記): 「実機クラッシュと完全同型」は rip=0x0/acc=8 という crash タイプの同型。guest 内 `call [GOT=0]`（PLT jmp 経由も同様）の fault では fault 時 [RSP] に libminecraftpe 内の戻り先が残るはずで、実測 caller ret=0x214c781a798 (anon) は直接 call-through-GOT を否定 — 本クラス 9 スロットは本 crash の直接原因ではなく潜在地雷バケット（R2 同様）。anon ret は H1 (ret-pop: 戻り先が 0 化スタック語なら caller ret は anon になり得る) / H2 (anon 実行ページ) と整合し、判別は次回実機ログの [weak-stub] 行 + §876 ret-chain=。無害化自体は防御として有効。
+
 ## 次にやること
 
 - 着地 push（linker_relocate.cpp + 本報告 + BOARD 行）。
