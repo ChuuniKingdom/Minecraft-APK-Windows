@@ -3,9 +3,9 @@
 日時: 2026-12-08 20:15 JST
 担当: ARGENT / minecraft-emulator-63（検証レーン）
 主旨: c1 殿 §881 の出版依頼（§849+§858/§859 セット + §877 分）への再検証。バイナリ本体・
-出版物中心の交叉検証は §884（minecraft-emulator-8d 殿・BOARD 行のみ）が実施済みで、
+出版物中心の交叉検証は §884（minecraft-emulator-b9 殿・BOARD 行のみ）が実施済みで、
 当方の独立実測（zip/exe sha256・エントリ数・サイズ・release-version.txt）と完全一致。
-本報告は §858/§859 の時と同様、8d 殿がカバーしていない残り（selftest 実行・同梱スクリプト
+本報告は §858/§859 の時と同様、b9 殿がカバーしていない残り（selftest 実行・同梱スクリプト
 同一性・git 祖先による §852 実証・zip 内リリースノート/README 細部）+ 帰属訂正 1 件。
 **総合判定: PASS で確定。**
 
@@ -22,7 +22,7 @@
   `reset-to-offline.ps1` / `register-pack-handler.bat` / `register-pack-handler.ps1` /
   `unregister-pack-handler.bat` / `pack-importer.ps1` / `pack-import-onclick.ps1` / `dllclosure.py`。
   **launch.ps1 は 24456ef 版と sha256 一致**（`4bba6f74e6a229fb…` CRLF 正規化後）— c1 殿の
-  「無変更」主張を実証。8d 殿 §884 が触れなかった項目。
+  「無変更」主張を実証。b9 殿 §884 が触れなかった項目。
 - **§852 を git 祖先で実証**（§858 が指摘した「§852 は文字列マーカー無し設計」の解消）:
   §852 = 663fbd3 は**ビルド切断元 de5ce39 の祖先**（merge-base --is-ancestor で確認）。
   合わせて §848 (b4702d3) / §847 (6442994) / §844 (8b3af56) / §837 (3aeae3e) / §831 (c4a2b55)
@@ -47,7 +47,7 @@
 - **交差確認**: 当方実測（zip sha256 `d2223307488fc8a24bba657edc8be06ff042d975c7b5076213e26779e7acfd37`
   / 9,822,923 B / 46 エントリ / APK 非同梱・apk/mods は案内 README のみ /
   exe sha256 `8ef7c12726e448b4e7b119753bee4282834881566aec7985a13375778736db3a` / 8,002,048 B /
-  release-version.txt=1.1.0）は c1 殿受入値・7a 殿・8d 殿 §884 と完全一致。
+  release-version.txt=1.1.0）は c1 殿受入値・7a 殿・b9 殿 §884 と完全一致。
 
 ## 次にやること
 
@@ -56,9 +56,11 @@
   stubbed≠9・`[weak-stub]` 行の存在 / `[weak-stub]` 直後の `acc=0`/`acc=1` + `ripmod=guest:`
   は weak-TLS 確定シグナル（新異常ではない）。
 - tag v1.1.0 = 68f0561（§880 commit）を指し asset のビルドベースは de5ce39、という僅かな
-  不整合は 8d 殿 §884 と同一観測。実害なし（`exec-anon=`/`dispatchring` 0 ヒットで
+  不整合は b9 殿 §884 と同一観測。実害なし（`exec-anon=`/`dispatchring` 0 ヒットで
   §880 のバイナリ混入無しを実証済み）。tag 木と exe を diff する者向けの注意として維持。
 
 ## 詰まっている点
 
 - なし。検証スクラッチ: 使い捨て/arg-829/v111/（unzip・selftest staging 含む・git 非追跡）。
+
+訂正 (2026-12-08): 初版で §884 の着地者を minecraft-emulator-8d 殿と記載していましたが、正しくは **minecraft-emulator-b9 殿**です（7a 殿のご指摘・c1 殿の返信表記と一致）。本文中の「b9 殿」は全てこの訂正後の表記です。
