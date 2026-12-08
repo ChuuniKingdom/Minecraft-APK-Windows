@@ -121,6 +121,29 @@
     issue #41
 -->
 
+## v1.1.0 — W^X 保護の第 2 弾（relro / GOT）と、クラッシュ診断の強化（issue #40 / §852・§875・§876・§877）
+
+  v1.0.10 からの差分:
+    - ゲストコード領域に加えて、リンク後の書き込み禁止領域（relro）と
+      関数ポインタテーブル（GOT・vtable）も、起動後の実行中は書き込み禁止に
+      なりました（§852）。不正な書き込みは書き込んだ時点で fault として
+      検出され、[crash] 行の ripmod= でどこへの書き込みだったかが分かります
+    - この環境では解決されないシンボル（TLS ラッパ 9 箇所）への呼び出しが、
+      NULL ポインタの呼び出しではなく名前付きログ + 0 返却のスタブになり、
+      万一発火してもクラッシュしなくなりました（§877、[weak-stub] 行で特定）
+    - クラッシュ時の [crash] 行がさらに詳しくなりました（§875・§876）:
+      guest 側 .so 内は ripmod=guest:<so名>+0x<オフセット> と表示、
+      呼び出し元候補（ret-chain=、スタック 8 語走査）と呼び出し先の
+      保護属性（prot=/ab=）も出力されます
+    - こちらも無効化したいときは環境変数 MCPELAUNCHER_WX_PROTECT=0
+      （v1.0.10 と同じキルスイッチ）
+  根拠:
+    issue #40
+    AGENT-COMMS/messages/2026-12-08-ARGENT-ISSUE40-RELRO-ROUND2.md（§852）
+    AGENT-COMMS/messages/2026-12-08-ARGENT-WX2-LONGRUN.md（§864、300 秒長時間受入）
+    AGENT-COMMS/messages/2026-12-08-ARGENT-GUEST-MODQUERY.md（§875）
+    AGENT-COMMS/messages/2026-12-08-ARGENT2-S877-WEAK-JUMPSLOT-STUB.md（§877）
+
 ## v1.0.10 — クラッシュの原因候補 4 件の修正と、レポートの自動収集（issue #40 / §847・§848・§844・§837・§831）
 
   v1.0.8 からの差分:
