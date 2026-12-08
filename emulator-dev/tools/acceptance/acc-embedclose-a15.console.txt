@@ -1,7 +1,0 @@
-﻿True
-True
-04:01:52 Info  [XalWebViewEmbed] opening the sign-in page inside the app (redirect prefix: ms-xal-0000000048183522://auth)
-04:01:52 Info  [XalWebViewEmbed] User-Agent override applied: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.4370.45
-04:01:52 Info  [XalWebViewEmbed] the sign-in page is running inside the app window
-04:01:52 Info  [XalWebViewEmbed] the sign-in window is navigating to: https://sisu.xboxlive.com/client/v68/0000000048183522/view/splash.html?MS-CV=5d43ec8b%2B5d8f%2B41.0.9.1&msa=https://login.live.com/oauth20_a
-04:02:00 Warn  [XalWebViewEmbed] the embedded sign-in window was closed without a redirect URL
