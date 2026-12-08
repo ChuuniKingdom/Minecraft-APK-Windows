@@ -55,6 +55,34 @@ function Get-DllImports([string]$file) {
     }
 }
 
+# Copies one launcher-side file into the staging dir. This is the single
+# place that decides "missing file" handling: -Required turns it into a
+# build failure, without it the file is optional and the zip stays valid
+# (only a warning is printed). $stage is resolved from the caller's scope
+# at call time, as usual in PowerShell.
+# ARGENT 2026-12-08 (§829 refactor): replaces the eight copy-or-warn blocks
+# that each repeated Test-Path / Copy-Item / Write-Warning.
+function Copy-ReleaseFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$SrcDir = $here,
+        [string]$WarnReason = '',
+        [switch]$Required
+    )
+    $src = Join-Path $SrcDir $Name
+    if (Test-Path $src) {
+        Copy-Item $src (Join-Path $stage $Name)
+        return $true
+    }
+    if ($Required) { throw "$Name missing: $src" }
+    if ($WarnReason) {
+        Write-Warning "$Name missing ($WarnReason): $src"
+    } else {
+        Write-Warning "$Name missing (optional): $src"
+    }
+    return $false
+}
+
 $stage = Join-Path $env:TEMP ("mcpe-beginner-stage-" + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force $stage | Out-Null
 
@@ -144,35 +172,21 @@ try {
     Copy-Item (Join-Path $here 'Minecraft-Windows.bat') $stage
     # the second entry point always asks which APK (which Minecraft version)
     # to run; the first one reuses the last pick
-    if (Test-Path (Join-Path $here 'Minecraft-Windows-choose.bat')) {
-        Copy-Item (Join-Path $here 'Minecraft-Windows-choose.bat') $stage
-    }
-    Copy-Item (Join-Path $here 'launch.ps1')            $stage
+    $null = Copy-ReleaseFile 'Minecraft-Windows-choose.bat'
+    $null = Copy-ReleaseFile 'launch.ps1' -Required
     # apk-manager.ps1 carries the APK version manager: the manifest reader,
     # the version table and the upgrade/downgrade installer that launch.ps1
     # uses.  It has to travel with the launcher.
-    $apkManager = Join-Path $here 'apk-manager.ps1'
-    if (-not (Test-Path $apkManager)) { throw "apk-manager.ps1 missing: $apkManager" }
-    Copy-Item $apkManager $stage
-    Copy-Item (Join-Path $here 'README-はじめにお読みください.txt') $stage
+    $null = Copy-ReleaseFile 'apk-manager.ps1' -Required
+    $null = Copy-ReleaseFile 'README-はじめにお読みください.txt' -Required
     # reset-to-offline.ps1 travels with the release: the README explains how
     # to get back to the first-run "Get started" screen (section 753), and
     # the instruction is useless without the script next to it.
-    $resetScript = Join-Path $here 'reset-to-offline.ps1'
-    if (Test-Path $resetScript) {
-        Copy-Item $resetScript $stage
-    } else {
-        Write-Warning 'reset-to-offline.ps1 missing from the release dir (the README reset section needs it)'
-    }
+    $null = Copy-ReleaseFile 'reset-to-offline.ps1' -WarnReason 'the README reset section needs it'
     # offline-menu.ps1 is the library launch.ps1 dot-sources for the automatic
     # offline-route adjustment (issue #32, -Offline / -OfflineMenu switches).
     # Without it launch.ps1 only prints a warning, so it has to ship too.
-    $offlineMenu = Join-Path $here 'offline-menu.ps1'
-    if (Test-Path $offlineMenu) {
-        Copy-Item $offlineMenu $stage
-    } else {
-        Write-Warning 'offline-menu.ps1 missing: launch.ps1 will skip the automatic offline-route adjustment'
-    }
+    $null = Copy-ReleaseFile 'offline-menu.ps1' -WarnReason 'launch.ps1 will skip the automatic offline-route adjustment'
 
     # pack importer (issue #43): the mods/ folder auto-import + the
     # double-click association.  launch.ps1 dot-sources pack-importer.ps1
@@ -180,23 +194,18 @@ try {
     foreach ($f in 'pack-importer.ps1', 'pack-import-onclick.ps1',
                  'register-pack-handler.ps1', 'register-pack-handler.bat',
                  'unregister-pack-handler.bat') {
-        $src = Join-Path $here $f
-        if (Test-Path $src) { Copy-Item $src $stage } else { Write-Warning "pack importer file missing: $src" }
+        $null = Copy-ReleaseFile $f -WarnReason 'launch.ps1 will skip the mods auto-import'
     }
 
     # self-updater (issue #44): launch.ps1 dot-sources updater.ps1 before the
     # launch to offer "更新しますか [はい/いいえ]" when a newer release exists.
     # -ReleaseVersion stamps the version so the updater knows what is installed
     # (without the stamp it falls back to the version this script first shipped in).
-    $updater = Join-Path $here 'updater.ps1'
-    if (Test-Path $updater) {
-        Copy-Item $updater $stage
+    if (Copy-ReleaseFile 'updater.ps1' -WarnReason 'launch.ps1 will skip the release update check') {
         if ($ReleaseVersion) {
             Set-Content -Path (Join-Path $stage 'release-version.txt') -Encoding ascii -Value $ReleaseVersion
             Write-Host ("release-version.txt: " + $ReleaseVersion)
         }
-    } else {
-        Write-Warning 'updater.ps1 missing: launch.ps1 will skip the release update check'
     }
     $modsDir = Join-Path $stage 'mods'
     New-Item -ItemType Directory -Force $modsDir | Out-Null
@@ -250,8 +259,7 @@ try {
     if (-not $NimbusDir) { $NimbusDir = Join-Path $tools 'nimbus\release' }
     if (Test-Path $NimbusDir) {
         foreach ($f in 'THIRD-PARTY-NOTICES.md', 'setup-game-data.ps1', 'dllclosure.py') {
-            $src = Join-Path $NimbusDir $f
-            if (Test-Path $src) { Copy-Item $src $stage } else { Write-Warning "nimbus tool missing: $src" }
+            $null = Copy-ReleaseFile $f -SrcDir $NimbusDir
         }
     } else {
         Write-Warning "nimbus release dir not found: $NimbusDir (THIRD-PARTY-NOTICES.md not shipped)"
