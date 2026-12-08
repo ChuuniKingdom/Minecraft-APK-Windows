@@ -2,6 +2,7 @@
 #include "main_activity.h"
 #include <log.h>
 #include "lib_http_client.h"
+#include <atomic>
 #include <utility>
 #include <jnivm/bytebuffer.h>
 #include <curl/curl.h>
@@ -32,7 +33,13 @@ private:
     void* curl;
     std::mutex curlMu;
     void* jvm;
-    bool connected = false;
+    // §823 (2026-12-08, issue #40 lane): this flag is written by the guest
+    // thread (disconnect) and read/written by the worker thread (the receive
+    // loop, sendOpened/sendClosed), so it is atomic. It used to be a plain
+    // bool - a data race, and with the worker now holding a strong reference
+    // to the object the race window is real instead of being masked by the
+    // object dying under the worker.
+    std::atomic<bool> connected{false};
     struct curl_slist* header = nullptr;
     void sendOpened();
     void sendClosed();

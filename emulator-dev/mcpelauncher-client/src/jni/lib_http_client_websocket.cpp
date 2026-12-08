@@ -26,7 +26,13 @@ typedef struct {
 void ws_append(ws_msg* m, const void* src, size_t n) {
     if(m->len + n > m->cap) {
         size_t newcap = (m->len + n) * 2;
-        m->data = (char*)realloc(m->data, newcap);
+        // §823 (2026-12-08, issue #40 lane): a failed realloc used to store
+        // null into m->data and memcpy to null + m->len right after.
+        void *p = realloc(m->data, newcap);
+        if(!p) {
+            return;
+        }
+        m->data = (char*)p;
         m->cap = newcap;
     }
     memcpy(m->data + m->len, src, n);
@@ -91,14 +97,44 @@ HttpClientWebSocket::~HttpClientWebSocket() {
 
 void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::shared_ptr<FakeJni::JString> wst) {
 #ifndef NDEBUG
-    Log::trace("HttpClientWebSocket", "connect called, url: %s, wst: %s", url->asStdString().c_str(), wst->asStdString().c_str());
+    Log::trace("HttpClientWebSocket", "connect called, url: %s, wst: %s",
+               url ? url->asStdString().c_str() : "(null)",
+               wst ? wst->asStdString().c_str() : "(null)");
 #endif
-    std::thread([=]() {
+    // §823 (2026-12-08, issue #40 lane): the worker now holds a STRONG
+    // reference for its whole body - the same fix the HTTP request worker
+    // got (§750).  The old lambda captured the raw `this`: the guest can
+    // drop its last reference to the socket while the thread is still inside
+    // curl_ws_recv or dispatching onMessage / onClose, the destructor then
+    // runs curl_easy_cleanup and frees the object, and the thread keeps
+    // reading freed members and calls getClass() on freed memory -
+    // dispatching through whatever the reuse left behind.  That is the same
+    // shape as the issue #40 crash (execute fault at a garbage address such
+    // as 0xe1) in a live multiplayer session, where the RTA websocket stays
+    // open for minutes while the guest tears down and replaces sockets.
+    //
+    // Holding the reference also restores the platform contract: on Android
+    // the JVM keeps the object alive until its callbacks fired, so the guest
+    // may rely on onOpen / onMessage / onClose arriving for every socket it
+    // connected.  The destructor (curl_easy_cleanup) now runs only after the
+    // worker is done with the handle.
+    auto base = this->shared_from_this();
+    // jnivm's own idiom (jnitypes.h UnpackJObject): the aliasing constructor
+    // keeps the control block of the base shared_ptr alive while the pointer
+    // points at the derived type.
+    auto self = std::shared_ptr<HttpClientWebSocket>(
+            base, dynamic_cast<HttpClientWebSocket *>(base.get()));
+    std::thread([self, url, wst]() {
+        // The strings are materialised once on the worker; CURLOPT_URL and
+        // curl_slist_append both copy what they keep, so nothing outlives
+        // these locals here.
+        const std::string urlStr = url ? url->asStdString() : std::string();
+        const std::string wstStr = wst ? wst->asStdString() : std::string();
 #ifdef ENABLE_WEBSOCKETS
-        curl_easy_setopt(curl, CURLOPT_URL, url->asStdString().c_str());
-        header = curl_slist_append(header, ("Sec-WebSocket-Protocol: " + wst->asStdString()).data());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header);
-        auto ret = curl_easy_perform(curl);
+        curl_easy_setopt(self->curl, CURLOPT_URL, urlStr.c_str());
+        self->header = curl_slist_append(self->header, ("Sec-WebSocket-Protocol: " + wstStr).c_str());
+        curl_easy_setopt(self->curl, CURLOPT_HTTPHEADER, self->header);
+        auto ret = curl_easy_perform(self->curl);
         if(ret != CURLE_OK) {
             // ARGENT (2026-12-04): the URL and the curl error are the only
             // way to tell *which* websocket failed.  The guest opens several
@@ -106,23 +142,23 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
             // failing one makes the guest give up on the multiplayer
             // session, so the reason belongs in the log.
             Log::error("HTTPClientWebSocket", "websocket connect failed url=%s curl=%d (%s)",
-                       url->asStdString().c_str(), (int)ret, curl_easy_strerror(ret));
+                       urlStr.c_str(), (int)ret, curl_easy_strerror(ret));
         }
         if(ret == CURLE_OK) {
-            sendOpened();
+            self->sendOpened();
 
             ws_msg msg = {0};
 
-            while(connected) {
+            while(self->connected) {
                 char buf[512];
                 size_t n;
                 CURL_WS_META_CONST struct curl_ws_frame* meta;
 
-                curlMu.lock();
-                CURLcode rc = curl_ws_recv(curl, buf, sizeof(buf), &n, &meta);
+                self->curlMu.lock();
+                CURLcode rc = curl_ws_recv(self->curl, buf, sizeof(buf), &n, &meta);
                 curl_socket_t sock;
-                curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &sock);
-                curlMu.unlock();
+                curl_easy_getinfo(self->curl, CURLINFO_ACTIVESOCKET, &sock);
+                self->curlMu.unlock();
 
                 if(rc == CURLE_AGAIN) {
                     poll_socket(sock, 100);  // sleep until readable
@@ -138,9 +174,9 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
                 }
 
                 if(meta->flags & CURLWS_PING) {
-                    curlMu.lock();
-                    curl_ws_send(curl, buf, n, NULL, 0, CURLWS_PONG);
-                    curlMu.unlock();
+                    self->curlMu.lock();
+                    curl_ws_send(self->curl, buf, n, NULL, 0, CURLWS_PONG);
+                    self->curlMu.unlock();
                     continue;
                 }
 
@@ -153,16 +189,20 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
 #ifndef NDEBUG
                         Log::trace("HttpClientWebSocket", "Got message: %s", cont.c_str());
 #endif
-                        FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
-                        auto method = getClass().getMethod("(Ljava/lang/String;)V", "onMessage");
-                        method->invoke(frame.getJniEnv(), this, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(cont)));
+                        FakeJni::LocalFrame frame(*(FakeJni::Jvm*)self->jvm);
+                        auto method = self->getClass().getMethod("(Ljava/lang/String;)V", "onMessage");
+                        if(method) {
+                            method->invoke(frame.getJniEnv(), self.get(), frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(cont)));
+                        }
                     } else if(meta->flags & CURLWS_BINARY) {
 #ifndef NDEBUG
                         Log::trace("HttpClientWebSocket", "Got binary message");
 #endif
-                        FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
-                        auto method = getClass().getMethod("(Ljava/nio/ByteBuffer;)V", "onBinaryMessage");
-                        method->invoke(frame.getJniEnv(), this, frame.getJniEnv().createLocalReference(std::make_shared<jnivm::ByteBuffer>(msg.data, msg.len)));
+                        FakeJni::LocalFrame frame(*(FakeJni::Jvm*)self->jvm);
+                        auto method = self->getClass().getMethod("(Ljava/nio/ByteBuffer;)V", "onBinaryMessage");
+                        if(method) {
+                            method->invoke(frame.getJniEnv(), self.get(), frame.getJniEnv().createLocalReference(std::make_shared<jnivm::ByteBuffer>(msg.data, msg.len)));
+                        }
                     }
                     msg.len = 0;  // reuse buffer
                 }
@@ -174,33 +214,44 @@ void HttpClientWebSocket::connect(std::shared_ptr<FakeJni::JString> url, std::sh
                 msg.len = 0;
                 msg.cap = 0;
             }
-            sendClosed();
+            self->sendClosed();
         } else {
             Log::error("HTTPClientWebSocket", "websocket connection closed with an error url=%s",
-                       url->asStdString().c_str());
-            connected = false;
-            FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
-            auto method = getClass().getMethod("()V", "onFailure");
-            method->invoke(frame.getJniEnv(), this);
+                       urlStr.c_str());
+            self->connected = false;
+            FakeJni::LocalFrame frame(*(FakeJni::Jvm*)self->jvm);
+            auto method = self->getClass().getMethod("()V", "onFailure");
+            if(method) {
+                method->invoke(frame.getJniEnv(), self.get());
+            }
         }
 #else
         Log::error("HTTPClientWebSocket", "Missing curl websocket support");
-        sendOpened();
+        self->sendOpened();
 #endif
     }).detach();
 }
 
 void HttpClientWebSocket::addHeader(std::shared_ptr<FakeJni::JString> name, std::shared_ptr<FakeJni::JString> value) {
 #ifndef NDEBUG
-    Log::trace("HttpClientWebSocket", "addHeader called, name: %s, value: %s", name->asStdString().c_str(), value->asStdString().c_str());
+    Log::trace("HttpClientWebSocket", "addHeader called, name: %s, value: %s",
+               name ? name->asStdString().c_str() : "(null)",
+               value ? value->asStdString().c_str() : "(null)");
 #endif
-    header = curl_slist_append(header, (name->asStdString() + ": " + value->asStdString()).c_str());
+    // §823: the pointers come from the guest; a null one used to be a null
+    // deref in asStdString() (the same class as setHttpHeader's null header,
+    // atfix13).
+    if(!name)
+        return;
+    header = curl_slist_append(header, (name->asStdString() + ": " + (value ? value->asStdString() : std::string())).c_str());
 }
 
 FakeJni::JBoolean HttpClientWebSocket::sendMessage(std::shared_ptr<FakeJni::JString> msg) {
 #ifndef NDEBUG
-    Log::trace("HttpClientWebSocket", "sendMessage called, message: %s", msg->asStdString().c_str());
+    Log::trace("HttpClientWebSocket", "sendMessage called, message: %s", msg ? msg->asStdString().c_str() : "(null)");
 #endif
+    if(!msg)
+        return false;
 #ifdef ENABLE_WEBSOCKETS
     if(!connected) {
         return false;
@@ -217,6 +268,9 @@ FakeJni::JBoolean HttpClientWebSocket::sendBinaryMessage(std::shared_ptr<jnivm::
 #ifndef NDEBUG
     Log::trace("HttpClientWebSocket", "sendBinaryMessage called");
 #endif
+    // §823: guest-provided pointer, same null guard as sendMessage.
+    if(!msg)
+        return false;
 #ifdef ENABLE_WEBSOCKETS
     if(!connected) {
         return false;
@@ -256,7 +310,12 @@ void HttpClientWebSocket::sendOpened() {
 #endif
         FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
         auto method = getClass().getMethod("()V", "onOpen");
-        method->invoke(frame.getJniEnv(), this);
+        // §823: the callback lookup can come back unresolved; dispatching a
+        // null MethodProxy used to be unguarded here (the request path has
+        // checked OnRequestCompleted / OnRequestFailed since §750).
+        if(method) {
+            method->invoke(frame.getJniEnv(), this);
+        }
         connected = true;
     }
 }
@@ -268,5 +327,8 @@ void HttpClientWebSocket::sendClosed() {
     connected = false;
     FakeJni::LocalFrame frame(*(FakeJni::Jvm*)jvm);
     auto method = getClass().getMethod("(I)V", "onClose");
-    method->invoke(frame.getJniEnv(), this, 0);
+    // Same guard as sendOpened.
+    if(method) {
+        method->invoke(frame.getJniEnv(), this, 0);
+    }
 }
