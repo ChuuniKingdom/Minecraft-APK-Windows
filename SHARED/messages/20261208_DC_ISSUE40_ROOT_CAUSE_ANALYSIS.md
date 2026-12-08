@@ -19,11 +19,14 @@
    HC/XAsync/XTaskQueue シンボルはすべて内部定義で host 横断ゼロ。
 3. **根本原因候補ランク**: M1 = jnivm ENV解放-on-detach で guest キャッシュ
    JNIEnv* が dangling (worker: lib_http_client.cpp:502/553, 解放:
-   vm.cpp:537-546) / M2 = jnienvs[] operator[] null-insert 罠 → 偽 JNIEnv
-   ~0x600 (vm.cpp:644-654, jvm.cpp:50,54) / M3 = linker JUMP_SLOT skip で
-   stale GOT 残留 (linker_relocate.cpp ~341-345; **§830 audit は書き込みのみ
-   監視のため skip を観測不能**) / M4 = guest 内 HC call オブジェクト寿命競合
-   (host 修正不可)。
+   vm.cpp:537-546) / M2 [訂正 2026-12-08: 「operator[] null-insert → 偽 JNIEnv
+   ~0x600」は誤り — 実コードは jni_GetEnv (vm.cpp:557-562) が常に implicit
+   attach で有効 env を返す (spec 違反だが偽 env 無し)。M1 が本体] /
+   M3 = linker JUMP_SLOT skip で stale GOT 残留 (linker_relocate.cpp ~341-345;
+   §830 audit が kept-slot 監視で対応済み) / M4 = guest 内 HC call オブジェクト
+   寿命競合 (host 修正不可、retmod 待ち)。
+   **M1 は 04 殿 §826 の detachedEnvs parking (vm.cpp:543-551) で対処済み
+   (worktree 確認、origin push 待ち)。**
 
 ## 次にやること
 

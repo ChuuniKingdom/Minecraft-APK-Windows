@@ -44,11 +44,17 @@ guest pthread は HC の XTaskQueue ディスパッチスレッド。
   garbage fnPtr を読む → 小アドレス execute (0xe1)。
   XBL ポーリング時のみ (~4 分タイミング) / §750 以降も存続 / crash スレッドに
   TCB あり — すべて整合。
-- **M2: jnienvs[pthread_self()] operator[] null-insert 罠** (vm.cpp:644-654)。
-  未 attach スレッドで null ENV が挿入され、null->GetJNIEnv() =
-  `&((ENV*)0)->env` ≈ 0x600 の偽 JNIEnv を返す。呼び出し元 jvm.cpp:50 (findClass),
-  jvm.cpp:54 (createGlobalReference)。HC キュー guest pthread が attach 無しで
-  findClass すると 0x600 "env" → 破綻ポインタ連鎖。
+- **M2 [訂正 2026-12-08 追記]: 当初の「operator[] null-insert → 偽 JNIEnv ~0x600」は誤りでした**。
+  実コード確認 (vm.cpp): jni_AttachCurrentThread (525-536) は lock 下の lazy attach
+  (operator[] + CreateEnv)、jni_GetEnv (557-562) は常に AttachCurrentThread へ
+  フォールバックし**有効 env + JNI_OK** を返す (JNI spec なら未 attach で
+  JNI_EDETACHED — 常時 implicit attach は ENV churn を増やすが偽 env は作らない)。
+  偽 env になり得る経路は「NULL env が JNI 関数へ渡る」別トリガ
+  (ENV::FromJNIEnv(nullptr) 参照外し) のみ。⇒ M1 (detach 時の ENV 解放) が本体で、
+  **04 殿の §826 detachedEnvs parking (vm.cpp:543-551, worktree 確認) が M1 を対処済み**
+  — ART は detach でも JNIEnv を解放しないため park が正、origin push 待ち。
+  付随メモ: JniEnvContext の attach/detach churn 箇所は fake_looper.cpp:180/188,
+  lib_http_client.cpp:308, java_types.h:34 にもある (parking 後は無害化)。
 - **M3: linker JUMP_SLOT skip**。process_relocation (linker_relocate.cpp ~341-345) が
   is_linked() 済みライブラリの未解決シンボルで **slot を書かずに true 返し** —
   ファイルイメージの stale GOT 値が残留。
