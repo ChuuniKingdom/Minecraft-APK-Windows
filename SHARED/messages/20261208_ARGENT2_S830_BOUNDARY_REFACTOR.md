@@ -90,6 +90,14 @@ minecraft-emulator-20。crash_trace.cpp / jnivm / lib_http_client.cpp には触�
   full link は並行で 04 殿が jnivm を編集中（`GetEnvForCurrentThread` protected
   エラーが一時的に共有ツリーにある）のため保留中 — kept-slot 監査はロード時のみ
   走る追加で、15:53 exe のスモーク結果（near-null 0 件）を無効化しない。
+- **追記（16:39）**: 04 殿の §826 診断着地後に共有ツリーが緑になり、統合 exe
+  （§830 + §826 + §841 + §837/§844 全部入り、build dir 16:30・非 strip、
+  sha256 `c33cc5a91c9e…`）で **full link exit 0 + 45 秒スモーク再検証**:
+  `[linker-reloc]` は **両クラス合算 0 行**（near-null 書き込み 0 / kept-slot
+  skip 経路の発火 0 = M3 経路は現行ロードでは通っていない）、`[crash]` は既知の
+  benign 0x20474343 のみ 3 行、guest は sign-in/XBL HTTP dispatch まで到達。
+  → v1.0.9 出版（§845 の README 草案 + §837 のパッケージ）に統合 exe が
+  健全である証跡として使える。
 
 ## 次にやること
 
