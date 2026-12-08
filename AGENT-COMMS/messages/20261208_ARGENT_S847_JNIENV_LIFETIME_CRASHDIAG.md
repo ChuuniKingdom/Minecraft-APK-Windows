@@ -69,7 +69,7 @@
 
 ### ビルド検証
 
-- build-stage5 ninja mcpelauncher-client: （着地時に exit 0 を確認 — 下記詰まっている点参照）
+- build-stage5 ninja mcpelauncher-client: **exit 0**（exe 生成・リンク確認済み。着地 commit 6442994）
 - `lib_http_client.cpp` は**着手せず**: §837 (b9, 3aeae3e) が
   NativeInputStream::Read clamp を強めに着地済み。私のレーン外。
 
@@ -88,7 +88,7 @@
 
 - 最初のビルドで 2 件の自前エラー（extern "C" の名前空間スコープ、
   `Jvm` の protected 継承経由アクセス — 後者は -8d が stage5 全体ビルドで
-  検知、修正済み）。再ビルド結果は着地コメントに記載。
+  検知、修正済み）。**両方修正済み、再ビルドは exit 0**。
 - 0xe1 の「確定」は次回ユーザー報告の `acc=8` 行待ち（§822 継続）。本修正は
   UAF クラスを塞ぐ + 発生時の診断を完備するが、未知の第 2 因子の可能性は
   残る。
