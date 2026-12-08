@@ -223,6 +223,13 @@ template<> jobject jnivm::defaultVal(ENV* env, std::string signature) {
 // a jlong reproduces the argument exactly. F/D args or returns would need
 // XMM registers and are rejected via `supported`.
 static jlong callNativeFnPtr(JNIEnv *env, Method *mid, void *thisOrClass, const jvalue *args, bool *supported) {
+    // ARGENT §875 (issue #40): belt-and-suspenders - every current call site
+    // checks `mid->native` before reaching here, but a call through a null
+    // fnPtr is exactly rip=0x0 acc=8; refuse instead of faulting.
+    if(!mid || !mid->native) {
+        if(supported) *supported = false;
+        return 0;
+    }
     const std::string &sig = mid->signature;
     auto rp = sig.find('(');
     auto rb = rp == std::string::npos ? std::string::npos : sig.find(')', rp);

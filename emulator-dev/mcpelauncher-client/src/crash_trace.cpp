@@ -58,6 +58,12 @@
 // is lock-free and snapshot-safe from a VEH.
 #include <jnivm/dispatchring.h>
 
+// §875 (peer -8d) / §876 (ARGENT): in-process guest module resolution for
+// the crash handler. Guest .so mappings are VirtualAlloc'd and invisible to
+// GetModuleHandleExW; this walks the linker's soinfo list with readability
+// guards, no locks and no allocation, so it is callable from the VEH.
+#include <mcpelauncher/linker.h>
+
 namespace {
 
 constexpr ULONG kMaxFrames = 64;
@@ -329,6 +335,44 @@ const char *memoryState(const void *address) {
     return "other";
 }
 
+// ARGENT §875 (issue #40): page protection of `address` as a short token.
+// The discriminator the v1.0.10 field report was missing: a caller ret in
+// committed memory could be real code (the page is PAGE_EXECUTE_*) or just a
+// data/garbage word that happens to look like an address (non-executable
+// page - the faulting instruction was then a jmp/tail-call and [RSP] held
+// leftover stack data, not a return address).
+static void protectionToken(const void *address, char *out, size_t outsz) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(address, &info, sizeof(info)) == 0) { snprintf(out, outsz, "?"); return; }
+    if (info.State != MEM_COMMIT) { snprintf(out, outsz, "-"); return; }
+    const DWORD p = info.Protect & ~(PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE | PAGE_TARGETS_INVALID);
+    const bool guard = (info.Protect & PAGE_GUARD) != 0;
+    const char *base;
+    switch (p) {
+    case PAGE_NOACCESS: base = "na"; break;
+    case PAGE_READONLY: base = "r"; break;
+    case PAGE_READWRITE: base = "rw"; break;
+    case PAGE_WRITECOPY: base = "wc"; break;
+    case PAGE_EXECUTE: base = "x"; break;
+    case PAGE_EXECUTE_READ: base = "rx"; break;
+    case PAGE_EXECUTE_READWRITE: base = "rwx"; break;
+    case PAGE_EXECUTE_WRITECOPY: base = "xwc"; break;
+    default: base = "?"; break;
+    }
+    snprintf(out, outsz, "%s%s", guard ? "g" : "", base);
+}
+
+// ARGENT §875: AllocationBase of the region holding `address` (0 when not
+// committed/reserved). Chain words that share one AllocationBase come from
+// one reservation; for guest runtime-mmap'd code pages this groups stack
+// words into per-allocation frames without needing the linker's module list.
+static uintptr_t allocationBaseOf(const void *address) {
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(address, &info, sizeof(info)) == 0) return 0;
+    if (info.State == MEM_FREE) return 0;
+    return reinterpret_cast<uintptr_t>(info.AllocationBase);
+}
+
 // True when the instruction at `code` carries an FS segment override. This is
 // the same rule the shim's repair handler uses (guest_tcb.cpp): the guest
 // emits an FS prefix for its TLS accesses, and an FS access with the FS base
@@ -391,6 +435,23 @@ void formatAddress(uintptr_t addr, char *buffer, size_t size) {
     snprintf(buffer, size, "<no module>");
 }
 
+// ARGENT §876 (issue #40): guest-library fallback for the short module
+// token. Guest .so mappings are VirtualAlloc'd, invisible to
+// GetModuleHandleExW - the linker's soinfo walk (§875) resolves them
+// in-process, so a field report no longer needs the offline notifylldb
+// step. Prints "guest:<soname>+0x<offset>".
+static bool formatGuestModule(uintptr_t addr, char *buffer, size_t size) {
+    size_t base = 0, gsize = 0;
+    const char *gname = nullptr;
+    if (linker_find_guest_module_at(addr, &base, &gsize, &gname) &&
+        gname != nullptr) {
+        snprintf(buffer, size, "guest:%s+0x%llx", gname,
+                 (unsigned long long) (addr - base));
+        return true;
+    }
+    return false;
+}
+
 // Prints an address and the module it belongs to.
 void describeAddress(uintptr_t addr) {
     char description[320] = {0};
@@ -417,6 +478,7 @@ void formatAddressShort(uintptr_t addr, char *buffer, size_t size) {
                  (unsigned long long) (addr - reinterpret_cast<uintptr_t>(module)));
         return;
     }
+    if (formatGuestModule(addr, buffer, size)) return;
     snprintf(buffer, size, "<no module>");
 }
 
@@ -694,11 +756,16 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
                 *reinterpret_cast<const uintptr_t *>(rsp);
             if (ret >= 0x10000) {
                 char retMod[128];
+                char retProt[8];
                 formatAddressShort(ret, retMod, sizeof(retMod));
+                protectionToken(reinterpret_cast<const void *>(ret), retProt,
+                                sizeof(retProt));
                 fprintf(stderr,
-                        "[crash] caller ret=0x%llx retmod=%s mem=%s\n",
+                        "[crash] caller ret=0x%llx retmod=%s mem=%s prot=%s ab=0x%llx\n",
                         (unsigned long long) ret, retMod,
-                        memoryState(reinterpret_cast<const void *>(ret)));
+                        memoryState(reinterpret_cast<const void *>(ret)), retProt,
+                        (unsigned long long) allocationBaseOf(
+                            reinterpret_cast<const void *>(ret)));
             } else {
                 fprintf(stderr, "[crash] caller ret=0x%llx (near-null)\n",
                         (unsigned long long) ret);
@@ -707,6 +774,55 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             fprintf(stderr, "[crash] caller ret unreadable (rsp=0x%llx mem=%s)\n",
                     (unsigned long long) rsp,
                     memoryState(reinterpret_cast<const void *>(rsp)));
+        }
+        // ARGENT §875 (-7a request, -63 §872 proposal): scan several stack
+        // words beyond [RSP]. If the faulting instruction was a jmp /
+        // tail-call, [RSP] is NOT a return address but leftover stack data;
+        // deeper words then still hold real frames. prot= tells executable
+        // pages (generated/anonymous code, e.g. a guest lib's runtime
+        // mmap(PROT_EXEC)) apart from data words. All reads guarded,
+        // VEH-safe (no allocation, no locks, VirtualQuery only).
+        {
+            const uintptr_t retWord =
+                rspReadable >= 8
+                    ? *reinterpret_cast<const uintptr_t *>(rsp)
+                    : 0;
+            const uintptr_t retAb =
+                retWord >= 0x10000
+                    ? allocationBaseOf(reinterpret_cast<const void *>(retWord))
+                    : 0;
+            fprintf(stderr, "[crash] ret-chain=");
+            for (size_t i = 0; i < 8; ++i) {
+                const uintptr_t slot = rsp + i * 8;
+                if (readablePrefix(reinterpret_cast<const void *>(slot)) < 8) {
+                    fprintf(stderr, "%s+0x%zx:unreadable(%s)", i ? " " : "",
+                            i * 8,
+                            memoryState(reinterpret_cast<const void *>(slot)));
+                    continue;
+                }
+                const uintptr_t w =
+                    *reinterpret_cast<const uintptr_t *>(slot);
+                if (w < 0x10000) {
+                    fprintf(stderr, "%s+0x%zx:0x%llx(near-null)", i ? " " : "",
+                            i * 8, (unsigned long long) w);
+                    continue;
+                }
+                char prot[8];
+                protectionToken(reinterpret_cast<const void *>(w), prot,
+                                sizeof(prot));
+                const uintptr_t ab =
+                    allocationBaseOf(reinterpret_cast<const void *>(w));
+                fprintf(stderr, "%s+0x%zx:0x%llx(%s/%s,%s0x%llx)",
+                        i ? " " : "", i * 8, (unsigned long long) w,
+                        memoryState(reinterpret_cast<const void *>(w)), prot,
+                        ab == retAb && ab ? "ab*=" : "ab=",
+                        (unsigned long long) ab);
+                char gmod[96];
+                gmod[0] = '\0';
+                if (formatGuestModule(w, gmod, sizeof(gmod)))
+                    fprintf(stderr, ",%s", gmod);
+            }
+            fprintf(stderr, "\n");
         }
         {
             char ring[512];
