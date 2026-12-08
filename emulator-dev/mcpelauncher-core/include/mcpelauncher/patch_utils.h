@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdlib>
+#include <cstddef>
+#include <functional>
 
 class PatchUtils {
 
@@ -49,6 +51,14 @@ public:
     // function with the two instructions that set the return value to zero
     // and return.
     static void patchReturnZero(void* funcEntry);
+
+    // ARGENT 2026-12-08 (issue #40 W^X): the linker now write-protects guest
+    // code segments after relocation (see MCPELAUNCHER_WX_PROTECT). Any patch
+    // site that writes into guest code must wrap its writes in this helper:
+    // it temporarily makes [addr, addr+len) writable, runs body(), then
+    // restores the previous protection (exception-safe). If the protection
+    // change fails, body() runs directly so callers keep their old behavior.
+    static void withWritableCode(void* addr, size_t len, const std::function<void()>& body);
 
     static size_t getVtableSize(void** vtable);
 

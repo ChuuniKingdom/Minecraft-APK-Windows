@@ -112,6 +112,11 @@ size_t phdr_table_get_load_size(const ElfW(Phdr)* phdr_table, size_t phdr_count,
 int phdr_table_protect_segments(const ElfW(Phdr)* phdr_table,
                                 size_t phdr_count, ElfW(Addr) load_bias);
 
+// issue #40 (W^X): true unless MCPELAUNCHER_WX_PROTECT is set to
+// 0/off/false. Gates the restoration of load-segment protections (guest
+// .text must not stay writable for the lifetime of the process).
+bool phdr_table_wx_protect_enabled();
+
 int phdr_table_unprotect_segments(const ElfW(Phdr)* phdr_table, size_t phdr_count,
                                   ElfW(Addr) load_bias);
 

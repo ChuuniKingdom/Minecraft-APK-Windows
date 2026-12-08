@@ -3584,6 +3584,25 @@ bool soinfo::link_image(const SymbolLookupList& lookup_list, soinfo* local_group
     return false;
   }
 
+  // issue #40 (W^X): relocations are done, so the load segments no longer
+  // need to be writable. Restore the ELF-declared protections — the Windows
+  // port maps every segment writable and never restored them, leaving guest
+  // .text writable for the whole process lifetime. A stray write then
+  // corrupts code pointers silently and ends in the 0xe1 execute fault of
+  // issue #40.
+  if (phdr_table_wx_protect_enabled()) {
+    if (phdr_table_protect_segments(phdr, phnum, load_bias) < 0) {
+      DL_ERR("can't protect loadable segments for \"%s\": %s",
+             get_realpath(), strerror(errno));
+      return false;
+    }
+    fprintf(stderr, "[wx] %s: code re-protected (MCPELAUNCHER_WX_PROTECT=0 disables)\n",
+            get_soname() != nullptr ? get_soname() : "?");
+  } else {
+    fprintf(stderr, "[wx] %s: W^X protect disabled by MCPELAUNCHER_WX_PROTECT=0\n",
+            get_soname() != nullptr ? get_soname() : "?");
+  }
+
   DEBUG("[ finished linking %s ]", get_realpath());
 
 #if !defined(__LP64__)

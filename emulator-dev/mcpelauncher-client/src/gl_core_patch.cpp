@@ -38,7 +38,11 @@ void GLCorePatch::install(void *handle) {
     if(!ptr)
         throw std::runtime_error("Failed to find gl::supportsImmediateMode");
     unsigned char replace[6] = {0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3};
-    memcpy(ptr, replace, 6);
+    // issue #40 (W^X): guest code segments are write-protected after linking;
+    // flip the page writable for the duration of the patch.
+    PatchUtils::withWritableCode(ptr, sizeof(replace), [&] {
+      memcpy(ptr, replace, sizeof(replace));
+    });
 
     enabled = true;
 }

@@ -836,6 +836,18 @@ bool ElfReader::LoadSegments() {
         }
       }
 #endif
+      // issue #40 (W^X hardening): the segment was mapped writable for
+      // relocation convenience. Restore the ELF-declared protection right
+      // away on read-only segments (notably .text) so guest code pages are
+      // not writable for the lifetime of the process. A stray guest write
+      // into code previously corrupted code pointers silently, which showed
+      // up as the 0xe1 execute fault of issue #40.
+      // MCPELAUNCHER_WX_PROTECT=0 restores the old RWX-everywhere behavior.
+      if (phdr_table_wx_protect_enabled() && (phdr->p_flags & PF_W) == 0) {
+        if (mprotect(reinterpret_cast<void*>(seg_page_start), file_length, prot) < 0) {
+          DL_WARN("couldn't re-protect \"%s\" segment %zd: %s", name_.c_str(), i, strerror(errno));
+        }
+      }
     }
 
     // if the segment is writable, and does not end on a page boundary,
@@ -870,13 +882,32 @@ bool ElfReader::LoadSegments() {
   return true;
 }
 
+/* issue #40 (W^X): the Windows port maps every load segment writable and
+ * historically never restored the ELF protections, leaving guest .text
+ * writable for the whole process lifetime. Set MCPELAUNCHER_WX_PROTECT=0 to
+ * get the old behavior back if a patch site turns out to write guest code
+ * without going through PatchUtils::withWritableCode().
+ */
+bool phdr_table_wx_protect_enabled() {
+  static int cached = -1;
+  if (cached == -1) {
+    const char* v = getenv("MCPELAUNCHER_WX_PROTECT");
+    cached = (v != nullptr && (strcmp(v, "0") == 0 || strcmp(v, "off") == 0 ||
+                               strcmp(v, "false") == 0))
+                 ? 0 : 1;
+  }
+  return cached != 0;
+}
+
 /* Used internally. Used to set the protection bits of all loaded segments
  * with optional extra flags (i.e. really PROT_WRITE). Used by
  * phdr_table_protect_segments and phdr_table_unprotect_segments.
  */
 static int _phdr_table_set_load_prot(const ElfW(Phdr)* phdr_table, size_t phdr_count,
                                      ElfW(Addr) load_bias, int extra_prot_flags) {
-#if 0
+  if (!phdr_table_wx_protect_enabled()) {
+    return 0;
+  }
   const ElfW(Phdr)* phdr = phdr_table;
   const ElfW(Phdr)* phdr_limit = phdr + phdr_count;
 
@@ -889,8 +920,12 @@ static int _phdr_table_set_load_prot(const ElfW(Phdr)* phdr_table, size_t phdr_c
     ElfW(Addr) seg_page_end   = PAGE_END(phdr->p_vaddr + phdr->p_memsz) + load_bias;
 
     int prot = PFLAGS_TO_PROT(phdr->p_flags);
-    if ((extra_prot_flags & PROT_WRITE) == 0) {
-      // make sure we're never simultaneously writable / executable
+    if ((extra_prot_flags & PROT_WRITE) == 0 && (phdr->p_flags & PF_X) != 0) {
+      // make sure we're never simultaneously writable / executable.
+      // Only executable segments get PROT_EXEC here: stock bionic adds it to
+      // every non-writable segment to support ancient text-relocation
+      // binaries, but modern arm64/x86_64 APK libraries never have those and
+      // .rodata does not need to be executable.
       prot |= PROT_EXEC;
     }
 
@@ -901,7 +936,6 @@ static int _phdr_table_set_load_prot(const ElfW(Phdr)* phdr_table, size_t phdr_c
       return -1;
     }
   }
-#endif
   return 0;
 }
 
