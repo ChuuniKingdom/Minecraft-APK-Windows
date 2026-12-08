@@ -1,0 +1,157 @@
+﻿BETA MCPE probe configure - 2026-11-29T18:17:43
+-- Could NOT find PNG (missing: PNG_LIBRARY PNG_PNG_INCLUDE_DIR) 
+-- Configuring done (0.8s)
+-- Generating done (0.2s)
+-- Build files have been written to: C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpe-load-probe/build
+BETA_CONFIGURE_EXIT=0
+[1/78] Cross-emitting dummy libc.so (DT_NEEDED marker only)
+[2/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/rt.cpp.obj
+[3/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_debug.cpp.obj
+[4/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_block_allocator.cpp.obj
+[5/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/liblog_symbols.cpp.obj
+[6/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/libc/bionic/bionic_call_ifunc_resolver.cpp.obj
+[7/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_gdb_support.cpp.obj
+[8/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_dlwarning.cpp.obj
+[9/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/mapped_file.cpp.obj
+[10/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_mapped_file_fragment.cpp.obj
+[11/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/libc/async_safe/async_safe_log.cpp.obj
+[12/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_sdk_versions.cpp.obj
+[13/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_logger.cpp.obj
+[14/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_globals.cpp.obj
+[15/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_namespaces.cpp.obj
+[16/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/dlfcn.cpp.obj
+[17/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_phdr.cpp.obj
+[18/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_utils.cpp.obj
+[19/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_cfi.cpp.obj
+[20/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_relocate.cpp.obj
+[21/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/file.cpp.obj
+[22/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/utf8.cpp.obj
+[23/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_main.cpp.obj
+[24/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/stringprintf.cpp.obj
+[25/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/threads.cpp.obj
+[26/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_soinfo.cpp.obj
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_soinfo.cpp:221:10: warning: first argument in call to 'memset' is a pointer to non-trivially copyable type 'soinfo' [-Wnontrivial-memcall]
+  221 |   memset(this, 0, sizeof(*this));
+      |          ^
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_soinfo.cpp:221:10: note: explicitly cast the pointer to silence this warning
+  221 |   memset(this, 0, sizeof(*this));
+      |          ^
+      |          (void*)
+1 warning generated.
+[27/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/parsebool.cpp.obj
+[28/78] Building C object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/libc/upstream-openbsd/lib/libc/string/strlcpy.c.obj
+[29/78] Building C object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/libc/upstream-openbsd/lib/libc/string/strlcat.c.obj
+[30/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/logging.cpp.obj
+[31/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/liblog/properties.cpp.obj
+[32/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/liblog/logger_write.cpp.obj
+[33/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/sync.cpp.obj
+[34/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker_config.cpp.obj
+[35/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/strings.cpp.obj
+[36/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/math.cpp.obj
+[37/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/src/linker.cpp.obj
+[38/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/base/properties.cpp.obj
+[39/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/libdl/libdl.cpp.obj
+[40/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/winport/winport.cpp.obj
+[41/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/src/zip_archive_stream_entry.cc.obj
+[42/78] Cross-emitting the SysV variadic bridge.so
+[43/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/time.cpp.obj
+[44/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/runtime.cpp.obj
+[45/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/threads.cpp.obj
+[46/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/locale.cpp.obj
+[47/78] Cross-emitting the SysV variadic bridge-libc.so
+[48/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/core/libziparchive/zip_archive.cc.obj
+[49/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/wide.cpp.obj
+[50/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/fortify.cpp.obj
+[51/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/libz_shim.cpp.obj
+[52/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/pthreadx.cpp.obj
+[53/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/files.cpp.obj
+[54/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/mman.cpp.obj
+[55/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/dirent.cpp.obj
+[56/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/stdio.cpp.obj
+[57/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/extras.cpp.obj
+[58/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/misc.cpp.obj
+[59/78] Building CXX object mcpelauncher-linker/CMakeFiles/linker.dir/bionic/linker/linker.cpp.obj
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:1320:28: warning: format specifies type 'long long' but the argument has type 'off_t' (aka 'long') [-Wformat]
+ 1319 |     DL_OPEN_ERR("file offset for the library \"%s\" >= file size: %" PRId64 " >= %" PRId64,
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 1320 |         name, file_offset, file_stat.st_size);
+      |         ~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_globals.h:62:19: note: expanded from macro 'DL_OPEN_ERR'
+   62 |     DL_ERR(fmt, ##x); \
+      |     ~~~~~~~~~~~~~~^~
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_globals.h:41:98: note: expanded from macro 'DL_ERR'
+   41 |       async_safe_format_buffer(linker_get_error_buffer(), linker_get_error_buffer_size(), fmt, ##x); \
+      |                                                                                           ~~~    ^
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker.cpp:1320:28: warning: format specifies type 'long long' but the argument has type 'off_t' (aka 'long') [-Wformat]
+ 1319 |     DL_OPEN_ERR("file offset for the library \"%s\" >= file size: %" PRId64 " >= %" PRId64,
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 1320 |         name, file_offset, file_stat.st_size);
+      |         ~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_globals.h:63:31: note: expanded from macro 'DL_OPEN_ERR'
+   63 |     LD_LOG(kLogDlopen, fmt, ##x); \
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~^~
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpelauncher-linker/bionic/linker/linker_logger.h:41:62: note: expanded from macro 'LD_LOG'
+   41 |     if (g_linker_logger.IsEnabled(type)) g_linker_logger.Log(x); \
+      |                                                              ^
+2 warnings generated.
+[60/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/crash_handler.cpp.obj
+[61/78] Linking CXX static library mcpelauncher-linker\liblinker.a
+[62/78] Building CXX object libc-shim/CMakeFiles/libc-shim.dir/win32/net.cpp.obj
+[63/78] Building CXX object mcpelauncher-common/CMakeFiles/mcpelauncher-common.dir/src/path_helper.cpp.obj
+[64/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/fmod_utils.cpp.obj
+[65/78] Linking CXX static library libc-shim\liblibc-shim.a
+[66/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/patch_utils.cpp.obj
+[67/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/hybris_utils.cpp.obj
+[68/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/hybris_android_log_hook.cpp.obj
+[69/78] Linking CXX static library mcpelauncher-common\libmcpelauncher-common.a
+[70/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/minecraft_version.cpp.obj
+[71/78] Building CXX object CMakeFiles/mcpeprobe.dir/mcpeprobe.cpp.obj
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpe-load-probe/mcpeprobe.cpp:57:27: warning: GCC does not allow 'sysv_abi' attribute in this position on a function definition [-Wgcc-compat]
+   57 | static void* guest_stub() SYSV_ABI {
+      |                           ^
+C:/Users/GALLERIA_USER/Desktop/Minecraft　エミュレーター/emulator-dev/mcpe-load-probe/mcpeprobe.cpp:37:33: note: expanded from macro 'SYSV_ABI'
+   37 | #define SYSV_ABI __attribute__((sysv_abi))
+      |                                 ^
+1 warning generated.
+[72/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/guest_abi.cpp.obj
+[73/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/win32_os_shims.cpp.obj
+[74/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/hook.cpp.obj
+[75/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/mod_loader.cpp.obj
+[76/78] Building CXX object mcpelauncher-core/CMakeFiles/mcpelauncher-core.dir/src/minecraft_utils.cpp.obj
+[77/78] Linking CXX static library mcpelauncher-core\libmcpelauncher-core.a
+[78/78] Linking CXX executable mcpeprobe.exe
+BETA_BUILD_EXIT=0
+[MCPE] publishing 456 SysV-bridged libc symbols
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft　エミュレーター\emulator-dev\mcpe-load-probe\build\bridge.so 0x233e34c0000
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft　エミュレーター\emulator-dev\mcpe-load-probe\build\bridge-libc.so 0x233e3700000
+18:17:56 Info  [Bridge] libc variadic forwarders: 9 of 9 injected
+18:17:56 Info  [Bridge] SysV variadic bridge active (liblog + mod API)
+[MCPE] setupHybris complete
+[MCPE] libm.so registered; libfmod.so = stub table
+[MCPE] libEGL.so / libandroid.so / libGLESv2.so stub tables registered
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft　エミュレーター\emulator-dev\android-root\game\lib\x86_64\libc++_shared.so 0x233e38c0000
+[MCPE] step libc++_shared.so: ok base=0x233e38c0000
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+[MCPE] step libPlayFabMultiplayer.so: RTLD_LAZY failed (dlopen failed: cannot locate symbol "freopen64" referenced by "C:\Users\GALLERIA_USER\Desktop\Minecraft　エミュレーター\emulator-dev\android-root\game\lib\x86_64\libPlayFabMultiplayer.so"...), retrying RTLD_NOW
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+[MCPE] step libPlayFabMultiplayer.so: FAIL dlopen failed: cannot locate symbol "freopen64" referenced by "C:\Users\GALLERIA_USER\Desktop\Minecraft　エミュレーター\emulator-dev\android-root\game\lib\x86_64\libPlayFabMultiplayer.so"...
+MCPE_LOAD_FAIL
+BETA_PROBE_EXIT=5

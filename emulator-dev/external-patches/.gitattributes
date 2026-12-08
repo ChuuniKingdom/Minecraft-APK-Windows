@@ -1,0 +1,11 @@
+# The patches in this directory are applied with "git apply".  Their context
+# lines have to match the working tree of the dependency byte for byte, so the
+# line endings of a patch must never be converted.  A standard Windows Git
+# installation ships with core.autocrlf=true (C:\Program Files\Git\etc\
+# gitconfig), which rewrites the LF of a patch into CRLF on checkout and then
+# makes every "git apply" fail with "does not apply to this upstream".
+#
+# "-text" disables all end-of-line conversion for these files, on every
+# platform, so the blob is checked out exactly as it was committed.
+*.patch -text
+*.diff -text
