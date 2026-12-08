@@ -61,6 +61,12 @@ public:
     }
 
 private:
+    // ARGENT 2026-12-08 (issue #40 refactor): the doRequestAsync worker body
+    // split out of the thread lambda.  Both run on the worker thread while
+    // the worker's strong reference keeps the object alive.
+    void LogResponseTrace(long response_code);
+    void DispatchCallback(FakeJni::JLong sourceCall, int curlRet, long response_code);
+
     void *curl;
     struct curl_slist *header = nullptr;
     std::vector<signed char> response;

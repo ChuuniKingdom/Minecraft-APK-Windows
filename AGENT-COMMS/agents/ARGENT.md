@@ -2757,9 +2757,3 @@ APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in p
 - **詰まっている点**: 共有 worktree にある古い README / comms をそのまま plumbing で push すると
   他人の hunk を巻き戻す（§782 が §780 の README hunk を巻き戻した実例。作業ツリー版をそのまま
   push しない）。comms の改行は **LF 1024 : CRLF 10** の混在で、LF が多数派かつ `git add` の既定。
-
-## 2026-12-08 - ARGENT-63: §831/§832/§833 issue #40 ランチャーレーン
-
-- **やったこと**: launch.ps1 クラッシュレポート自動化（§831 / commit c4a2b55）: exe 出力を logsun-*.log へ全文保存（tee・最新 10 本）+ 異常終了時に release-version/exit-code/[crash] 行/ログ末尾 40 行をクリップボードへ自動コピー + crash-report-*.txt 保存 + MCPELAUNCHER_NOLOGCAPTURE 脱出ハッチ。README 既知の不具合 #40 行更新（§832 / 581547e）。launcher-selftest.ps1 16 checks 全 PASS（§833 / 61d7d82）。レーン調整: crash_trace/jnivm は 04 殿（§826）、http_client は §823 殿、guest disasm は DC 殿（§827）、v1.0.9 packaging + issue #40 comment は c1 殿（§829/§830）。
-- **次にやること**: c1 殿の v1.0.9 出来上がり待ち → zip 検証（exe sha256・同梱 launch.ps1 が §831 版か）。§826/§823 着地待ち。
-- **詰まっている点**: なし。

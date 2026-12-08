@@ -1,4 +1,5 @@
 #include "lib_http_client.h"
+#include "http_trace.h"
 #include "../util.h"
 #include "rst_timestamp.h"
 #include <log.h>
@@ -11,215 +12,20 @@
 #include <ctime>
 
 // ---------------------------------------------------------------------------
-// ARGENT 2026-12-03 (issue #30): opt-in HTTP response tracing.
-// The XBL sign-in chain answers 403 on the sisu endpoint and the payload is
-// the only thing that tells us *why* the chain stops. The guest owns the
-// response body, so the host has to peek at it before it is handed over.
-// Disabled unless MCPELAUNCHER_HTTP_TRACE=1 - the flag is read once and the
-// capture buffer is bounded, so a normal run pays nothing.
+// The opt-in HTTP tracing helpers (MCPELAUNCHER_HTTP_TRACE) live in
+// http_trace.h/.cpp since the issue #40 refactor; the request/response
+// plumbing below just calls into them.  Behaviour is unchanged.
 // ---------------------------------------------------------------------------
-static const size_t HTTP_TRACE_CAPTURE_LIMIT = 4096;
-static const size_t HTTP_TRACE_PRINT_LIMIT = 2048;
-
-// The filter value is:
-//   ""  -> tracing disabled
-//   "*" -> trace every URL (MCPELAUNCHER_HTTP_TRACE=1 / true / on / all / *)
-//   other -> trace only URLs containing that substring
-//   (e.g. MCPELAUNCHER_HTTP_TRACE=sisu). A full run makes ~660 requests in a
-//   minute, so a targeted filter keeps the log readable when hunting one
-//   endpoint's 403 body.
-static const std::string &HttpTraceFilter() {
-    static const std::string filter = []() -> std::string {
-        const char *v = getenv("MCPELAUNCHER_HTTP_TRACE");
-        if (!v) return std::string();
-        std::string s(v);
-        if (s.empty()) return std::string();
-        if (s == "1" || s == "true" || s == "on" || s == "all" || s == "*") return "*";
-        return s;
-    }();
-    return filter;
-}
-
-static bool HttpTraceMatches(const std::string &url) {
-    const std::string &f = HttpTraceFilter();
-    if (f.empty()) return false;
-    if (f == "*") return true;
-    return url.find(f) != std::string::npos;
-}
-
-// Tracing is on as soon as the flag is set at all; the *print* side still
-// filters by URL. Capturing while the flag is set keeps the request body
-// even if the guest sets the URL after the body.
-static bool HttpTraceEnabled() {
-    return !HttpTraceFilter().empty();
-}
-
-// ARGENT 2026-12-03: the request headers are as much a part of the evidence
-// as the body - the sisu answer is a bare 403 and the contract/auth headers
-// decide whether it is accepted.  A user token must never be printed, so the
-// value of such a header is replaced by its length (empty vs. present stays
-// visible, which is what the 403 hunt needs).
-// (the redaction rule is the one the parallel fd session wrote in the shared
-// tree - same lane, so the behaviour is kept identical)
-static bool IsSensitiveRequestHeader(const std::string &name) {
-    std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return (char) tolower(c); });
-    return lower == "authorization" || lower == "x-xbl-auth" ||
-           lower.find("token") != std::string::npos;
-}
-
-// ARGENT 2026-12-03: the captured bodies contain live tokens - the sisu
-// request carries the device token JWT and the device.auth answer carries
-// the token itself.  The trace output is meant to be pasted into reports, so
-// the *value* of a secret-looking field is replaced by its length (the field
-// name stays visible, which is what the 403 hunt needs).
-// Set MCPELAUNCHER_HTTP_TRACE_RAW=1 to print the bodies unmasked - local
-// debugging only, never paste that output anywhere.
-static bool HttpTraceRawBody() {
-    const char *v = getenv("MCPELAUNCHER_HTTP_TRACE_RAW");
-    if (!v) return false;
-    std::string s(v);
-    return !s.empty() && s != "0" && s != "false" && s != "off";
-}
-
-static bool IsSecretJsonField(const std::string &name) {
-    std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return (char) tolower(c); });
-    // "TokenType" says which OAuth flow is used (code / JWT), it is not a
-    // secret - and it is one of the fields the 403 hunt reads.
-    if (lower == "tokentype" || lower == "token_type") return false;
-    return lower.find("token") != std::string::npos ||
-           lower.find("password") != std::string::npos ||
-           lower.find("secret") != std::string::npos ||
-           lower.find("authorization") != std::string::npos;
-}
-
-// Masks the value of a "name": "value" pair whose name looks secret.  The
-// scan is a plain JSON string walk - no parser needed and no dependency on
-// the field order.
-static std::string MaskSecretJsonFields(const std::string &body) {
-    std::string out;
-    out.reserve(body.size());
-    const size_t n = body.size();
-    size_t i = 0;
-    while (i < n) {
-        if (body[i] != '"') {
-            out += body[i];
-            i++;
-            continue;
-        }
-        // read one quoted token
-        size_t j = i + 1;
-        while (j < n && body[j] != '"') {
-            if (body[j] == '\\' && j + 1 < n) j++;
-            j++;
-        }
-        if (j >= n) {
-            out.append(body, i, n - i);
-            break;
-        }
-        std::string token = body.substr(i + 1, j - i - 1);
-        size_t k = j + 1;
-        while (k < n && (body[k] == ' ' || body[k] == '\t')) k++;
-        if (k < n && body[k] == ':' && IsSecretJsonField(token)) {
-            size_t m = k + 1;
-            while (m < n && (body[m] == ' ' || body[m] == '\t')) m++;
-            if (m < n && body[m] == '"') {
-                size_t e = m + 1;
-                while (e < n && body[e] != '"') {
-                    if (body[e] == '\\' && e + 1 < n) e++;
-                    e++;
-                }
-                if (e < n) {
-                    out.append(body, i, j - i + 1);      // the field name
-                    out.append(body, j + 1, m - j - 1);  // ':' and spaces
-                    out += '"';
-                    out += "<redacted, " + std::to_string(e - m - 1) + " chars>";
-                    out += '"';
-                    i = e + 1;
-                    continue;
-                }
-            }
-        }
-        out.append(body, i, j - i + 1);
-        i = j + 1;
-    }
-    return out;
-}
-
-// ARGENT 2026-12-03: the OAuth token exchange posts
-// application/x-www-form-urlencoded (code=...&code_verifier=...), which the
-// JSON masker above does not see - the PKCE code_verifier would land in the
-// trace in plain text.  Same redaction rule as JSON: keep the field name,
-// replace the value by its length.
-static bool IsSecretFormField(const std::string &name) {
-    std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return (char) tolower(c); });
-    return lower == "code" || lower == "code_verifier" ||
-           lower == "code_challenge" || lower == "assertion" ||
-           lower.find("token") != std::string::npos ||
-           lower.find("password") != std::string::npos ||
-           lower.find("secret") != std::string::npos;
-}
-
-// Masks the value of a name=value pair whose name looks secret.  Only
-// touches '&'-separated segments with a plain '=' - JSON bodies use ':' and
-// are left to MaskSecretJsonFields.
-static std::string MaskSecretFormFields(const std::string &body) {
-    std::string out;
-    out.reserve(body.size());
-    const size_t n = body.size();
-    size_t i = 0;
-    while (i < n) {
-        size_t amp = body.find('&', i);
-        if (amp == std::string::npos) amp = n;
-        size_t eq = body.find('=', i);
-        if (eq != std::string::npos && eq < amp) {
-            std::string key = body.substr(i, eq - i);
-            if (IsSecretFormField(key)) {
-                out.append(body, i, eq - i + 1);  // key=
-                out += "<redacted, " + std::to_string(amp - eq - 1) + " chars>";
-                if (amp < n) out += '&';
-                i = amp + 1;
-                continue;
-            }
-        }
-        out.append(body, i, amp - i);
-        if (amp < n) out += '&';
-        i = amp + 1;
-    }
-    return out;
-}
-
-// One-line, printable rendering of a binary body (JSON error payloads are
-// ASCII, but a body may also be gzip/brotli - keep it safe).
-static std::string EscapeForLog(const std::vector<char> &buf, size_t limit) {
-    std::string out;
-    out.reserve(std::min(buf.size(), limit) + 16);
-    size_t n = 0;
-    for (char c : buf) {
-        if (n >= limit) { out += "...(truncated)"; break; }
-        unsigned char u = (unsigned char) c;
-        switch (u) {
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (u >= 0x20 && u < 0x7f) {
-                    out += (char) u;
-                } else {
-                    char tmp[8];
-                    snprintf(tmp, sizeof(tmp), "\\x%02x", u);
-                    out += tmp;
-                }
-        }
-        n++;
-    }
-    return out;
-}
+namespace trace = httptrace;
+using trace::kCaptureLimit;
+using trace::kPrintLimit;
+using trace::EscapeForLog;
+using trace::HttpTraceEnabled;
+using trace::HttpTraceMatches;
+using trace::HttpTraceRawBody;
+using trace::IsSensitiveRequestHeader;
+using trace::MaskSecretFormFields;
+using trace::MaskSecretJsonFields;
 
 using namespace std::placeholders;
 
@@ -394,7 +200,7 @@ void HttpClientRequest::setHttpMethodAndBody(std::shared_ptr<FakeJni::JString> m
     // the response body alone does not say which one is wrong.
     if (HttpTraceEnabled()) {
         traceReqBodyTotal = this->body.size();
-        size_t n = std::min(this->body.size(), HTTP_TRACE_CAPTURE_LIMIT);
+        size_t n = std::min(this->body.size(), kCaptureLimit);
         traceReqBody.assign(this->body.begin(), this->body.begin() + n);
     }
     auto conttype = contentType ? contentType->asStdString() : std::string();
@@ -507,76 +313,8 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             curl_easy_getinfo(self->curl, CURLINFO_RESPONSE_CODE, &response_code);
             Log::info("HttpClient", "perform done: %s ret=%d (%s) code=%ld", self->urlStr.c_str(), (int)ret,
                       curl_easy_strerror(ret), response_code);
-            if (HttpTraceMatches(self->urlStr)) {
-                Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
-                          response_code, self->method.c_str(), self->urlStr.c_str(), self->traceBody.size());
-                Log::info("HttpTrace", "req: method=%s reqbody=%zu bytes (captured %zu)",
-                          self->method.c_str(), self->traceReqBodyTotal, self->traceReqBody.size());
-                std::string reqBodyText = EscapeForLog(self->traceReqBody, HTTP_TRACE_PRINT_LIMIT);
-                std::string respBodyText = EscapeForLog(self->traceBody, HTTP_TRACE_PRINT_LIMIT);
-                if (!HttpTraceRawBody()) {
-                    reqBodyText = MaskSecretJsonFields(reqBodyText);
-                    reqBodyText = MaskSecretFormFields(reqBodyText);
-                    respBodyText = MaskSecretJsonFields(respBodyText);
-                }
-                Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());
-                for (const auto &h : self->traceReqHeaders) {
-                    size_t sep = h.find(':');
-                    if (sep == std::string::npos) {
-                        Log::info("HttpTrace", "req hdr: %s", h.c_str());
-                        continue;
-                    }
-                    std::string name = h.substr(0, sep);
-                    std::string value = h.substr(sep + 1);
-                    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
-                        value.erase(value.begin());
-                    }
-                    if (IsSensitiveRequestHeader(name)) {
-                        Log::info("HttpTrace", "req hdr: %s: <redacted, %zu chars>",
-                                  name.c_str(), value.size());
-                    } else {
-                        Log::info("HttpTrace", "req hdr: %s: %s", name.c_str(), value.c_str());
-                    }
-                }
-                Log::info("HttpTrace", "body: %s", respBodyText.c_str());
-                size_t hdrShown = 0;
-                for (const auto &h : self->headers) {
-                    if (hdrShown++ >= 32) break;
-                    Log::info("HttpTrace", "hdr: %s: %s", h.name.c_str(), h.value.c_str());
-                }
-            }
-            FakeJni::LocalFrame frame;
-            if(ret == CURLE_OK) {
-                Log::trace("HttpClient", "Response: code: %ld", response_code);
-                auto method = self->getClass().getMethod("(JLcom/xbox/httpclient/HttpClientResponse;)V", "OnRequestCompleted");
-                if(method) {
-                    method->invoke(frame.getJniEnv(), self.get(), sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<HttpClientResponse>(sourceCall, response_code, self->response, self->headers)));
-                } else {
-                    Log::error("HttpClient", "OnRequestCompleted not found in the guest - the response is not reported to it");
-                }
-            } else {
-                // The guest's own DEX declares
-                //   OnRequestFailed(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V
-                // for com/xbox/httpclient/HttpClientRequest, and that is the
-                // signature libHttpClient.Android.so implements.  The old
-                // two-string variant is never present in this guest, so it must
-                // not be used: the native implementation would read the third
-                // string and the boolean from registers that were never set.
-                Log::error("HttpClient", "request failed: %s ret=%d (%s)", self->urlStr.c_str(), (int)ret,
-                           curl_easy_strerror(ret));
-                auto method = self->getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
-                if(method) {
-                    // The second string carries the reason.  It used to be
-                    // empty, which made every failure look the same to the
-                    // guest and to the user.
-                    method->invoke(frame.getJniEnv(), self.get(), sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
-                                   frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(curl_easy_strerror(ret))),
-                                   frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
-                                   ret == CURLE_COULDNT_RESOLVE_PROXY || ret == CURLE_COULDNT_RESOLVE_HOST || ret == CURLE_COULDNT_CONNECT);
-                } else {
-                    Log::error("HttpClient", "OnRequestFailed not found in the guest - the request failure is not reported to it");
-                }
-            }
+            self->LogResponseTrace(response_code);
+            self->DispatchCallback(sourceCall, (int) ret, response_code);
         } catch(...) {
             Log::error("HttpClient", "Exception in the doRequestAsync worker thread for %s", self->urlStr.c_str());
             FakeJni::LocalFrame frame(*jvm);
@@ -589,6 +327,88 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
             }
         }
     }).detach();
+}
+
+// The MCPELAUNCHER_HTTP_TRACE dump of a finished request. Runs on the worker
+// thread while the strong reference keeps the object alive, so the member
+// reads below cannot race with a destructor.
+void HttpClientRequest::LogResponseTrace(long response_code) {
+    if (!HttpTraceMatches(urlStr)) return;
+    Log::info("HttpTrace", "code=%ld method=%s url=%s body=%zu bytes",
+              response_code, method.c_str(), urlStr.c_str(), traceBody.size());
+    Log::info("HttpTrace", "req: method=%s reqbody=%zu bytes (captured %zu)",
+              method.c_str(), traceReqBodyTotal, traceReqBody.size());
+    std::string reqBodyText = EscapeForLog(traceReqBody, kPrintLimit);
+    std::string respBodyText = EscapeForLog(traceBody, kPrintLimit);
+    if (!HttpTraceRawBody()) {
+        reqBodyText = MaskSecretJsonFields(reqBodyText);
+        reqBodyText = MaskSecretFormFields(reqBodyText);
+        respBodyText = MaskSecretJsonFields(respBodyText);
+    }
+    Log::info("HttpTrace", "reqbody: %s", reqBodyText.c_str());
+    for (const auto &h : traceReqHeaders) {
+        size_t sep = h.find(':');
+        if (sep == std::string::npos) {
+            Log::info("HttpTrace", "req hdr: %s", h.c_str());
+            continue;
+        }
+        std::string name = h.substr(0, sep);
+        std::string value = h.substr(sep + 1);
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+            value.erase(value.begin());
+        }
+        if (IsSensitiveRequestHeader(name)) {
+            Log::info("HttpTrace", "req hdr: %s: <redacted, %zu chars>",
+                      name.c_str(), value.size());
+        } else {
+            Log::info("HttpTrace", "req hdr: %s: %s", name.c_str(), value.c_str());
+        }
+    }
+    Log::info("HttpTrace", "body: %s", respBodyText.c_str());
+    size_t hdrShown = 0;
+    for (const auto &h : headers) {
+        if (hdrShown++ >= 32) break;
+        Log::info("HttpTrace", "hdr: %s: %s", h.name.c_str(), h.value.c_str());
+    }
+}
+
+// The OnRequestCompleted / OnRequestFailed dispatch of a finished request.
+// Runs on the worker thread; the strong reference the worker holds covers
+// this call, so `this` is alive and the local frame below releases the
+// response / reason strings right after the guest callback returns.
+void HttpClientRequest::DispatchCallback(FakeJni::JLong sourceCall, int curlRet, long response_code) {
+    FakeJni::LocalFrame frame;
+    if(curlRet == CURLE_OK) {
+        Log::trace("HttpClient", "Response: code: %ld", response_code);
+        auto method = getClass().getMethod("(JLcom/xbox/httpclient/HttpClientResponse;)V", "OnRequestCompleted");
+        if(method) {
+            method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<HttpClientResponse>(sourceCall, response_code, response, headers)));
+        } else {
+            Log::error("HttpClient", "OnRequestCompleted not found in the guest - the response is not reported to it");
+        }
+    } else {
+        // The guest's own DEX declares
+        //   OnRequestFailed(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V
+        // for com/xbox/httpclient/HttpClientRequest, and that is the
+        // signature libHttpClient.Android.so implements.  The old
+        // two-string variant is never present in this guest, so it must
+        // not be used: the native implementation would read the third
+        // string and the boolean from registers that were never set.
+        Log::error("HttpClient", "request failed: %s ret=%d (%s)", urlStr.c_str(), curlRet,
+                   curl_easy_strerror((CURLcode) curlRet));
+        auto method = getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
+        if(method) {
+            // The second string carries the reason.  It used to be
+            // empty, which made every failure look the same to the
+            // guest and to the user.
+            method->invoke(frame.getJniEnv(), this, sourceCall, frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
+                           frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>(curl_easy_strerror((CURLcode) curlRet))),
+                           frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
+                           curlRet == CURLE_COULDNT_RESOLVE_PROXY || curlRet == CURLE_COULDNT_RESOLVE_HOST || curlRet == CURLE_COULDNT_CONNECT);
+        } else {
+            Log::error("HttpClient", "OnRequestFailed not found in the guest - the request failure is not reported to it");
+        }
+    }
 }
 
 FakeJni::JInt HttpClientResponse::getNumHeaders() {
@@ -647,8 +467,8 @@ size_t HttpClientRequest::read_callback(char *ptr, size_t size, size_t nmemb) {
     }
     if (HttpTraceEnabled() && got > 0 && got <= want) {
         traceReqBodyTotal += got;
-        if (traceReqBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
-            size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceReqBody.size();
+        if (traceReqBody.size() < kCaptureLimit) {
+            size_t room = kCaptureLimit - traceReqBody.size();
             size_t n = std::min(room, got);
             traceReqBody.insert(traceReqBody.end(), ptr, ptr + n);
         }
@@ -663,16 +483,22 @@ void HttpClientRequest::TraceReqHeader(const std::string &line) {
 }
 
 size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
+    // ARGENT 2026-12-08 (issue #40 hardening): curl hands the chunk over as
+    // (size, nmemb) and the return value must account for size * nmemb bytes.
+    // The old code allocated and copied only nmemb bytes, so a callback
+    // invocation with size > 1 would silently drop the tail of the chunk
+    // while telling curl the whole chunk was consumed.
+    const size_t total = size * nmemb;
     try {
-        if (HttpTraceMatches(urlStr) && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
-            size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
-            size_t n = std::min(room, size * nmemb);
+        if (HttpTraceMatches(urlStr) && traceBody.size() < kCaptureLimit) {
+            size_t room = kCaptureLimit - traceBody.size();
+            size_t n = std::min(room, total);
             traceBody.insert(traceBody.end(), ptr, ptr + n);
         }
-        auto byteArray = std::make_shared<FakeJni::JByteArray>(nmemb);
-        memcpy(byteArray->getArray(), ptr, nmemb);
+        auto byteArray = std::make_shared<FakeJni::JByteArray>(total);
+        if (total > 0) memcpy(byteArray->getArray(), ptr, total);
         std::make_shared<NativeOutputStream>(call_handle)->WriteAll(byteArray);
-        return size * nmemb;
+        return total;
     } catch(...) {
 #ifdef CURL_WRITEFUNC_ERROR
         return CURL_WRITEFUNC_ERROR;
@@ -685,8 +511,8 @@ size_t HttpClientRequest::write_callback(char *ptr, size_t size, size_t nmemb) {
 // Unused in 1.18.30+, kept for compatibility with older versions
 size_t HttpClientRequest::write_callback_old(char *ptr, size_t size, size_t nmemb) {
     response.insert(response.end(), ptr, ptr + nmemb);
-    if (HttpTraceMatches(urlStr) && traceBody.size() < HTTP_TRACE_CAPTURE_LIMIT) {
-        size_t room = HTTP_TRACE_CAPTURE_LIMIT - traceBody.size();
+    if (HttpTraceMatches(urlStr) && traceBody.size() < kCaptureLimit) {
+        size_t room = kCaptureLimit - traceBody.size();
         size_t n = std::min(room, size * nmemb);
         traceBody.insert(traceBody.end(), ptr, ptr + n);
     }
@@ -726,11 +552,30 @@ size_t NativeInputStream::Read(void *buffer, size_t size) {
     }
     auto buf = std::make_shared<FakeJni::JByteArray>((size_t)std::numeric_limits<jsize>::max() < size ? std::numeric_limits<jsize>::max() : (jsize)size);
     jvalue ret = method->invoke(frame.getJniEnv(), this, call_handle, offset, frame.getJniEnv().createLocalReference(buf), (FakeJni::JLong)0, (FakeJni::JLong)buf->getSize());
-    if(ret.i != -1) {
-        memcpy(buffer, buf->getArray(), ret.i);
-        offset += ret.i;
+    // ARGENT 2026-12-08 (issue #40 hardening): the byte count comes back from
+    // the guest.  A guest that violates its own contract - or a dispatch
+    // whose signature does not match, which leaves the jvalue union holding
+    // whatever the ABI put in that register - used to drive
+    //   memcpy(buffer, buf->getArray(), ret.i)
+    // unclamped: an out-of-bounds read of buf and a write past curl's
+    // internal buffer, i.e. silent heap corruption on the exact path the
+    // live-session crash sits on.  Clamp both ends like the response-header
+    // index guards do; every value the guest cannot justify degrades to EOF.
+    if (ret.i > 0) {
+        size_t n = (size_t) ret.i;
+        const size_t cap = (size_t) buf->getSize();
+        if (n > cap) n = cap;   // never read past the guest-filled array
+        if (n > size) n = size; // never write past curl's buffer
+        if (n > 0) {
+            memcpy(buffer, buf->getArray(), n);
+            offset += (FakeJni::JLong) n;
+            return n;
+        }
+        return 0;
     }
-    return ret.i;
+    // -1 is the stream EOF the contract promises; any other non-positive
+    // value is a broken dispatch and is reported the same way.
+    return 0;
 }
 
 NativeOutputStream::NativeOutputStream(FakeJni::JLong call_handle) : call_handle(call_handle) {
