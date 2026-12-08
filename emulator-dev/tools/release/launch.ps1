@@ -58,8 +58,13 @@ $ErrorActionPreference = 'Stop'
 function Fail([string]$msg) {
     Write-Host ''
     Write-Host "[エラー] $msg" -ForegroundColor Red
-    Read-Host 'Enter キーで閉じます'
+    Read-EnterKey
     exit 1
+}
+
+function Read-EnterKey {
+    # Enter 待ち（入力をリダイレクトしたテスト実行では読めないので黙って続行）
+    try { $null = Read-Host 'Enter キーで閉じます' } catch { }
 }
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -381,15 +386,108 @@ if (Test-Path $packImporter) {
 # 実測済みの省 CPU 設定（guest の select spin を抑える。無くても動作する）。
 $env:MCPELAUNCHER_POLL_REAL = '3'
 
+# 起動ログは logs\run-*.log に全文保存する（issue #40: クラッシュ報告に
+# 必要な [crash] 行を確実に残すため。MCPELAUNCHER_NOLOGCAPTURE=1 で無効）。
+$GameLogsDir = Join-Path $root 'logs'
+$RunLogPath = ''
+$NoLogCapture = ($env:MCPELAUNCHER_NOLOGCAPTURE -eq '1')
+
+function Show-CrashReport {
+    # issue #40: 異常終了時に、そのまま issue に貼れるレポートを
+    # 作ってクリップボードへコピーする（失敗しても画面表示は必ず行う）。
+    param([int]$ExitCode, [string]$LogPath)
+
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $lines = @()
+    if ($LogPath -and (Test-Path $LogPath)) {
+        $lines = @(Get-Content $LogPath -Encoding UTF8 -ErrorAction SilentlyContinue)
+    }
+    $crashLines = @($lines | Where-Object { $_ -match '\[crash\]' } | Select-Object -Last 5)
+    $tail = @($lines | Select-Object -Last 40)
+
+    $ver = ''
+    $verFile = Join-Path $root 'release-version.txt'
+    if (Test-Path $verFile) {
+        try { $ver = (Get-Content $verFile -Raw -ErrorAction Stop).Trim() } catch { $ver = '' }
+    }
+
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add('--- Minecraft-APK-Windows クラッシュレポート（自動生成） ---')
+    $report.Add('release-version: ' + $(if ($ver) { $ver } else { '(unknown)' }))
+    $report.Add('exit-code: ' + $ExitCode + ' (0x' + ('{0:X8}' -f ($ExitCode -band 0xFFFFFFFF)) + ')')
+    foreach ($c in $crashLines) { $report.Add($c) }
+    if ($crashLines.Count -eq 0) {
+        $report.Add('[crash] 行は出力に含まれていませんでした。')
+    }
+    $report.Add('--- log tail (last 40 lines) ---')
+    foreach ($t in $tail) { $report.Add($t) }
+    if ($LogPath -and (Test-Path $LogPath)) {
+        $report.Add('--- full log: ' + $LogPath + ' ---')
+    }
+    $reportText = ($report -join [char]10)
+
+    Write-Host ''
+    Write-Host '[レポート用テキスト]（下記は issue にそのまま貼れます）' -ForegroundColor Yellow
+    Write-Host $reportText
+    $reportFile = ''
+    if ($LogPath) {
+        $reportFile = Join-Path $GameLogsDir ("crash-report-" + $stamp + ".txt")
+        try {
+            Set-Content -Path $reportFile -Value $reportText -Encoding UTF8 -ErrorAction Stop
+        } catch { $reportFile = '' }
+    }
+    try {
+        Set-Clipboard -Value $reportText -ErrorAction Stop
+        Write-Host ''
+        Write-Host 'このレポートをクリップボードにコピーしました。issue にそのまま貼り付けてください。'
+        if ($reportFile) { Write-Host ("（同じ内容を " + $reportFile + " にも保存しています）") }
+    } catch {
+        Write-Host '（クリップボードへのコピーはできませんでした。上のテキストを手動でコピーしてください。）'
+    }
+}
+
 Write-Host ''
 Write-Host 'Minecraft を起動します。この黒い画面は起動中は閉じないでください。'
 Write-Host ''
-& $exe --game-dir $gameDir --data-dir $dataDir
-$code = $LASTEXITCODE
+if ($NoLogCapture) {
+    & $exe --game-dir $gameDir --data-dir $dataDir
+    $code = $LASTEXITCODE
+} else {
+    if (-not (Test-Path $GameLogsDir)) { New-Item -ItemType Directory -Path $GameLogsDir | Out-Null }
+    $RunLogPath = Join-Path $GameLogsDir ("run-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".log")
+    # 画面には今までどおり生のログを流しつつ、同じ行を logs\run-*.log にも
+    # 保存する（issue #40: クラッシュ報告に必要な [crash] 行を確実に残す）。
+    # NativeCommandError（stderr 混在）で途中停止しないよう Continue にする。
+    $ErrorActionPreference = 'Continue'
+    $logWriter = New-Object System.IO.StreamWriter($RunLogPath, $false, (New-Object System.Text.UTF8Encoding($false)))
+    $logWriter.AutoFlush = $true
+    try {
+        & $exe --game-dir $gameDir --data-dir $dataDir 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $line = $_.ToString() } else { $line = [string]$_ }
+            Write-Host $line
+            $logWriter.WriteLine($line)
+        }
+    } finally {
+        $logWriter.Flush()
+        $logWriter.Dispose()
+    }
+    $code = $LASTEXITCODE
+    # 古いログを削除（最新 10 個だけ残す）
+    try {
+        Get-ChildItem $GameLogsDir -Filter 'run-*.log' -File |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -Skip 10 |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    } catch { }
+}
 Write-Host ''
 Write-Host "ゲームが終了しました（終了コード $code）。"
 if ($code -ne 0) {
-    Write-Host '問題が起きた場合は、この画面の最後の方にあるエラー行と終了コードを issue に貼ってください。'
-    Read-Host 'Enter キーで閉じます'
+    if (-not $NoLogCapture) {
+        Show-CrashReport -ExitCode $code -LogPath $RunLogPath
+    } else {
+        Write-Host '問題が起きた場合は、この画面の最後の方にあるエラー行と終了コードを issue に貼ってください。'
+    }
+    Read-EnterKey
 }
 exit $code
