@@ -13,6 +13,29 @@
 #include "imgui_ui.h"
 #endif
 
+// Invokes the guest-registered input callbacks under the list's mutex.
+// try_to_lock mirrors the long-standing behaviour: when the lock is held
+// elsewhere, the custom callbacks are skipped and normal input handling
+// proceeds. The lock is held while the GUEST function pointer (sysv ABI)
+// runs on the window/input thread, so a guest callback that called
+// addXxxCallback from this same thread would self-deadlock; registration
+// currently happens once from the guest init thread (core_patches.cpp), so
+// this is documented here rather than changed (copy-then-invoke would alter
+// the concurrency semantics). Unlike the previous manual try_lock()/unlock()
+// pairs, RAII also releases the mutex if a guest callback throws, instead of
+// leaving it locked forever and silently killing all further input.
+template <typename List, typename Fn>
+static bool forEachInputCallback(List& list, std::mutex& lock, Fn&& fn) {
+    std::unique_lock<std::mutex> guard(lock, std::try_to_lock);
+    if(!guard.owns_lock())
+        return false;
+    for(size_t i = 0; i < list.size(); i++) {
+        if(fn(list[i]))
+            return true;
+    }
+    return false;
+}
+
 WindowCallbacks::WindowCallbacks(GameWindow& window, JniSupport& jniSupport, FakeInputQueue& inputQueue) : window(window), jniSupport(jniSupport), inputQueue(inputQueue) {
     useDirectMouseInput = Mouse::feed;
     useDirectKeyboardInput = (Keyboard::_states && (Keyboard::_inputs || Keyboard::_inputsLegacy) && Keyboard::_gameControllerId);
@@ -125,15 +148,10 @@ bool WindowCallbacks::hasInputMode(WindowCallbacks::InputMode want, bool changeM
 
 void WindowCallbacks::onMouseButton(double x, double y, int btn, MouseButtonAction action) {
     if(hasInputMode(InputMode::Mouse)) {
-        if(mouseButtonCallbacksLock.try_lock()) {
-            for(size_t i = 0; i < mouseButtonCallbacks.size(); i++) {
-                if(mouseButtonCallbacks[i].callback(mouseButtonCallbacks[i].user, x, y, (int)btn, (int)action)) {
-                    mouseButtonCallbacksLock.unlock();
-                    return;
-                }
-            }
-            mouseButtonCallbacksLock.unlock();
-        }
+        if(forEachInputCallback(mouseButtonCallbacks, mouseButtonCallbacksLock, [&](MouseButtonCallback& entry) {
+               return entry.callback(entry.user, x, y, (int)btn, (int)action);
+           }))
+            return;
         if(btn < 1)
             return;
 #ifdef USE_IMGUI
@@ -187,15 +205,10 @@ void WindowCallbacks::onMouseButton(double x, double y, int btn, MouseButtonActi
 }
 void WindowCallbacks::onMousePosition(double x, double y) {
     if(hasInputMode(InputMode::Mouse)) {
-        if(mousePositionCallbacksLock.try_lock()) {
-            for(size_t i = 0; i < mousePositionCallbacks.size(); i++) {
-                if(mousePositionCallbacks[i].callback(mousePositionCallbacks[i].user, x, y, false)) {
-                    mousePositionCallbacksLock.unlock();
-                    return;
-                }
-            }
-            mousePositionCallbacksLock.unlock();
-        }
+        if(forEachInputCallback(mousePositionCallbacks, mousePositionCallbacksLock, [&](MousePositionCallback& entry) {
+               return entry.callback(entry.user, x, y, false);
+           }))
+            return;
 #ifdef USE_IMGUI
         // Update shared input state for ImGui
         sharedInputState.mousePosX = x;
@@ -224,19 +237,13 @@ void WindowCallbacks::onMousePosition(double x, double y) {
 }
 void WindowCallbacks::onMouseRelativePosition(double x, double y) {
     if(hasInputMode(InputMode::Mouse, std::abs(x) > 10 || std::abs(y) > 10)) {
-        if(mousePositionCallbacksLock.try_lock()) {
-            for(size_t i = 0; i < mousePositionCallbacks.size(); i++) {
-                if(mousePositionCallbacks[i].callback(mousePositionCallbacks[i].user, x, y, true)) {
-                    mousePositionCallbacksLock.unlock();
-                    return;
-                }
-            }
-            mousePositionCallbacksLock.unlock();
-        }
+        if(forEachInputCallback(mousePositionCallbacks, mousePositionCallbacksLock, [&](MousePositionCallback& entry) {
+               return entry.callback(entry.user, x, y, true);
+           }))
+            return;
         if(useDirectMouseInput)
             Mouse::feed(0, 0, 0, 0, (short)x, (short)y);
         else if(jniSupport.isGameActivityVersion()) {
-            GameActivityMotionEvent event = {};
             sendMouseEvent(AINPUT_SOURCE_MOUSE_RELATIVE, 0, AMOTION_EVENT_ACTION_HOVER_MOVE, buttonState, x, y, 0);
         } else
             inputQueue.addEvent(FakeMotionEvent(AINPUT_SOURCE_MOUSE_RELATIVE, AMOTION_EVENT_ACTION_HOVER_MOVE, 0, x, y, buttonState, 0));
@@ -244,15 +251,10 @@ void WindowCallbacks::onMouseRelativePosition(double x, double y) {
 }
 void WindowCallbacks::onMouseScroll(double x, double y, double dx, double dy) {
     if(hasInputMode(InputMode::Mouse)) {
-        if(mouseScrollCallbacksLock.try_lock()) {
-            for(size_t i = 0; i < mouseScrollCallbacks.size(); i++) {
-                if(mouseScrollCallbacks[i].callback(mouseScrollCallbacks[i].user, x, y, dx, dy)) {
-                    mouseScrollCallbacksLock.unlock();
-                    return;
-                }
-            }
-            mouseScrollCallbacksLock.unlock();
-        }
+        if(forEachInputCallback(mouseScrollCallbacks, mouseScrollCallbacksLock, [&](MouseScrollCallback& entry) {
+               return entry.callback(entry.user, x, y, dx, dy);
+           }))
+            return;
 #ifdef USE_IMGUI
         // Update shared input state for ImGui
         sharedInputState.mouseWheelDX = dx;
@@ -270,7 +272,7 @@ void WindowCallbacks::onMouseScroll(double x, double y, double dx, double dy) {
         signed char cdy = (signed char)std::max(std::min(dy * 127.0, 127.0), -127.0);
 #endif
         if(useDirectMouseInput)
-            Mouse::feed(4, (char&)cdy, 0, 0, (short)x, (short)y - menubarsize);
+            Mouse::feed(4, (char)cdy, 0, 0, (short)x, (short)y - menubarsize);
         else if(jniSupport.isGameActivityVersion())
             sendMouseEvent(AINPUT_SOURCE_MOUSE, 0, AMOTION_EVENT_ACTION_SCROLL, buttonState, x, y - menubarsize, cdy);
         else
@@ -376,49 +378,12 @@ void WindowCallbacks::sendTouchEvent(int32_t pointerId, int32_t action, float x,
     jniSupport.sendMotionEvent(&ev);
 }
 
-static bool deadKey(KeyCode key) {
-    switch(WindowCallbacks::mapMinecraftToAndroidKey(key)) {
-    case AKEYCODE_DEL:
-    case AKEYCODE_FORWARD_DEL:
-    case AKEYCODE_SHIFT_LEFT:
-    case AKEYCODE_SHIFT_RIGHT:
-    case AKEYCODE_ALT_LEFT:
-    case AKEYCODE_ALT_RIGHT:
-    case AKEYCODE_CTRL_LEFT:
-    case AKEYCODE_CTRL_RIGHT:
-    case AKEYCODE_CAPS_LOCK:
-    case AKEYCODE_META_LEFT:
-    case AKEYCODE_META_RIGHT:
-    case AKEYCODE_ESCAPE:
-    case AKEYCODE_ENTER:
-    case AKEYCODE_VOLUME_UP:
-    case AKEYCODE_VOLUME_DOWN:
-    case AKEYCODE_VOLUME_MUTE:
-    case AKEYCODE_DPAD_LEFT:
-    case AKEYCODE_DPAD_RIGHT:
-    case AKEYCODE_DPAD_UP:
-    case AKEYCODE_DPAD_UP_LEFT:
-    case AKEYCODE_DPAD_UP_RIGHT:
-    case AKEYCODE_DPAD_DOWN:
-    case AKEYCODE_DPAD_DOWN_LEFT:
-    case AKEYCODE_DPAD_DOWN_RIGHT:
-    case AKEYCODE_UNKNOWN:
-        return true;
-    }
-    return false;
-}
-
 void WindowCallbacks::onKeyboard(KeyCode key, KeyAction action, int mods) {
     if(hasInputMode(InputMode::Mouse)) {
-        if(keyboardCallbacksLock.try_lock()) {
-            for(size_t i = 0; i < keyboardCallbacks.size(); i++) {
-                if(keyboardCallbacks[i].callback(keyboardCallbacks[i].user, (int)key, (int)action)) {
-                    keyboardCallbacksLock.unlock();
-                    return;
-                }
-            }
-            keyboardCallbacksLock.unlock();
-        }
+        if(forEachInputCallback(keyboardCallbacks, keyboardCallbacksLock, [&](KeyboardInputCallback& entry) {
+               return entry.callback(entry.user, (int)key, (int)action);
+           }))
+            return;
 #ifdef USE_IMGUI
         // Update shared input state for ImGui
         if((int)key < 512) {
@@ -430,8 +395,6 @@ void WindowCallbacks::onKeyboard(KeyCode key, KeyAction action, int mods) {
             return;
         }
 #endif
-// return onKeyboard((KeyCode) 4, KeyAction::PRESS);
-// key = (KeyCode) 0x21;
 #ifdef __APPLE__
         int modCTRL = mods & KEY_MOD_SUPER;
 #else
