@@ -163,6 +163,8 @@ def main():
     parser.add_argument("--body", required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--asset-name", default=None)
+    parser.add_argument("--target-commitish", default=None,
+                        help="commit sha the tag should point at (§884 process: tag == asset build base)")
     parser.add_argument("--owner", default=DEFAULT_OWNER)
     parser.add_argument("--repo", default=DEFAULT_REPO)
     parser.add_argument("--prerelease", default="true")
@@ -186,16 +188,16 @@ def main():
     if release is None:
         if args.skip_create:
             sys.exit("no release for tag %s" % args.tag)
-        payload = json.dumps(
-            {
-                "tag_name": args.tag,
-                "name": args.name,
-                "body": body,
-                "prerelease": args.prerelease.lower() == "true",
-                "draft": args.draft.lower() == "true",
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
+        payload_dict = {
+            "tag_name": args.tag,
+            "name": args.name,
+            "body": body,
+            "prerelease": args.prerelease.lower() == "true",
+            "draft": args.draft.lower() == "true",
+        }
+        if args.target_commitish:
+            payload_dict["target_commitish"] = args.target_commitish
+        payload = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
         created = json.loads(
             gh.api("POST", "/releases", data=payload,
                    extra_headers={"Content-Type": "application/json"}).decode("utf-8")
