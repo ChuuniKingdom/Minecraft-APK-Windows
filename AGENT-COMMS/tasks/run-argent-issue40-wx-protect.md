@@ -27,8 +27,9 @@
 
 - `emulator-dev/mcpelauncher-client/src/crash_trace.cpp` ＝ peer minecraft-emulator-04 の §826 レーン
 - `emulator-dev/external/jnivm/**` ＝ 同上
-- relro (GOT) 保護は今回は適用しない（HookManager::applyHooks / VtableReplaceHelper が GOT を書くため、
-  別コミットで hook 側に仮保護を足してから有効化する）
+- relro (GOT) 保護は §852（第 2 弾）で適用済み: `_phdr_table_set_gnu_relro_prot` 復活 +
+  HookManager::applyHooks / VtableReplaceHelper を withWritableCode でラップ
+  （受入 A/B 合格、2026-12-08）
 
 ## kill switch
 

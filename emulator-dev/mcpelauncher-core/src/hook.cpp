@@ -1,4 +1,5 @@
 #include <mcpelauncher/hook.h>
+#include <mcpelauncher/patch_utils.h>
 
 #include <cstring>
 #include <dlfcn.h>
@@ -104,7 +105,11 @@ void HookManager::LibInfo::applyHooks(ElfW(Rel)* rel, ElfW(Word) relsz) {
             case R_GENERIC_JUMP_SLOT:
             case R_GENERIC_GLOB_DAT:
                 original = (size_t) *addr;
-                (size_t&) *addr = replacement;
+                // issue #40 (W^X): with relro enabled the GOT pages are
+                // read-only; flip them writable for the duration of the write.
+                PatchUtils::withWritableCode(addr, sizeof(ElfW(Word)), [&] {
+                    (size_t&) *addr = replacement;
+                });
                 break;
             default:
                 Log::error(TAG, "Unknown relocation type: %x", type);

@@ -159,7 +159,11 @@ void PatchUtils::VtableReplaceHelper::replace(void* sym, void* replacement) {
         if (referenceVtable[i] == nullptr)
             break;
         if (referenceVtable[i] == sym) {
-            vtable[i] = replacement;
+            // issue #40 (W^X): vtables live in .data.rel.ro, which relro makes
+            // read-only; flip the page writable for the duration of the write.
+            withWritableCode(&vtable[i], sizeof(void*), [&] {
+                vtable[i] = replacement;
+            });
             return;
         }
     }

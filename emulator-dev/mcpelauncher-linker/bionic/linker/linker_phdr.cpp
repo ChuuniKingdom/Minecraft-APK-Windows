@@ -981,7 +981,14 @@ int phdr_table_unprotect_segments(const ElfW(Phdr)* phdr_table,
  */
 static int _phdr_table_set_gnu_relro_prot(const ElfW(Phdr)* phdr_table, size_t phdr_count,
                                           ElfW(Addr) load_bias, int prot_flags) {
-#if 0
+  // issue #40 (W^X), second step: re-enable relro (GOT / .data.rel.ro become
+  // read-only after linking). Runtime GOT/vtable writers go through
+  // PatchUtils::withWritableCode (HookManager::applyHooks,
+  // VtableReplaceHelper::replace). Gated by the same kill switch as the
+  // segment protection: MCPELAUNCHER_WX_PROTECT=0.
+  if (!phdr_table_wx_protect_enabled()) {
+    return 0;
+  }
   const ElfW(Phdr)* phdr = phdr_table;
   const ElfW(Phdr)* phdr_limit = phdr + phdr_count;
 
@@ -1016,7 +1023,6 @@ static int _phdr_table_set_gnu_relro_prot(const ElfW(Phdr)* phdr_table, size_t p
       return -1;
     }
   }
-#endif
   return 0;
 }
 
