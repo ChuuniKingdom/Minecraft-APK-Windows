@@ -1,0 +1,6 @@
+﻿08:07:18 Info  [XalWebViewEmbed] opening the sign-in page inside the app (redirect prefix: ms-xal-0000000048183522://auth)
+08:07:18 Info  [XalWebViewEmbed] the redirect scheme ms-xal-0000000048183522 is registered with Windows (inbox: C:/Users/GALLERIA_USER/AppData/Local/Temp/argent-clickpathG/xal-redirect-17608.txt)
+08:07:18 Info  [XalWebViewEmbed] User-Agent override applied: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.4370.45
+08:07:18 Info  [XalWebViewEmbed] the sign-in page is running inside the app window
+08:07:18 Info  [XalWebViewEmbed] the sign-in window is navigating to: https://sisu.xboxlive.com/client/v68/0000000048183522/view/splash.html?MS-CV=99090ca2%2Bf6db%2B4f.0.9.1&msa=https://login.live.com/oauth20_a
+08:07:30 Info  [XalWebViewEmbed] the sign-in window is navigating to: https://login.live.com/oauth20_authorize.srf?lw=1&fl=dob%2ceasi2&xsup=1&client_id=0000000048183522&response_type=code&scope=service%3a%3ause

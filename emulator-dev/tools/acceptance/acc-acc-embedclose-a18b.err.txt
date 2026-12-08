@@ -1,0 +1,60 @@
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\argent-777-workspace\emulator-dev\build-signin779\client\bridge.so 0x1c347740000
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\argent-777-workspace\emulator-dev\build-signin779\client\bridge-libc.so 0x1c3479c0000
+[crash] EXCEPTION_OTHER code=0x20474343 tid=28632 rip=0x7fff1da7569a fault=0x0 fs_base=0x0 tcb=000001C344FA0000 repairs=0 reverify=0 acc=0 fs_ovr=0 tls_faults=0 mem=free ripmod=KERNELBASE.dll+0xc569a
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libc++_shared.so 0x1c38cdc0000
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libfmod.so 0x1c38d040000
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+[guest-tcb] fs canary patch: 154/154 loads redirected in 000001C38D340000+8ffc0 (variable @ 000001C38D410000), 0 left for the repair handler
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libpairipcore.so 0x1c38d340000
+[crash] EXCEPTION_OTHER code=0x20474343 tid=28632 rip=0x7fff1da7569a fault=0x0 fs_base=0x0 tcb=000001C344FA0000 repairs=0 reverify=0 acc=0 fs_ovr=0 tls_faults=0 mem=free ripmod=KERNELBASE.dll+0xc569a
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+[guest-tcb] fs canary patch: 519118/519118 loads redirected in 000001C38DEC0000+17a3df30 (variable @ 000001C3A7640000), 0 left for the repair handler
+[guest-tcb] fs canary patch: 9916/9916 loads redirected in 000001C3A6940000+4456e0 (variable @ 000001C3A7650000), 0 left for the repair handler
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libPlayFabMultiplayer.so 0x1c3a6940000
+[guest-tcb] fs canary patch: 638/638 loads redirected in 000001C3A6E00000+4a820 (variable @ 000001C3A7660000), 0 left for the repair handler
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libHttpClient.Android.so 0x1c3a6e00000
+[guest-tcb] fs canary patch: 13284/13284 loads redirected in 000001C3A6EC0000+694520 (variable @ 000001C3A7670000), 0 left for the repair handler
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libmaesdk.so 0x1c3a6ec0000
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libminecraftpe.so 0x1c38dec0000
+[crash] EXCEPTION_OTHER code=0x20474343 tid=28632 rip=0x7fff1da7569a fault=0x0 fs_base=0x0 tcb=000001C344FA0000 repairs=0 reverify=0 acc=0 fs_ovr=0 tls_faults=0 mem=free ripmod=KERNELBASE.dll+0xc569a
+[shim-arm] poll_real=on mode=3 cap_ms=50
+linker: Warning: unable to normalize "./../lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./../lib64" (ignoring)
+linker: Warning: unable to normalize "./lib64" (ignoring)
+WARNING: linker: Warning: unable to normalize "./lib64" (ignoring)
+[guest-tcb] fs canary patch: 175/175 loads redirected in 000001C3B9B7CD30+19c030 (variable @ 000001C3B9D50000), 0 left for the repair handler
+linker: mcpelauncher_linker_notifylldb C:\Users\GALLERIA_USER\Desktop\Minecraft emulator\emulator-dev\android-root\game\lib\x86_64\libMediaDecoders_Android.so 0x1c3b9ac0000

@@ -1,0 +1,52 @@
+diff --git a/client/CMakeLists.txt b/client/CMakeLists.txt
+index ba10096..bda7385 100644
+--- a/client/CMakeLists.txt
++++ b/client/CMakeLists.txt
+@@ -1,7 +1,7 @@
+-cmake_minimum_required (VERSION 2.6)
++cmake_minimum_required (VERSION 2.6...4.0.0)
+ 
+ project(daemon-client-utils LANGUAGES CXX)
+ 
+ add_library(daemon-client-utils include/daemon_utils/daemon_launcher.h src/daemon_launcher.cpp include/daemon_utils/launchable_service_client.h)
+ target_include_directories(daemon-client-utils PUBLIC include/)
+-target_link_libraries(daemon-client-utils logger simpleipc file-util)
+\ No newline at end of file
++target_link_libraries(daemon-client-utils logger simpleipc file-util)
+diff --git a/client/src/daemon_launcher.cpp b/client/src/daemon_launcher.cpp
+index 5d25a4c..b9f60da 100644
+--- a/client/src/daemon_launcher.cpp
++++ b/client/src/daemon_launcher.cpp
+@@ -6,7 +6,7 @@
+ #include <FileUtil.h>
+ #include <log.h>
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) || defined(__FreeBSD__)
+ #include <chrono>
+ #include <sys/types.h>
+ #include <sys/event.h>
+@@ -59,7 +59,7 @@ void daemon_launcher::open(simpleipc::client::service_client_impl& impl) {
+         }
+     }
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) || defined(__FreeBSD__)
+     remove(service_path.c_str());
+ 
+     int kq = kqueue();
+diff --git a/server/CMakeLists.txt b/server/CMakeLists.txt
+index 9b8f6d3..44c281a 100644
+--- a/server/CMakeLists.txt
++++ b/server/CMakeLists.txt
+@@ -1,7 +1,7 @@
+-cmake_minimum_required (VERSION 2.6)
++cmake_minimum_required (VERSION 2.6...4.0.0)
+ 
+ project(daemon-server-utils LANGUAGES CXX)
+ 
+ add_library(daemon-server-utils include/daemon_utils/auto_shutdown_service.h src/auto_shutdown_service.cpp)
+ target_include_directories(daemon-server-utils PUBLIC include/)
+-target_link_libraries(daemon-server-utils logger simpleipc file-util)
+\ No newline at end of file
++target_link_libraries(daemon-server-utils logger simpleipc file-util)
