@@ -210,7 +210,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | issue | 優先度 | 内容 |
 |---|---|---|
 | [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`v0.1.0-alpha18` で修正済み**（§780：argv を UTF-8 正規化し、fake procfs を wide API で書き出し。日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測） |
-| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み（§750）。v1.0.3 でクラッシュハンドラ自身の二次障害を修正（§811）：再発時は `[crash]` 行 1 行（`acc=8` の行）を貼ってください。根本原因（ゲームが 0xe1 へ飛ぶ理由）は次回のログ待ち |
+| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み（§750）。v1.0.3 でクラッシュハンドラ自身の二次障害を修正（§811）。根本原因（ゲームが 0xe1 へ飛ぶ理由）は `acc=8` の `[crash]` 行待ち。**次回リリース（v1.0.9 / §831）以降のランチャーは、起動ログを `logs\run-*.log` に全文保存し、異常終了時には `[crash]` 行を含むレポートをクリップボードへ自動コピーする**（`logs\crash-report-*.txt` にも保存）。再発時は貼り付けるだけ |
 
 ※ issue [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32)（Xbox Live
 ユーザー無しでメインメニュー (A) が無効）は **§778 でクローズ済み**です。
