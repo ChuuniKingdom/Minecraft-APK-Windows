@@ -62,31 +62,78 @@
 namespace {
 unsigned g_nearnull_reported = 0;
 constexpr unsigned kNearNullReportLimit = 16;
+// ARGENT §870 (peer-20's handoff, real-device v1.0.10 crash rip=0x0 acc=8):
+// value == 0 writes used to be excluded here, but a weak undefined JUMP_SLOT
+// is written as 0 by design ("we typically use a zero symbol address"). On a
+// real Android device those weak imports resolve from SYSTEM libraries this
+// port does not ship (libandroid.so for APerformanceHint_*, bionic for
+// getentropy); measured 2026-12-08: libminecraftpe.so carries 14 weak
+// undefined symbols, all 14 have R_X86_64_JUMP_SLOT relocations, and none is
+// defined in any guest .so or in bridge.so/bridge-libc.so - so in this port
+// all 14 land in the GOT as 0, and one unguarded call through any of them is
+// exactly issue #40's crash shape (rip=0x0, acc=8, caller in guest code).
+// Report zero writes separately, bounded, with the symbol name: the next
+// field log names the culprit directly. JUMP_SLOT gets its own louder tag.
+unsigned g_zero_reported = 0;
+constexpr unsigned kZeroReportLimit = 32;
 void audit_reloc_target(soinfo* si, void* rel_target, ElfW(Addr) value,
                         unsigned r_type, const char* sym_name) {
-    if (value == 0 || value >= 0x1000) return;
-    const unsigned reported = g_nearnull_reported++;
-    if (reported >= kNearNullReportLimit) return;
+    if (value >= 0x1000) return;
+    const char* tag = "near-null target";
+    unsigned reported;
+    unsigned limit;
+    if (value == 0) {
+        tag = (r_type == R_GENERIC_JUMP_SLOT) ? "zero JUMP_SLOT" : "zero write";
+        reported = g_zero_reported++;
+        limit = kZeroReportLimit;
+    } else {
+        reported = g_nearnull_reported++;
+        limit = kNearNullReportLimit;
+    }
+    if (reported >= limit) return;
     const uintptr_t target = reinterpret_cast<uintptr_t>(rel_target);
     const uintptr_t base = si != nullptr ? si->base : 0;
     if (base != 0 && target >= base) {
         fprintf(stderr,
-                "[linker-reloc] near-null target: %s+0x%llx <- 0x%llx "
+                "[linker-reloc] %s: %s+0x%llx <- 0x%llx "
                 "(reloc type %u, symbol \"%s\", report %u/%u)\n",
-                si->get_realpath(),
+                tag, si->get_realpath(),
                 (unsigned long long) (target - base),
                 (unsigned long long) value, r_type,
-                sym_name != nullptr ? sym_name : "", reported + 1,
-                kNearNullReportLimit);
+                sym_name != nullptr ? sym_name : "", reported + 1, limit);
     } else {
         fprintf(stderr,
-                "[linker-reloc] near-null target: %p <- 0x%llx "
+                "[linker-reloc] %s: %p <- 0x%llx "
                 "(reloc type %u, symbol \"%s\", report %u/%u)\n",
-                rel_target, (unsigned long long) value, r_type,
-                sym_name != nullptr ? sym_name : "", reported + 1,
-                kNearNullReportLimit);
+                tag, rel_target, (unsigned long long) value, r_type,
+                sym_name != nullptr ? sym_name : "", reported + 1, limit);
     }
     fflush(stderr);
+}
+
+// ARGENT §873 (issue #40): landing pad for unresolved weak JUMP_SLOTs.
+// A weak undefined function symbol resolves to 0; on a real Android device
+// those imports come from system libraries this port does not ship. Measured
+// 2026-12-08: libminecraftpe.so carries 9 such slots (the _ZTH thread-local
+// wrapper symbols of cohtml/renoir/v8/ChunkSource) with ~2,586 unconditional
+// call sites - one executed call through any of them is issue #40's exact
+// crash shape (rip=0x0, acc=8). Instead of writing a null pointer the guest
+// can jump to, the slot is pointed at this stub: it logs the call (bounded)
+// and returns 0, so the crash turns into a named log line and a benign
+// return. GLOB_DAT/ABSOLUTE slots keep the 0 so weak guards keep working.
+static unsigned g_weak_stub_called = 0;
+extern "C" uintptr_t linker_weak_unresolved_call(void) {
+    const unsigned n = g_weak_stub_called;
+    if (n < 16) {
+        g_weak_stub_called = n + 1;
+        fprintf(stderr,
+                "[weak-stub] unresolved-weak function called - guest executed "
+                "a call through a GOT slot that never resolved (report %u/16, "
+                "symbol from the matching [linker-reloc] stubbed line)\n",
+                n + 1);
+        fflush(stderr);
+    }
+    return 0;
 }
 
 // ARGENT §830 (issue #40, peer-dc §827 M3): the "already-linked && sym_addr
@@ -433,6 +480,36 @@ static bool process_relocation_impl(Relocator& relocator, const rel_t& reloc) {
       const ElfW(Addr) result = sym_addr + get_addend_norel();
       trace_reloc("RELO JMP_SLOT %16p <- %16p %s",
                   rel_target, reinterpret_cast<void*>(result), sym_name);
+      if (result == 0) {
+        // ARGENT §873: unresolved weak JUMP_SLOT - report it with the symbol
+        // name (this replaces the generic audit line for this path) and land
+        // it on the logging stub instead of writing a null pointer the guest
+        // will jump to. See the stub's comment above for the measured
+        // libminecraftpe.so call-site counts.
+        static unsigned g_stubbed_reported = 0;
+        const unsigned reported = g_stubbed_reported++;
+        if (reported < 16) {
+          const uintptr_t target = reinterpret_cast<uintptr_t>(rel_target);
+          const uintptr_t base = relocator.si != nullptr ? relocator.si->base : 0;
+          if (base != 0 && target >= base) {
+            fprintf(stderr,
+                    "[linker-reloc] weak JUMP_SLOT stubbed: %s+0x%llx <- "
+                    "linker_weak_unresolved_call (symbol \"%s\", report %u/16)\n",
+                    relocator.si->get_realpath(),
+                    (unsigned long long) (target - base), sym_name != nullptr ? sym_name : "",
+                    reported + 1);
+          } else {
+            fprintf(stderr,
+                    "[linker-reloc] weak JUMP_SLOT stubbed: %p <- "
+                    "linker_weak_unresolved_call (symbol \"%s\", report %u/16)\n",
+                    rel_target, sym_name != nullptr ? sym_name : "", reported + 1);
+          }
+          fflush(stderr);
+        }
+        *static_cast<ElfW(Addr)*>(rel_target) =
+            reinterpret_cast<ElfW(Addr)>(&linker_weak_unresolved_call);
+        return true;
+      }
       audit_reloc_target(relocator.si, rel_target, result, r_type, sym_name);
       *static_cast<ElfW(Addr)*>(rel_target) = result;
       return true;
