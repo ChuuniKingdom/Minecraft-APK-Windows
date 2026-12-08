@@ -3,9 +3,13 @@
 #include "../bionic/linker/linker_soinfo.h"
 #include "../bionic/linker/linker_debug.h"
 #include <cstdlib>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 void solist_init();
 soinfo* soinfo_from_handle(void* handle);
+soinfo* solist_get_head();
 
 namespace linker::libdl {
     std::unordered_map<std::string, void *> get_dl_symbols();
@@ -75,6 +79,55 @@ void linker::get_library_code_region(void *handle, size_t &base, size_t &size) {
             size = s->phdr[i].p_memsz;
         }
     }
+}
+
+// issue #40 diagnostics: resolve an arbitrary address to a guest library
+// mapped by the custom linker. Host module enumeration cannot see these
+// mappings (VirtualAlloc, no PE module), so a crash-time rip/ret inside
+// guest code otherwise reports as "<no module>" and cannot be told apart
+// from heap data.
+//
+// VEH-safe by contract (called from crash_trace's exception handler):
+//   - no locks: the crash handler must never block on a mutex the faulting
+//     thread may hold (e.g. __loader_dladdr takes g_dl_mutex and is NOT
+//     usable here),
+//   - no allocation,
+//   - bounded traversal with VirtualQuery readability guards, so a torn or
+//     half-corrupt node degrades to "not found" instead of faulting inside
+//     the handler.
+extern "C" int linker_find_guest_module_at(size_t addr, size_t* outBase, size_t* outSize, const char** outName) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION mbi;
+    auto readable = [&mbi](const void* p) {
+        if (p == nullptr) return false;
+        if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+        return true;
+    };
+#else
+    auto readable = [](const void* p) { return p != nullptr; };
+#endif
+    if (outBase) *outBase = 0;
+    if (outSize) *outSize = 0;
+    if (outName) *outName = nullptr;
+    soinfo* si = solist_get_head();
+    // Bound the walk: the solist is short (a handful of guest libraries), and
+    // the bound keeps a corrupt `next` pointer from spinning forever inside
+    // an exception handler.
+    for (int i = 0; i < 64 && si != nullptr; ++i) {
+        if (!readable(&si->base) || !readable(&si->size) || !readable(&si->next)) break;
+        if (si->base != 0 && si->size != 0 && addr >= si->base && addr - si->base < si->size) {
+            const char* name = si->get_soname();
+            if (name != nullptr && !readable(name)) name = nullptr;
+            if (outBase) *outBase = si->base;
+            if (outSize) *outSize = si->size;
+            if (outName) *outName = name;
+            return 1;
+        }
+        si = si->next;
+    }
+    return 0;
 }
 
 void linker::relocate(void *handle, const std::unordered_map<std::string, void *> &symbols) {

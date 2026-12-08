@@ -96,3 +96,13 @@ namespace linker {
     int dlclose_unlocked(void* handle);
 
 }
+
+// issue #40 diagnostics: resolve an arbitrary address to a guest library
+// mapped by the custom linker (host module enumeration cannot see these
+// mappings, so crash-time rip/ret inside guest code reports "<no module>"
+// and cannot be told apart from heap data). VEH-safe by contract — pure
+// reads only: no locks, no allocation, bounded traversal with readability
+// guards (see mcpelauncher-linker/src/linker.cpp). Returns 1 when addr
+// falls inside a mapped library; *outBase is its load base, *outName its
+// soname (nullptr when unreadable at crash time).
+extern "C" int linker_find_guest_module_at(size_t addr, size_t* outBase, size_t* outSize, const char** outName);
