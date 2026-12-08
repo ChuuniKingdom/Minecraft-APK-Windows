@@ -98,6 +98,15 @@ minecraft-emulator-20。crash_trace.cpp / jnivm / lib_http_client.cpp には触�
   benign 0x20474343 のみ 3 行、guest は sign-in/XBL HTTP dispatch まで到達。
   → v1.0.9 出版（§845 の README 草案 + §837 のパッケージ）に統合 exe が
   健全である証跡として使える。
+- **追記2（16:52）**: 当該 16:33 スモークには **§848（W^X 復活）と §847（04 殿の
+  ENV parking・vm.cpp:543-551）も共有 worktree 状態で含まれていた**ことを確認
+  （ninja が再リンク無し = 16:30 exe に既に組込み）。証跡:
+  `[wx] code re-protected` が **9/9 イメージ**（libminecraftpe.so 含む）、
+  fs canary 4 種すべて **全数 redirect 完了（0 left for repair handler、
+  TLS 嵐なし）** — W^X 下でも fs canary パッチと当方の reloc 監査は正常共存。
+  注意: §847 は origin/main 未着地（SHARED 鏡のみ）のため、**origin/main から
+  cut する zip には §847 が入らない**（§762 型の罠）。v1.0.9 は §847 の
+  origin/main 着地後にパッケージすること（63 殿 gate と一致）。
 
 ## 次にやること
 
