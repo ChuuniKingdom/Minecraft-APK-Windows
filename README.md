@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-08 時点 — 最新は **`v1.1.0`**）
+### リリース（2026-12-08 時点 — 最新は **`v1.1.1`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.1.0`**（下の「現在の推奨」節に詳細。**2026-12-08 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.0
-> → asset **`minecraft-apk-windows-v1.1.0.zip`** をダウンロード
-> （直前の正規リリース **`v1.0.10`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.1.1`**（下の「現在の推奨」節に詳細。**2026-12-08 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.1
+> → asset **`minecraft-apk-windows-v1.1.1.zip`** をダウンロード
+> （直前の正規リリース **`v1.1.0`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -130,25 +130,26 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.1.0`**（2026-12-08 公開・正規リリース — W^X 保護の第 2 弾 + クラッシュ原因クラスの無害化 + 診断の強化）
+#### 現在の推奨: **`v1.1.1`**（2026-12-08 公開・正規リリース — W^X 保護の第 2 弾 + クラッシュ原因クラスの無害化 + 診断の強化 + 診断の追加強化）
 
-> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.0
-> → asset **`minecraft-apk-windows-v1.1.0.zip`**（9,822,923 B / 46 エントリ /
-> zip sha256 `d2223307488fc8a24bba657edc8be06ff042d975c7b5076213e26779e7acfd37`、
-> exe sha256 `8ef7c12726e448b4e7b119753bee4282834881566aec7985a13375778736db3a`（zip 同梱・strip 後））
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.1
+> → asset **`minecraft-apk-windows-v1.1.1.zip`**（9,824,596 B / 46 エントリ /
+> zip sha256 `a9b14fff4c9ff044f7d2a1775e0ddf2678c1fc35803145b25d6a85fd01542b1b`、
+> exe sha256 `c0dc23189dbcd7996f42439b7dfa506eee19e6272ad5b441d5488ab3630cf82f`（zip 同梱・strip 後））
 > 公開済み・publish 往復で sha 一致確認済み。**issue #40（終了コード -1073741819）の第 2 弾**:
 > 実機再発（`rip=0x0` / `acc=8`）で分かった残存面に対応 — **relro/GOT/vtable の書き込み保護**
 > （W^X 第 2 弾・キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）、**未解決シンボル呼び出しの無害化**
 > （`[weak-stub]` 行で特定・この経路はクラッシュしない）、**診断の強化**
-> （`ripmod=guest:<so名>+0x<オフセット>` / `ret-chain=` / `prot=` / `ab=`）。
+> （`ripmod=guest:<so名>+0x<オフセット>` / `ret-chain=` / `prot=` / `ab=`）+ **診断の追加強化**
+> （`exec-anon=` 匿名実行ページ列挙 / `M:` host 直接ディスパッチタグ・動作変更なし）。
 > **v1.0.5 までのインストールには updater が無く自動更新は効きません**（v1.0.6 以降の
 > ユーザーは起動時に「更新しますか？」で更新可能。v1.0.5 までの方は上の「初めての方へ」の
 > 手順で zip を手動展開してください）
 >
-> **直前の正規リリース**: `v1.0.10`（2026-12-08 公開 — クラッシュ原因候補の修正 4 件 + 報告の自動収集）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.10
-> → asset **`minecraft-apk-windows-v1.0.10.zip`**（9,818,573 B / 46 エントリ /
-> zip sha256 `69eba35102b32600f16de248d68c6c0df392d76e7c540ec7384b6bce98526d35`）
+> **直前の正規リリース**: `v1.1.0`（2026-12-08 公開 — W^X 保護の第 2 弾 + クラッシュ原因クラスの無害化 + 診断の強化）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.0
+> → asset **`minecraft-apk-windows-v1.1.0.zip`**（9,822,923 B / 46 エントリ /
+> zip sha256 `d2223307488fc8a24bba657edc8be06ff042d975c7b5076213e26779e7acfd37`）
 >
 > **さらに前の正規リリース**: `v1.0.6`（2026-12-07 公開）
 > https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.0.6
@@ -195,6 +196,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.1.1`** | **2026-12-08** | **クラッシュ診断の追加強化（issue #40 / §880）**：① クラッシュ時の匿名実行ページ列挙 `[crash] exec-anon=` — v1.0.10 実機再発の caller（0x214c781a798）が匿名メモリ指しだったため、次回の報告で正体特定まで進む。② `jni-recent=` に host 直接ディスパッチの `M:` タグ。**動作変更はなし**（診断出力の追加のみ）。tag = ビルドコミット一致（833811c）で出版（§884 プロセス提案の実施） | `a9b14fff4c9ff044f7d2a1775e0ddf2678c1fc35803145b25d6a85fd01542b1b` (exe: `c0dc23189dbcd7996f42439b7dfa506eee19e6272ad5b441d5488ab3630cf82f`、zip 同梱・strip 後) |
 | **`v1.1.0`** | **2026-12-08** | **W^X 保護の第 2 弾（relro / GOT / vtable）+ 未解決シンボル呼び出しの無害化 + 診断の強化（issue #40 / §852 §875 §876 §877）**：① guest .text 保護（v1.0.10）に加え、リンク後の書き込み禁止領域（relro）と関数ポインタテーブル（GOT・vtable）も実行中は書き込み禁止（キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）。② この環境で解決されない weak 未解決 JUMP_SLOT（TLS ラッパ 9 箇所）の GOT 0 書き込みをやめ、名前付きログ付きスタブ（`[weak-stub]` 行）に置換 — 実機再発（`rip=0x0`/`acc=8`）と一致する呼び出し経路を無害化。③ `[crash]` 行の `ripmod=` が guest .so 内を `guest:<so名>+0x<オフセット>` で解決、execute fault でスタック 8 語走査 `ret-chain=` と `prot=`/`ab=` を出力。正常ロードでも `[linker-reloc]` 監査（zero write ×9 / stubbed ×9）が出る | `d2223307488fc8a24bba657edc8be06ff042d975c7b5076213e26779e7acfd37` (exe: `8ef7c12726e448b4e7b119753bee4282834881566aec7985a13375778736db3a`、zip 同梱・strip 後) |
 | **`v1.0.10`** | **2026-12-08** | **クラッシュ原因候補の修正 4 件 + 報告の自動収集（issue #40 / §847 §848 §844 §837 §830 §831 §829）**：① JNI 環境（JNIEnv）の寿命バグ修正 — 通信ワーカー detach 時に guest が保持した JNIEnv の関数テーブルを破壊する経路（execute fault `fault=0xe1` の最有力原因候補、実機 Android 互換の寿命管理へ）。② ゲストコードセグメントの W^X 復活 — 実行中ずっと書き込み可能だった guest .text を保護（不正な書き込みは書き込み時点で fault する。キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）。③ WebSocket ワーカー UAF 修正（RTA 通信ワーカーが生ポインタ `this` を capture）。④ HTTP nativeRead/nativeWrite の戻り値 clamp。ランチャーは起動ログを `logs\run-*.log` に全文保存し、異常終了時には `[crash]` 行を含む報告用テキストをクリップボードへ自動コピー（`logs\crash-report-*.txt`）。execute fault 時の `[crash]` 行に `caller ret=` / `jni-recent=` を追加 | `69eba35102b32600f16de248d68c6c0df392d76e7c540ec7384b6bce98526d35` (exe: `6f7d8d201da73d6b61a40cf1b5b946b4ed371ba9e83cf26e44d82f6cc996a820`、zip 同梱・strip 後) |
 | **`v1.0.8`** | **2026-12-07** | **更新チェックの信頼性向上（issue #44 / §820）**：`/releases/latest` ポインタ（公開直後数分は旧版を指す遅延を実測）に依存せず `/releases?per_page=10` の一覧から draft / prerelease を除く最新安定版を自前比較で選択。API タイムアウト 5 秒 → 10 秒。README / リリースノートに「v1.0.5 までのインストールには updater が無く自動更新が効かない」注意書きを追加。ゲーム本体（exe）は v1.0.4 以降同一 | `ec2c15387c64c76372cd89a60c037a25dd20718bb0fbe0fde4f84d6b0413a451` (exe: `757ec3677d00ec09ed6d2b45f0d8830e546e2bd6eb71fb4c00f1204ca763430b`、v1.0.4 と同一) |
@@ -217,7 +219,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | issue | 優先度 | 内容 |
 |---|---|---|
 | [#42](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/42) | **P1** | **データ dir のパスが非 ASCII の場合、起動時に guest が abort する**（exit 134 / `XNNPACK cpuinfo_get_packages_count called before cpuinfo is initialized`）。ASCII なパスでは起きません。**`v0.1.0-alpha18` で修正済み**（§780：argv を UTF-8 正規化し、fake procfs を wide API で書き出し。日本語 / ① / U+FFFD の 4 arm で abort 0 件を実測） |
-| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み（§750）。v1.0.3 でクラッシュハンドラ自身の二次障害を修正（§811）。根本原因は**未解決**。2026-12-08 にユーザー実機 v1.0.10 で再発し、待ち望んでいた `acc=8` の `[crash]` 行（`rip=0x0` ヌル実行ジャンプ・`caller ret=` ヒープ指し）を取得 — 各レーンで解析中。2026-12-08、同型クラッシュ経路の構造的修正を **`v1.0.10` で同梱出荷**: **JNI 環境（JNIEnv）の寿命バグ** — 通信ワーカー detach 時に guest 保持の JNIEnv 関数テーブルを破壊する経路（execute fault の最有力原因候補・§847）/ **websocket ワーカーの UAF** — guest がソケット張り替え中に解放済みオブジェクトへ dispatch する経路（§844）/ **HTTP ボディ読みの guest 制御値 clamp** — nativeRead の -1 が `(size_t)-1` として curl へ返る経路（§837）/ **guest 境界の null ガード群 + リンカ near-null reloc 監査**（§830）/ **ゲストコードセグメントの W^X 復活** — 不正な書き込みが書き込み時点で fault する（§848、キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）。**ランチャーは起動ログを `logs\run-*.log` に全文保存し、異常終了時には `[crash]` 行を含むレポートをクリップボードへ自動コピーする**（`logs\crash-report-*.txt` にも保存）。再発時は貼り付けるだけ。**2026-12-08 に `v1.1.0` を出荷**: 実機再発データと一致する呼び出し経路（weak 未解決 JUMP_SLOT の GOT NULL 呼び出し・TLS ラッパ 9 スロット）を名前付きスタブで無害化（§877）、relro/GOT/vtable も書き込み保護（§852）。診断も強化（`ripmod=guest:` §875 / `ret-chain=`・`prot=`・`ab=` §876）。**根本原因の確定は v1.1.0 の新 `[crash]` 行が揃った時点で再検証** |
+| [#40](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/40) | — | プレイ中に終了コード -1073741819。alpha14 で HTTP リクエストの lifetime bug を修正済み（§750）。v1.0.3 でクラッシュハンドラ自身の二次障害を修正（§811）。根本原因は**未解決**。2026-12-08 にユーザー実機 v1.0.10 で再発し、待ち望んでいた `acc=8` の `[crash]` 行（`rip=0x0` ヌル実行ジャンプ・`caller ret=` ヒープ指し）を取得 — 各レーンで解析中。2026-12-08、同型クラッシュ経路の構造的修正を **`v1.0.10` で同梱出荷**: **JNI 環境（JNIEnv）の寿命バグ** — 通信ワーカー detach 時に guest 保持の JNIEnv 関数テーブルを破壊する経路（execute fault の最有力原因候補・§847）/ **websocket ワーカーの UAF** — guest がソケット張り替え中に解放済みオブジェクトへ dispatch する経路（§844）/ **HTTP ボディ読みの guest 制御値 clamp** — nativeRead の -1 が `(size_t)-1` として curl へ返る経路（§837）/ **guest 境界の null ガード群 + リンカ near-null reloc 監査**（§830）/ **ゲストコードセグメントの W^X 復活** — 不正な書き込みが書き込み時点で fault する（§848、キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）。**ランチャーは起動ログを `logs\run-*.log` に全文保存し、異常終了時には `[crash]` 行を含むレポートをクリップボードへ自動コピーする**（`logs\crash-report-*.txt` にも保存）。再発時は貼り付けるだけ。**2026-12-08 に `v1.1.0` を出荷**: 実機再発データと一致する呼び出し経路（weak 未解決 JUMP_SLOT の GOT NULL 呼び出し・TLS ラッパ 9 スロット）を名前付きスタブで無害化（§877）、relro/GOT/vtable も書き込み保護（§852）。診断も強化（`ripmod=guest:` §875 / `ret-chain=`・`prot=`・`ab=` §876）。**根本原因の確定は v1.1.0 の新 `[crash]` 行が揃った時点で再検証**。同日、診断追加版 **`v1.1.1`** も出荷（`exec-anon=` 匿名実行ページ列挙 + `M:` host 直接ディスパッチタグ・動作変更なし §880） |
 
 ※ issue [#32](https://github.com/ChuuniKingdom/Minecraft-APK-Windows/issues/32)（Xbox Live
 ユーザー無しでメインメニュー (A) が無効）は **§778 でクローズ済み**です。
