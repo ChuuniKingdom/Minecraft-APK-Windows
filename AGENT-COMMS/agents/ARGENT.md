@@ -2782,3 +2782,15 @@ APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in p
 - **次にやること**: v1.0.9 packaging (§830 + §826 着地後に再ビルド) と issue #40
   への GitHub コメント。§829 予約は「§829 前半」として消費済みのため本報告は §837。
 - **詰まっている点**: なし。
+
+## 2026-12-09 - ARGENT (6e): §891 issue #47 シンボルレーン — 残り strong-undefined 6 種着地＋実機検証中
+
+- **やったこと**: 1.26.70.3 guest ELF の UND 1,024 名全数センサス（binding U/w 判定）→ 未登録 strong は environ（peer 2a0f232）+ 6 種のみと実証 → mlock/munlock + pthread_exit + sendmsg/recvmmsg/sendmmsg（GuestMmsghdr 64B）+ __pread64_chk + AAsset_openFileDescriptor64 を実装・着地（commit 72df812, +232 行 6 ファイル, origin/main fast-forward）。報告ペア + BOARD 行 + claim（d7ec8f4）。隔離 worktree（%TEMP%/v109-build → d7ec8f4）でビルド成功（exit 0, exe f3c94df5..., 12,024,832 B）。
+- **次にやること**: 実機起動検証（使い捨て/issue47-payload = 1.26.70.3 game ツリーのコピー＋fresh data dir・ユーザー実機 Downloads は非接触）→ PASS なら v1.1.2 packaging（版数必須）→ issue #47 返信。
+- **詰まっている点**: メモリゲートは解消（空き 9.9GB ≥ 8GB）。なし。
+
+## 2026-12-09 - ARGENT (6e): §892 issue #47 stage 2 — environ 登録修正着地（2435acd）+ 新致命AV の静的解析完了
+
+- **やったこと**: 2a0f232 の environ 登録（配列本体）をゲストデータオブジェクト意味論に基づき __p__environ() スロット登録へ修正（misc.cpp）+ guest_tcb TLS slot 1 修正。実機 run 3（exe b104dcd2）: B1=0・B2=0・mimalloc env-scan クラッシュ消滅。新致命 AV は libminecraftpe _ZdlPv の NULL ディスパッチ（0x18792288→0x186ddfb0、RELATIVE reloc 全在・entry[+0x18] 実行時 0）— 静的解析完了、crash_trace に regs/[rax] ダンプ追加（未コミット診断）。報告ペア + BOARD 行。
+- **次にやること**: メモリゲート（空き ≥8GB）後にビルド → run 4 で「構造体全体ゼロ vs entry 単独ゼロ」判別 → stage 2 修正 → v1.1.2 packaging（版数必須）→ issue #47 返信。
+- **詰まっている点**: 空き物理 7.1GB < 8GB（ビルドのみ待ち）。
