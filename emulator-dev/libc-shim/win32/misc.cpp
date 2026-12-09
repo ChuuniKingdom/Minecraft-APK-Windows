@@ -37,6 +37,14 @@
 namespace shim::win32 {
 namespace {
 
+// ---------------------------------------------------------------- environ
+// Windows CRT provides __p__environ() which returns a pointer to the
+// environment array. We call it once at startup and expose the result
+// as 'environ' for guest Android ELF compatibility.
+// Note: 'environ' is a macro on MinGW, so we use a different internal name.
+extern "C" char*** __p__environ(void);
+static char** g_environ = *__p__environ();
+
 // ---------------------------------------------------------------- allocator
 // Plain malloc/realloc/free stay on the CRT (Stage 2 behavior, _msize works).
 // High-alignment allocations use _aligned_malloc and are remembered so a
@@ -1180,6 +1188,7 @@ void add_misc_symbols(std::vector<shimmed_symbol>& list) {
         {"ldiv", (void*)api_ldiv}, {"lldiv", (void*)api_lldiv},
         {"setenv", (void*)api_setenv}, {"unsetenv", (void*)api_unsetenv},
         {"getenv", (void*)api_getenv},
+        {"environ", (void*)g_environ},
         {"rand", (void*)api_rand}, {"srand", (void*)api_srand},
         // time
         {"gmtime", (void*)api_gmtime}, {"gmtime_r", (void*)api_gmtime_r},
