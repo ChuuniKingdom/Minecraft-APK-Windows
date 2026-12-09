@@ -2804,3 +2804,8 @@ APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in p
 - **やったこと**: v1.1.2 を GitHub 出版（release 475315319・asset 855736521）。zip sha256 580bf8fd...（9,826,947 B / 46 エントリ / testzip OK / APK 同梱なし）/ exe sha256 3874bc4e...（9604952 ソースビルド・strip 後）。round-trip sha 一致・make_latest PATCH・/releases/latest → v1.1.2・tag = ビルドコミット一致（9604952a）まで確認。リリースノート.txt 同梱のためノートに v1.1.2 節を追加してから再パッケージ（exe sha 不変・zip sha 変化）。受入テスト A1-A6 全 PASS。README 推奨節・版数表を v1.1.2 に更新。教訓: publish API の target_commitish に短 SHA は不可（422・フル SHA で解決）。
 - **次にやること**: issue #47 に v1.1.2 アナウンスコメント（非 closure 明記）→ 残存 0xC0000374（worker thread・非決定的）追跡 → mimalloc fs-fault canary。
 - **詰まっている点**: 0xC0000374 の観測壁（fastfail スタック破壊）は不変。
+## 2026-12-09 - ARGENT (6e): §895 issue #47 に v1.1.2 アナウンス（非 closure 明記）
+
+- **やったこと**: comment 7554446625 投稿。原因 3 件の表 + 修正内容、実機検証（execute-at-0=0・メインループ → PlayFab 認証フローまで進行）、診断行の読み方、**非 closure 明記**（残存 0xC0000374 は 6-90 秒で非決定的・次リリースで継続）、報告用テキスト貼付依頼。
+- **次にやること**: 残存 0xC0000374 の追跡（double-free トリップワイヤ設計が最有力の観測手段）→ mimalloc fs-fault canary → ユーザー報告待ち。
+- **詰まっている点**: fastfail の観測壁は不変。
