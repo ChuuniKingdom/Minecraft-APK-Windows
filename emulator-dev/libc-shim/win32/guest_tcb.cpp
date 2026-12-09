@@ -9,6 +9,9 @@
 #include <vector>
 // <intrin.h> pulls in <cpuid.h>, which defines the __cpuid_count macro.
 #include <intrin.h>
+// The thread layer is winpthreads (see threads.cpp); the normal TCB install
+// path publishes its pthread_t into TLS slot 1 (TLS_SLOT_THREAD_ID).
+#include <pthread.h>
 #include <windows.h>
 
 namespace shim::win32 {
@@ -220,7 +223,23 @@ uintptr_t ensure_stack_guard() {
 // The TCB is allocated with VirtualAlloc rather than malloc so that the
 // vectored handler can create one on demand without touching the CRT heap
 // lock while an exception is in flight.
-void* allocate_tcb() {
+//
+// thread_id_value fills TLS_SLOT_THREAD_ID (slot 1). In real bionic that slot
+// holds what pthread_self() returns: the thread's own descriptor pointer.
+// Guest code uses it as a per-thread identity -- the new 1.26.70.3
+// libMallocRedirect.so caches it inside its pthread_specific block (offset
+// 0xb20) and compares it against %fs:0x8 to detect the same thread, so a zero
+// slot makes every thread look like the null thread and its init then builds
+// garbage pointers from that value (measured: the follow-up dereference
+// faulted at 0xffffffffffffffff). The normal install path passes the
+// winpthreads pthread_t, which is stable, unique per thread and exactly what
+// the shim's pthread_self() hands the guest, so both access paths agree. The
+// vectored handler passes 0: ::pthread_self() may allocate for a thread it
+// has not seen, and this file keeps the CRT heap lock out of the handler.
+// The fallback then uses the TCB address itself, which is also stable,
+// non-zero and unique per thread (the emergency path only runs on threads
+// that never went through install_for_current_thread).
+void* allocate_tcb(uintptr_t thread_id_value) {
     void* block = VirtualAlloc(nullptr, kTcbBytes, MEM_COMMIT | MEM_RESERVE,
                                 PAGE_READWRITE);
     if (!block) return nullptr;
@@ -229,6 +248,9 @@ void* allocate_tcb() {
     // TLS_SLOT_SELF points at the TCB itself so that %fs:0 yields the thread
     // pointer, exactly like bionic's __init_tcb().
     slots[kSlotSelf] = reinterpret_cast<uintptr_t>(block);
+    // TLS_SLOT_THREAD_ID: see the function comment above.
+    slots[kSlotThreadId] =
+        thread_id_value ? thread_id_value : reinterpret_cast<uintptr_t>(block);
     // The guard is fetched before the TCB is published, so slot 5 is never
     // zero and never differs between two threads.
     slots[kSlotStackGuard] = ensure_stack_guard();
@@ -448,7 +470,10 @@ LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
         //
         // The size is derived from the thread's own reserved stack (#10).
         request_stack_guarantee(internal_target_stack_guarantee());
-        tcb = allocate_tcb();
+        // Thread id 0: allocate_tcb falls back to the TCB address for slot 1
+        // (::pthread_self() may allocate, and the handler must not touch the
+        // CRT heap while an exception is in flight).
+        tcb = allocate_tcb(0);
         if (!tcb) return EXCEPTION_CONTINUE_SEARCH;
         t_state.tcb = tcb;
         // The FS base was already zero when the handler was entered, so that
@@ -742,7 +767,9 @@ bool install_for_current_thread() {
             t_state.original_fs_base = read_fs_base();
             t_state.original_captured = true;
         }
-        tcb = allocate_tcb();
+        // Slot 1 gets the winpthreads pthread_t (see allocate_tcb). This runs
+        // outside any exception, so calling into winpthreads here is safe.
+        tcb = allocate_tcb(reinterpret_cast<uintptr_t>(::pthread_self()));
         if (!tcb) return false;
         t_state.tcb = tcb;
     }

@@ -38,12 +38,19 @@ namespace shim::win32 {
 namespace {
 
 // ---------------------------------------------------------------- environ
-// Windows CRT provides __p__environ() which returns a pointer to the
-// environment array. We call it once at startup and expose the result
-// as 'environ' for guest Android ELF compatibility.
+// The guest's `environ` is a data object (`char** environ`): its relocation
+// resolves to a host address A and the guest loads its environ VALUE from
+// *A -- so A must be a slot HOLDING the array pointer, not the array itself.
+// Registering the array directly made the guest read the array's first entry
+// as its environ pointer and walk string bytes as pointers (measured in the
+// 1.26.70.3 libMallocRedirect.so, a mimalloc build that scans environ
+// directly: garbage compare strings, then the 0xffffffffffffffff dereference
+// at +0xd890). The Windows CRT keeps the live slot for us: __p__environ()
+// returns the address of the CRT's environ pointer variable, which the CRT
+// itself updates when setenv/_putenv reallocate the array -- so pointing the
+// guest at that slot stays correct across environment changes for free.
 // Note: 'environ' is a macro on MinGW, so we use a different internal name.
 extern "C" char*** __p__environ(void);
-static char** g_environ = *__p__environ();
 
 // ---------------------------------------------------------------- allocator
 // Plain malloc/realloc/free stay on the CRT (Stage 2 behavior, _msize works).
@@ -1188,7 +1195,10 @@ void add_misc_symbols(std::vector<shimmed_symbol>& list) {
         {"ldiv", (void*)api_ldiv}, {"lldiv", (void*)api_lldiv},
         {"setenv", (void*)api_setenv}, {"unsetenv", (void*)api_unsetenv},
         {"getenv", (void*)api_getenv},
-        {"environ", (void*)g_environ},
+        // The CRT's own environ-pointer slot: the guest loads its environ
+        // value from here, so it always sees the live array (see the comment
+        // at the top of this file).
+        {"environ", (void*)__p__environ()},
         {"rand", (void*)api_rand}, {"srand", (void*)api_srand},
         // time
         {"gmtime", (void*)api_gmtime}, {"gmtime_r", (void*)api_gmtime_r},
