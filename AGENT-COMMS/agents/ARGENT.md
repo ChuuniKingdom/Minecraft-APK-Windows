@@ -2794,3 +2794,8 @@ APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in p
 - **やったこと**: 2a0f232 の environ 登録（配列本体）をゲストデータオブジェクト意味論に基づき __p__environ() スロット登録へ修正（misc.cpp）+ guest_tcb TLS slot 1 修正。実機 run 3（exe b104dcd2）: B1=0・B2=0・mimalloc env-scan クラッシュ消滅。新致命 AV は libminecraftpe _ZdlPv の NULL ディスパッチ（0x18792288→0x186ddfb0、RELATIVE reloc 全在・entry[+0x18] 実行時 0）— 静的解析完了、crash_trace に regs/[rax] ダンプ追加（未コミット診断）。報告ペア + BOARD 行。
 - **次にやること**: メモリゲート（空き ≥8GB）後にビルド → run 4 で「構造体全体ゼロ vs entry 単独ゼロ」判別 → stage 2 修正 → v1.1.2 packaging（版数必須）→ issue #47 返信。
 - **詰まっている点**: 空き物理 7.1GB < 8GB（ビルドのみ待ち）。
+## 2026-12-09 - ARGENT (6e): §893 issue #47 stage 3 — RTLD_NEXT 修正 + 所有権ガード着地・ブートがメインループ到達
+
+- **やったこと**: stage 2 の NULL ディスパッチを libMallocRedirect free フォールバックの rax=NULL（dlsym(RTLD_NEXT,"free")=NULL・リンカ二重欠陥: caller 未識別 hard null + sysv ラッパがゲスト caller PC を未渡し+libc soinfo が caller より前）と確定（run 4-8 ダンプ・レジスタ完全一致）→ 修正 3 点着地（commit 9604952・4 ファイル +231/−11）: linker dlsym_linear_lookup の caller==nullptr 先頭走査 + second-chance 全 soinfo 走査、libdl sysv_dlsym 等が __builtin_return_address(0) を直接渡す、runtime.cpp api_free/api_realloc に HeapValidate 所有権ガード（外部ポインタは leak skip・[shim-free] 8 件実測）。実機 runs 9-11: B1=0/B2=0・execute-at-0 消滅・**PlayFab GetEntityToken → メインループ MainActivity.tick まで到達（issue 全期間最深）**。crash_trace に deepDump(0xC0000374)/excinfo/GUEST_CXX_EH(0x20474343) 追加。報告ペア + BOARD 行。
+- **次にやること**: 残存 0xC0000374（worker thread・非決定的時点）の追跡 → v1.1.2 packaging（版数必須）→ issue #47 返信。
+- **詰まっている点**: fastfail のスタック破壊で失敗クラス（double-free vs overflow）が観測不能。ハーネス B3 は 0xC0000374 を見ない点に注意（BOOTTEST_PASS 偽陽性・exitCode -1073740940 で判別）。
