@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <pthread.h>
 #include <stdexcept>
 #include <windows.h>
@@ -29,12 +30,47 @@ namespace {
 
 SHIM_SYSV void* api_malloc(size_t size) { return std::malloc(size); }
 SHIM_SYSV void* api_calloc(size_t count, size_t size) { return std::calloc(count, size); }
+// ARGENT (2026-12-09, issue #47 stage 3): the guest's allocator interposer
+// (libMallocRedirect.so, mimalloc-based) frees pointers it does not own
+// through its dlsym(RTLD_NEXT, "free") fallback, which resolves to this
+// shim's free. If that fallback ever carries a pointer the CRT heap does
+// not own (its own arena blocks when its ownership check misfires, or a
+// foreign mmap region), std::free on it fast-fails the whole process with
+// STATUS_HEAP_CORRUPTION (0xC0000374). HeapValidate is the documented
+// ownership test: a block the CRT heap would accept passes through
+// unchanged, anything else is leaked instead of corrupting the heap.
+// Leaking is the only safe outcome here - the allocator that produced the
+// block is the only party that could release it correctly.
+static bool crt_heap_owns(const void* ptr) {
+    static HANDLE crtHeap = reinterpret_cast<HANDLE>(_get_heap_handle());
+    return HeapValidate(crtHeap, 0, ptr) != 0;
+}
+
 SHIM_SYSV void* api_realloc(void* ptr, size_t size) {
     if (ptr && realloc_routed(&ptr, size)) return ptr;
+    if (ptr && !crt_heap_owns(ptr)) return nullptr;
     return std::realloc(ptr, size);
 }
 SHIM_SYSV void api_free(void* ptr) {
     if (ptr && free_routed(ptr)) return;
+    if (ptr && !crt_heap_owns(ptr)) {
+        static std::atomic<unsigned long long> skipped {0};
+        const unsigned long long n = ++skipped;
+        static const bool trace = [] {
+            const char* value = std::getenv("MCPELAUNCHER_SHIM_FREE_TRACE");
+            return value && *value && std::strcmp(value, "0") != 0;
+        }();
+        // First 8 and then every 10000th skip print (milestone pattern, cf.
+        // the crash-trace counters): enough to size the leak without
+        // flooding a run where the guest allocator's ownership check is
+        // systematically broken.
+        if (trace && (n <= 8 || (n % 10000) == 0)) {
+            std::fprintf(stderr,
+                         "[shim-free] foreign ptr=%p skipped (n=%llu)\n",
+                         ptr, (unsigned long long) n);
+        }
+        return;
+    }
     std::free(ptr);
 }
 SHIM_SYSV void* api_memcpy(void* dst, const void* src, size_t size) { return std::memcpy(dst, src, size); }

@@ -298,6 +298,13 @@ const char *exceptionName(DWORD code) {
             return "EXCEPTION_FLT_INVALID_OPERATION";
         case EXCEPTION_DATATYPE_MISALIGNMENT:
             return "EXCEPTION_DATATYPE_MISALIGNMENT";
+        // 0x20474343 spells " GCC" (mingw DW2 unwinder): the guest throws and
+        // catches C++ exceptions through it, and the run continues past each
+        // one (measured issue #47 run 11: three raises on the main thread,
+        // boot proceeds to the PlayFab sign-in and the main loop). Tagged so
+        // a field log is not misread as a fatal crash.
+        case 0x20474343:
+            return "GUEST_CXX_EH_0x20474343";
         default:
             return "EXCEPTION_OTHER";
     }
@@ -616,6 +623,13 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
         record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         record->NumberParameters >= 1 &&
         record->ExceptionInformation[0] == 8;
+    // ARGENT issue #47 stage 3: a heap-corruption fastfail (0xC0000374) is
+    // raised by ntdll's RtlReportCriticalFailure, whose rcx/rdx carry the
+    // failure code and the offending block. The same register/ret-chain
+    // dump that serves execute faults identifies which allocator boundary
+    // the corrupted free crossed, so share it.
+    const bool deepDump =
+        executeFault || record->ExceptionCode == 0xC0000374;
     // Fast path for the readable check: the CPU raised a *data* fault only
     // AFTER fetching this instruction in full, so the page holding
     // ExceptionAddress is mapped and readable. While the 16-byte scan window
@@ -734,6 +748,18 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             ripMod,
             faultFar ? " fmod=" : "",
             faultFar ? faultMod : "");
+    // ARGENT issue #47 stage 3: non-AV codes carry their own parameters --
+    // the 0xC0000374 fastfail's ExceptionInformation names the heap failure
+    // class and the offending block, which the AV-only fault= field drops.
+    if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION &&
+        record->NumberParameters >= 1) {
+        fprintf(stderr, "[crash] excinfo=%u:",
+                (unsigned) record->NumberParameters);
+        for (unsigned i = 0; i < record->NumberParameters && i < 4; ++i)
+            fprintf(stderr, " [%u]=0x%llx", i,
+                    (unsigned long long) record->ExceptionInformation[i]);
+        fprintf(stderr, "\n");
+    }
     fflush(stderr);
 
     // §826 (issue #40): execute faults get two extra default-mode lines that
@@ -747,10 +773,133 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // 2. The last-N JNI dispatches (jnivm ring). Shows which guest native
     //    dispatch the faulting call belongs to, e.g. the captured-JNIEnv
     //    use-after-detach chain from the HTTP worker.
-    if (executeFault) {
+    if (deepDump) {
+        // ARGENT issue #47 stage 2: an indirect call through a dispatch
+        // struct (libminecraftpe's operator delete: rax = *obj;
+        // call *0x18(%rax)) faults at rip=0 when the called entry is null.
+        // The registers plus the struct the call went through are the only
+        // way to tell "the whole struct is zero" (reloc application failed)
+        // from "one entry was zeroed at runtime" (init-order or patch bug).
+        if (context) {
+            fprintf(stderr,
+                    "[crash] regs rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx "
+                    "rdi=0x%llx rsi=0x%llx r8=0x%llx r9=0x%llx\n",
+                    (unsigned long long) context->Rax,
+                    (unsigned long long) context->Rbx,
+                    (unsigned long long) context->Rcx,
+                    (unsigned long long) context->Rdx,
+                    (unsigned long long) context->Rdi,
+                    (unsigned long long) context->Rsi,
+                    (unsigned long long) context->R8,
+                    (unsigned long long) context->R9);
+            const uintptr_t rax = context->Rax;
+            if (rax >= 0x10000 &&
+                readablePrefix(reinterpret_cast<const void *>(rax)) >= 8) {
+                fprintf(stderr, "[crash] [rax]=");
+                for (size_t i = 0; i < 8; ++i) {
+                    const uintptr_t slot = rax + i * 8;
+                    if (readablePrefix(reinterpret_cast<const void *>(slot)) < 8)
+                        break;
+                    fprintf(stderr, " +0x%zx:0x%llx", i * 8,
+                            (unsigned long long) *reinterpret_cast<
+                                const uintptr_t *>(slot));
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         const uintptr_t rsp = context ? context->Rsp : 0;
         const size_t rspReadable =
             rsp ? readablePrefix(reinterpret_cast<const void *>(rsp)) : 0;
+        // ARGENT issue #47 stage-2 probe: for a null dispatch call from
+        // guest code, dump (a) the running instruction bytes just before
+        // the return site (catches a load-time rewrite vs the static file
+        // -- run 4 faulted with rax=0 and a heap rdi, impossible for the
+        // static `leaq slot,%rdi; movq (%rdi),%rax; call *0x18(%rax)`
+        // shape), (b) the dispatch object's first words, and (c) for the
+        // known libminecraftpe operator-delete shape, the static slot and
+        // its target table. All guarded; VEH-safe (no allocation, no
+        // locks, VirtualQuery only).
+        if (rspReadable >= 8) {
+            const uintptr_t probeRet =
+                *reinterpret_cast<const uintptr_t *>(rsp);
+            size_t rbase = 0, rsize = 0;
+            const char *rname = nullptr;
+            if (probeRet >= 0x10000 &&
+                linker_find_guest_module_at(probeRet, &rbase, &rsize,
+                                            &rname) &&
+                rname != nullptr) {
+                const uintptr_t callAt = probeRet - 16;
+                if (readablePrefix(reinterpret_cast<const void *>(callAt)) >=
+                    16) {
+                    fprintf(stderr, "[crash] code@ret-16=");
+                    const unsigned char *p =
+                        reinterpret_cast<const unsigned char *>(callAt);
+                    for (size_t i = 0; i < 20; ++i)
+                        fprintf(stderr, "%02x", p[i]);
+                    fprintf(stderr, "\n");
+                }
+                fprintf(stderr, "[crash] [rdi]=");
+                const uintptr_t rdi = context ? context->Rdi : 0;
+                if (rdi >= 0x10000) {
+                    for (size_t i = 0; i < 4; ++i) {
+                        const uintptr_t slotAddr = rdi + i * 8;
+                        if (readablePrefix(reinterpret_cast<const void *>(
+                                slotAddr)) < 8)
+                            break;
+                        fprintf(stderr, " +0x%zx:0x%llx", i * 8,
+                                (unsigned long long) *reinterpret_cast<
+                                    const uintptr_t *>(slotAddr));
+                    }
+                } else {
+                    fprintf(stderr, " (near-null)");
+                }
+                fprintf(stderr, "\n");
+                // The issue-#47 operator-delete statics (offsets from the
+                // 1.26.70.3 payload; no-op for any other module).
+                if (strstr(rname, "libminecraftpe.so") != nullptr) {
+                    const uintptr_t objSlot = rbase + 0x18792288;
+                    const uintptr_t table = rbase + 0x186ddfb0;
+                    if (readablePrefix(reinterpret_cast<const void *>(objSlot)) >=
+                        8) {
+                        fprintf(stderr,
+                                "[crash] objslot(+0x18792288)=0x%llx\n",
+                                (unsigned long long) *reinterpret_cast<
+                                    const uintptr_t *>(objSlot));
+                    }
+                    fprintf(stderr, "[crash] table(+0x186ddfb0)=");
+                    for (size_t i = 0; i < 6; ++i) {
+                        const uintptr_t slotAddr = table + i * 8;
+                        if (readablePrefix(reinterpret_cast<const void *>(
+                                slotAddr)) < 8)
+                            break;
+                        fprintf(stderr, " [%zu]=0x%llx", i,
+                                (unsigned long long) *reinterpret_cast<
+                                    const uintptr_t *>(slotAddr));
+                    }
+                    fprintf(stderr, "\n");
+                    // The malloc-family JUMP_SLOT block of .got.plt
+                    // (malloc=0x186f6700, free=0x186f6708, ...). Run 5
+                    // proved free's slot is 0 at the fatal call although
+                    // load-time relocation bound it (no §873 stub line for
+                    // "free", file value is the lazy PLT stub) -- so
+                    // something rewrote it to 0 after relocation. The
+                    // family pattern (only malloc/free zeroed vs whole
+                    // block) tells whether the patcher is mimalloc's
+                    // constructor or a generic GOT wipe.
+                    fprintf(stderr, "[crash] gotplt(+0x186f6700)=");
+                    for (size_t i = 0; i < 8; ++i) {
+                        const uintptr_t slotAddr = rbase + 0x186f6700 + i * 8;
+                        if (readablePrefix(reinterpret_cast<const void *>(
+                                slotAddr)) < 8)
+                            break;
+                        fprintf(stderr, " [%zu]=0x%llx", i,
+                                (unsigned long long) *reinterpret_cast<
+                                    const uintptr_t *>(slotAddr));
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
         if (rspReadable >= 8) {
             const uintptr_t ret =
                 *reinterpret_cast<const uintptr_t *>(rsp);

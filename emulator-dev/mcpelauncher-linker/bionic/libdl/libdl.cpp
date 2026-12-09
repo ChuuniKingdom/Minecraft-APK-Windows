@@ -166,16 +166,22 @@ void __aeabi_unwind_cpp_pr0() {
 // SysV callback through a Win64 call, and nothing on the boot path needs
 // phdr iteration (backtraces lose module names only).
 static void* __attribute__((sysv_abi)) sysv_dlopen(const char* filename, int flag) {
-    return dlopen(filename, flag);
+    // Guest PLT callers jump straight into these wrappers, so the return
+    // address here is the guest caller's PC. Calling the 2-arg dlsym()/dlopen()
+    // wrappers below would capture THIS frame's host return address instead,
+    // which find_containing_library cannot map back to a soinfo - silently
+    // breaking RTLD_NEXT and caller-namespace selection for every guest
+    // dl* call. Pass the guest caller through to the loader directly.
+    return __loader_dlopen(filename, flag, __builtin_return_address(0));
 }
 static char* __attribute__((sysv_abi)) sysv_dlerror() {
     return dlerror();
 }
 static void* __attribute__((sysv_abi)) sysv_dlsym(void* handle, const char* symbol) {
-    return dlsym(handle, symbol);
+    return __loader_dlsym(handle, symbol, __builtin_return_address(0));
 }
 static void* __attribute__((sysv_abi)) sysv_dlvsym(void* handle, const char* symbol, const char* version) {
-    return dlvsym(handle, symbol, version);
+    return __loader_dlvsym(handle, symbol, version, __builtin_return_address(0));
 }
 static int __attribute__((sysv_abi)) sysv_dladdr(const void* addr, Dl_info* info) {
     // Qualified on purpose: Dl_info is a global-scope class type, so an

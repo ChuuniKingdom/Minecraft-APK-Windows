@@ -871,7 +871,14 @@ static const ElfW(Sym)* dlsym_linear_lookup(android_namespace_t* ns,
 
   if (handle == RTLD_NEXT) {
     if (caller == nullptr) {
-      return nullptr;
+      // Port note: guest callers reach the dl* entry points through the
+      // sysv_abi wrappers, and the caller address cannot always be mapped
+      // back to a soinfo (host-side wrapper frames, jit thunks). glibc
+      // treats an unidentifiable RTLD_NEXT caller like RTLD_DEFAULT; do the
+      // same instead of failing, because guest allocators (e.g.
+      // libMallocRedirect) rely on dlsym(RTLD_NEXT, "free") locating the
+      // libc free for their not-mine fallback path.
+      start = soinfo_list.begin();
     } else {
       auto it = soinfo_list.find(caller);
       CHECK (it != soinfo_list.end());
@@ -900,12 +907,34 @@ static const ElfW(Sym)* dlsym_linear_lookup(android_namespace_t* ns,
   if (s == nullptr && caller != nullptr) {
     soinfo* local_group_root = caller->get_local_group_root();
 
-    return dlsym_handle_lookup_impl(local_group_root->get_primary_namespace(),
-                                    local_group_root,
-                                    (handle == RTLD_NEXT) ? caller : nullptr,
-                                    found,
-                                    symbol_name,
-                                    vi);
+    s = dlsym_handle_lookup_impl(local_group_root->get_primary_namespace(),
+                                 local_group_root,
+                                 (handle == RTLD_NEXT) ? caller : nullptr,
+                                 found,
+                                 symbol_name,
+                                 vi);
+  }
+
+  // Port note: RTLD_NEXT second chance. The solist order puts libc (the
+  // libc-shim bridge) before the game's allocator interposer, so a strict
+  // after-caller search can never see the libc allocator even with a
+  // correctly identified caller. On Android that path is dead code (the
+  // interposer owns every malloc), here it is live, so fall back to a scan
+  // of the earlier solist entries before giving up.
+  if (s == nullptr && handle == RTLD_NEXT) {
+    for (auto it = soinfo_list.begin(), end = soinfo_list.end(); it != end; ++it) {
+      soinfo* si = *it;
+      if (si == caller) continue;
+      if ((si->get_rtld_flags() & RTLD_GLOBAL) == 0 && si->get_target_sdk_version() >= 23) {
+        continue;
+      }
+
+      s = si->find_symbol_by_name(symbol_name, vi);
+      if (s != nullptr) {
+        *found = si;
+        break;
+      }
+    }
   }
 
   if (s != nullptr) {
