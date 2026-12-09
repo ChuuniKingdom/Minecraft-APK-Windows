@@ -44,6 +44,17 @@ struct GuestIovec {
     size_t length;
 };
 
+// ARGENT (2026-12-09, issue #47): bionic's struct mmsghdr for
+// recvmmsg()/sendmmsg(). On Linux x86_64 it is
+//   struct mmsghdr { struct msghdr msg_hdr; unsigned int msg_len; };
+// - msg_len is a 32-bit unsigned, but the struct's alignment is 8, so four
+// padding bytes follow it (total 64 bytes per entry).
+struct GuestMmsghdr {
+    GuestMsghdr hdr;
+    uint32_t msg_len;
+    uint32_t pad;
+};
+
 struct GuestCmsghdr {
     size_t length;
     int level;

@@ -127,6 +127,34 @@ SHIM_SYSV int api_madvise(void*, uint64_t, int) {
     return 0; // MADV_DONTNEED etc. have no Windows equivalent worth faking
 }
 
+// ARGENT (2026-12-09, issue #47): game 1.26.70.3 imports mlock as a strong
+// undefined symbol, so dlopen of libminecraftpe.so fails until it resolves.
+// POSIX mlock pins pages against swap; the Windows counterpart is
+// VirtualLock on the same process address space the guest's mmap hands out.
+// Linux reports the working-set lock limit as ENOMEM, which matches
+// VirtualLock's failure mode closely enough for the guest's use.
+SHIM_SYSV int api_mlock(void* addr, uint64_t length) {
+    if (!addr || !length) { errno = EINVAL; return -1; }
+    size_t size;
+    if (!round_up(static_cast<size_t>(length), size)) { errno = ENOMEM; return -1; }
+    if (!VirtualLock(addr, size)) {
+        errno = ENOMEM; // working-set quota exceeded (Linux: lock limit)
+        return -1;
+    }
+    return 0;
+}
+
+SHIM_SYSV int api_munlock(void* addr, uint64_t length) {
+    if (!addr || !length) { errno = EINVAL; return -1; }
+    size_t size;
+    if (!round_up(static_cast<size_t>(length), size)) { errno = ENOMEM; return -1; }
+    if (!VirtualUnlock(addr, size)) {
+        errno = ENOMEM;
+        return -1;
+    }
+    return 0;
+}
+
 SHIM_SYSV void* api_mremap(void* old_address, uint64_t old_size, uint64_t new_size,
                            int flags, void* new_address) {
     // Linux mremap semantics: grow by moving when allowed.
@@ -154,6 +182,8 @@ void add_mman_symbols(std::vector<shimmed_symbol>& list) {
         {"mprotect", (void*)api_mprotect},
         {"madvise", (void*)api_madvise},
         {"mremap", (void*)api_mremap},
+        {"mlock", (void*)api_mlock},
+        {"munlock", (void*)api_munlock},
     });
 }
 

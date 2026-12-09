@@ -414,6 +414,16 @@ SHIM_SYSV int api_pthread_detach(bionic_pthread_t thread) {
     return ::pthread_detach(static_cast<pthread_t>(thread));
 }
 
+// ARGENT (2026-12-09, issue #47): game 1.26.70.3 imports pthread_exit as a
+// strong undefined symbol; without a registration dlopen of
+// libminecraftpe.so fails. The shim's thread layer is winpthreads (see
+// api_pthread_create), so the call forwards to its pthread_exit, which ends
+// the calling thread at the OS level after running TSD destructors; the
+// value stays retrievable through api_pthread_join.
+SHIM_SYSV void api_pthread_exit(void* value) {
+    ::pthread_exit(value);
+}
+
 SHIM_SYSV bionic_pthread_t api_pthread_self() {
     return static_cast<bionic_pthread_t>(::pthread_self());
 }
@@ -549,6 +559,7 @@ void add_thread_symbols(std::vector<shimmed_symbol>& list) {
         {"pthread_detach", (void*)api_pthread_detach},
         {"pthread_self", (void*)api_pthread_self},
         {"pthread_equal", (void*)api_pthread_equal},
+        {"pthread_exit", (void*)api_pthread_exit},
         {"pthread_mutex_init", (void*)api_mutex_init},
         {"pthread_mutex_destroy", (void*)api_mutex_destroy},
         {"pthread_mutexattr_init", (void*)api_mutexattr_init},

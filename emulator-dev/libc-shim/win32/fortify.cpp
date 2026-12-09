@@ -150,6 +150,38 @@ SHIM_SYSV intptr_t api_read_chk(int fd, void* buffer, size_t count, size_t buffe
     return result;
 }
 
+// ARGENT (2026-12-09, issue #47): game 1.26.70.3 imports __pread64_chk as a
+// strong undefined symbol; without a registration dlopen of
+// libminecraftpe.so fails. Bionic signature:
+//   ssize_t __pread64_chk(int fd, void* buf, size_t count, off64_t offset,
+//                         size_t buf_size)
+// - a fortified positional read that must not move the file position. The
+// CRT fd layer this shim builds on has no 64-bit-offset pread, so the
+// position is saved with _lseeki64, restored after the read, and any seek
+// failure is reported as the POSIX pread error (EBADF/ESPIPE) rather than
+// silently corrupting the stream position.
+SHIM_SYSV intptr_t api_pread64_chk(int fd, void* buffer, size_t count, int64_t offset, size_t buffer_size) {
+    if (offset < 0) { errno = EINVAL; return -1; }
+    if (count > buffer_size) fortify_abort("pread64 buffer overflow");
+    if (count > 0x7ffff000) count = 0x7ffff000;
+    const int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0) return -1;
+    if (_lseeki64(fd, offset, SEEK_SET) < 0) return -1;
+    intptr_t result = _read(fd, buffer, static_cast<unsigned>(count));
+    if (result < 0 && guest_fd_is_socket(fd)) {
+        // pread on a socket is ESPIPE on Linux; the socket layer cannot
+        // answer a positional read, so surface the POSIX error directly.
+        _lseeki64(fd, saved, SEEK_SET);
+        errno = ESPIPE;
+        return -1;
+    }
+    if (_lseeki64(fd, saved, SEEK_SET) < 0 && result >= 0) {
+        errno = ESPIPE;
+        return -1;
+    }
+    return result;
+}
+
 // --- CINDER 2026-12-02: the guest stack dump at the canary smash ------------
 //
 // The guest's __stack_chk_fail is the only place where the port learns that
@@ -409,6 +441,7 @@ void add_fortify_symbols(std::vector<shimmed_symbol>& list) {
         {"__strrchr_chk", (void*)api_strrchr_chk},
         {"__fgets_chk", (void*)api_fgets_chk},
         {"__read_chk", (void*)api_read_chk},
+        {"__pread64_chk", (void*)api_pread64_chk},
         {"__stack_chk_fail", (void*)api_stack_chk_fail},
         {"__open_2", (void*)api_open_2},
         {"__FD_SET_chk", (void*)api_fd_set_chk},

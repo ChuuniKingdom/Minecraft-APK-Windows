@@ -646,6 +646,136 @@ SHIM_SYSV ssize_t api_recvmsg(int fd, void* message, int flags) {
     return received;
 }
 
+// --- ARGENT (2026-12-09, issue #47): recvmmsg()/sendmmsg() ------------------
+//
+// game 1.26.70.3 imports both as strong undefined symbols, so dlopen of
+// libminecraftpe.so fails until they resolve. Linux semantics for the batch:
+// return the number of messages served; a failure before the first success
+// returns -1 with errno, a failure after k successes returns k. The
+// per-entry receive is exactly api_recvmsg; the per-entry send mirrors it
+// with sendto (gather iovecs through the bounce buffer when scattered).
+//
+// The timespec* timeout of recvmmsg() applies to the whole batch on Linux;
+// this port's guest sockets are non-blocking (select/poll driven), so a
+// receive either lands immediately or reports EAGAIN and the batch ends -
+// the timeout never becomes observable and is ignored here.
+SHIM_SYSV ssize_t api_sendmsg(int fd, void* message, int flags) {
+    (void)flags;
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    if (g_net_trace.enabled) {
+        ++g_net_trace.sends;
+        ++g_net_trace.ops;
+        g_net_trace.announce(512u, "sendmsg");
+    }
+    auto* header = static_cast<GuestMsghdr*>(message);
+    if (!header) { errno = EFAULT; return -1; }
+
+    const size_t max_iovs = 16;
+    size_t iov_count = header->iov_length;
+    if (iov_count > max_iovs) { errno = EINVAL; return -1; }
+    if (iov_count == 0) { errno = EMSGSIZE; return -1; }
+    auto* iov = static_cast<GuestIovec*>(header->iov);
+    if (!iov) { errno = EFAULT; return -1; }
+
+    const char* source;
+    size_t total = 0;
+    std::vector<char> bounce;
+    if (iov_count == 1) {
+        source = static_cast<const char*>(iov[0].base);
+        total = iov[0].length;
+    } else {
+        for (size_t i = 0; i < iov_count; ++i) total += iov[i].length;
+        bounce.resize(total);
+        size_t offset = 0;
+        for (size_t i = 0; i < iov_count; ++i) {
+            memcpy(bounce.data() + offset, iov[i].base, iov[i].length);
+            offset += iov[i].length;
+        }
+        source = bounce.data();
+    }
+    if (total > 0x7ffff000) { errno = EMSGSIZE; return -1; }
+
+    int sent = ::sendto(socket_of(fd), source, static_cast<int>(total), 0,
+                        static_cast<const sockaddr*>(header->name),
+                        header->name ? static_cast<int>(header->name_length) : 0);
+    if (sent < 0) {
+        int error = WSAGetLastError();
+        if (g_net_trace.enabled) {
+            net_trace_ts(); fprintf(stderr, "[net-trace] sendmsg(fd=%d) FAILED err=%d caller=%p\n", fd, error, caller);
+            fflush(stderr);
+        }
+        set_errno_from_wsa(error);
+        return -1;
+    }
+    if (g_net_trace.enabled) {
+        net_trace_ts(); fprintf(stderr, "[net-trace] sendmsg(fd=%d) -> %d caller=%p\n", fd, sent, caller);
+        fflush(stderr);
+    }
+    return sent;
+}
+
+SHIM_SYSV ssize_t api_recvmmsg(int fd, void* messages, unsigned int vlen, int flags, void* timeout) {
+    (void)timeout; // see the block comment: unobservable for this guest
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    if (g_net_trace.enabled) {
+        ++g_net_trace.recvmsgs;
+        ++g_net_trace.ops;
+        g_net_trace.announce(512u, "recvmmsg");
+    }
+    constexpr unsigned int kMaxVlen = 1024; // Linux UIO_MAXIOV
+    if (vlen > kMaxVlen) { errno = EINVAL; return -1; }
+    auto* vec = static_cast<GuestMmsghdr*>(messages);
+    if (!vec) { errno = EFAULT; return -1; }
+    unsigned int served = 0;
+    while (served < vlen) {
+        vec[served].msg_len = 0;
+        ssize_t received = api_recvmsg(fd, &vec[served].hdr, flags);
+        if (received < 0) {
+            if (served == 0) return -1; // nothing served: report the error
+            break; // Linux: return the messages served before the failure
+        }
+        vec[served].msg_len = static_cast<uint32_t>(received);
+        ++served;
+    }
+    if (g_net_trace.enabled) {
+        net_trace_ts(); fprintf(stderr, "[net-trace] recvmmsg(fd=%d) -> %u/%u caller=%p\n", fd, served, vlen, caller);
+        fflush(stderr);
+    }
+    return static_cast<ssize_t>(served);
+}
+
+SHIM_SYSV ssize_t api_sendmmsg(int fd, void* messages, unsigned int vlen, int flags) {
+    ensure_wsa();
+    const void* caller = SHIM_CALLER_ADDRESS();
+    if (g_net_trace.enabled) {
+        ++g_net_trace.sends;
+        ++g_net_trace.ops;
+        g_net_trace.announce(512u, "sendmmsg");
+    }
+    constexpr unsigned int kMaxVlen = 1024; // Linux UIO_MAXIOV
+    if (vlen > kMaxVlen) { errno = EINVAL; return -1; }
+    auto* vec = static_cast<GuestMmsghdr*>(messages);
+    if (!vec) { errno = EFAULT; return -1; }
+    unsigned int served = 0;
+    while (served < vlen) {
+        vec[served].msg_len = 0;
+        ssize_t sent = api_sendmsg(fd, &vec[served].hdr, flags);
+        if (sent < 0) {
+            if (served == 0) return -1;
+            break;
+        }
+        vec[served].msg_len = static_cast<uint32_t>(sent);
+        ++served;
+    }
+    if (g_net_trace.enabled) {
+        net_trace_ts(); fprintf(stderr, "[net-trace] sendmmsg(fd=%d) -> %u/%u caller=%p\n", fd, served, vlen, caller);
+        fflush(stderr);
+    }
+    return static_cast<ssize_t>(served);
+}
+
 SHIM_SYSV int api_getsockname(int fd, void* address, uint32_t* length) {
     ensure_wsa();
     int length_int = length ? static_cast<int>(*length) : 0;
@@ -1976,6 +2106,9 @@ void add_net_symbols(std::vector<shimmed_symbol>& list) {
         {"recvfrom", (void*)api_recvfrom},
         {"sendto", (void*)api_sendto},
         {"recvmsg", (void*)api_recvmsg},
+        {"sendmsg", (void*)api_sendmsg},
+        {"recvmmsg", (void*)api_recvmmsg},
+        {"sendmmsg", (void*)api_sendmmsg},
         {"getsockname", (void*)api_getsockname},
         {"getpeername", (void*)api_getpeername},
         {"getsockopt", (void*)api_getsockopt},

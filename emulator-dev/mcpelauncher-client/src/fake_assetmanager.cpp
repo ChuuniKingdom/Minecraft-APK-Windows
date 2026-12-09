@@ -202,6 +202,19 @@ MCPE_CLIENT_GUEST_ABI off64_t AAsset_getLength64(AAsset *asset) {
     return (off64_t)asset->buffer.size();
 }
 
+// ARGENT (2026-12-09, issue #47): game 1.26.70.3 imports
+// AAsset_openFileDescriptor64 as a strong undefined symbol; without a
+// registration dlopen of libminecraftpe.so fails. The port's AAsset is
+// memory-backed (asset->buffer), so - like Android for a compressed or
+// merge-generated asset - there is no file descriptor to hand out and the
+// documented -1 return is the honest answer.
+MCPE_CLIENT_GUEST_ABI int AAsset_openFileDescriptor64(AAsset *asset, off64_t *outStart, off64_t *outLength) {
+    (void)asset;
+    (void)outStart;
+    (void)outLength;
+    return -1;
+}
+
 MCPE_CLIENT_GUEST_ABI GuestAssetOffset AAsset_getLength(AAsset *asset) {
     return (int64_t)asset->buffer.size();
 }
@@ -275,6 +288,7 @@ void FakeAssetManager::initHybrisHooks(std::unordered_map<std::string, void *> &
     syms["AAsset_seek64"] = (void *)AAsset_seek64;
     syms["AAsset_seek"] = (void *)AAsset_seek;
     syms["AAsset_getLength64"] = (void *)AAsset_getLength64;
+    syms["AAsset_openFileDescriptor64"] = (void *)AAsset_openFileDescriptor64;
     syms["AAsset_getLength"] = (void *)AAsset_getLength;
     syms["AAsset_getRemainingLength64"] = (void *)AAsset_getRemainingLength64;
     syms["AAsset_getRemainingLength"] = (void *)AAsset_getRemainingLength;
