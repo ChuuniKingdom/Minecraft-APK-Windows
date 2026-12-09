@@ -2799,3 +2799,8 @@ APPDATA 等の環境変数は子プロセスだけ、ユーザーの signed-in p
 - **やったこと**: stage 2 の NULL ディスパッチを libMallocRedirect free フォールバックの rax=NULL（dlsym(RTLD_NEXT,"free")=NULL・リンカ二重欠陥: caller 未識別 hard null + sysv ラッパがゲスト caller PC を未渡し+libc soinfo が caller より前）と確定（run 4-8 ダンプ・レジスタ完全一致）→ 修正 3 点着地（commit 9604952・4 ファイル +231/−11）: linker dlsym_linear_lookup の caller==nullptr 先頭走査 + second-chance 全 soinfo 走査、libdl sysv_dlsym 等が __builtin_return_address(0) を直接渡す、runtime.cpp api_free/api_realloc に HeapValidate 所有権ガード（外部ポインタは leak skip・[shim-free] 8 件実測）。実機 runs 9-11: B1=0/B2=0・execute-at-0 消滅・**PlayFab GetEntityToken → メインループ MainActivity.tick まで到達（issue 全期間最深）**。crash_trace に deepDump(0xC0000374)/excinfo/GUEST_CXX_EH(0x20474343) 追加。報告ペア + BOARD 行。
 - **次にやること**: 残存 0xC0000374（worker thread・非決定的時点）の追跡 → v1.1.2 packaging（版数必須）→ issue #47 返信。
 - **詰まっている点**: fastfail のスタック破壊で失敗クラス（double-free vs overflow）が観測不能。ハーネス B3 は 0xC0000374 を見ない点に注意（BOOTTEST_PASS 偽陽性・exitCode -1073740940 で判別）。
+## 2026-12-09 - ARGENT (6e): §894 v1.1.2 出版 — issue #47 対策を同梱（tag=9604952a）
+
+- **やったこと**: v1.1.2 を GitHub 出版（release 475315319・asset 855736521）。zip sha256 580bf8fd...（9,826,947 B / 46 エントリ / testzip OK / APK 同梱なし）/ exe sha256 3874bc4e...（9604952 ソースビルド・strip 後）。round-trip sha 一致・make_latest PATCH・/releases/latest → v1.1.2・tag = ビルドコミット一致（9604952a）まで確認。リリースノート.txt 同梱のためノートに v1.1.2 節を追加してから再パッケージ（exe sha 不変・zip sha 変化）。受入テスト A1-A6 全 PASS。README 推奨節・版数表を v1.1.2 に更新。教訓: publish API の target_commitish に短 SHA は不可（422・フル SHA で解決）。
+- **次にやること**: issue #47 に v1.1.2 アナウンスコメント（非 closure 明記）→ 残存 0xC0000374（worker thread・非決定的）追跡 → mimalloc fs-fault canary。
+- **詰まっている点**: 0xC0000374 の観測壁（fastfail スタック破壊）は不変。

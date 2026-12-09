@@ -121,6 +121,29 @@
     issue #41
 -->
 
+## v1.1.2 — 最新版 APK（1.26.70.3）対応の前進（issue #47 / §891・§892・§893）
+
+  v1.1.1 からの差分:
+    - issue #47「最新版apkで動作しない」の原因 3 件を修正しました（§891・§892・§893）:
+      ① 1.26.70.3 が必要とするシンボル 6 種の実装（mlock/munlock・pthread_exit・
+      sendmsg/recvmmsg/sendmmsg・__pread64_chk・AAsset_openFileDescriptor64）
+      ② environ（環境変数配列）の登録方式を Android の意味論に合わせる修正
+      （1.26.70.3 同梱の mimalloc 系アロケータが環境変数を直接読むため）
+      ③ dlsym(RTLD_NEXT) が常に NULL を返すリンカの二重欠陥の修正 +
+      free/realloc に「自分のヒープが所有しないポインタを解放しない」ガード
+      （該当時は [shim-free] 行が出ます）
+    - 1.26.70.3 実機: 「起動直後にクラッシュ」→「エンジン初期化 → メインループ →
+      ネット認証フローまで進行」に改善。完全動作には至っておらず、起動後の
+      残存クラッシュ（0xC0000374）を追跡中です
+    - クラッシュ診断に excinfo= 行を追加（0xC0000374 等の例外パラメータ表示）。
+      GUEST_CXX_EH_0x20474343 行はゲーム内部の C++ 例外（正常動作）です
+    - 従来の APK での起動動作の変更はありません（受入テスト A1-A6 全項目 PASS）
+  根拠:
+    issue #47
+    AGENT-COMMS/messages/2026-12-09-ARGENT-ISSUE47-SYMLANE-LANDED.md（§891）
+    AGENT-COMMS/messages/2026-12-09-ARGENT-ISSUE47-ENVIRON-FIX.md（§892）
+    AGENT-COMMS/messages/2026-12-09-ARGENT-ISSUE47-RTLDNEXT-FIX.md（§893）
+
 ## v1.1.1 — クラッシュ診断の追加強化（issue #40 / §880）
 
   v1.1.0 からの差分:
