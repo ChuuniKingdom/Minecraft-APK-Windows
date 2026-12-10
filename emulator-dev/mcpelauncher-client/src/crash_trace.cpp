@@ -628,8 +628,24 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // failure code and the offending block. The same register/ret-chain
     // dump that serves execute faults identifies which allocator boundary
     // the corrupted free crossed, so share it.
+    // ARGENT (2026-12-10, issue #47 run 14): a near-null *data* fault joins
+    // the deep dump. The checkheap runs die at memset(dst=NULL, ...) inside
+    // ucrtbase (its rep-stosb tail, +0xedd79) carrying only the one-line
+    // report: the caller that passed the null dst shows up only in the
+    // register set and the [RSP]/ret-chain this block prints (at the stub
+    // the windows-abi args are still in rcx/rdx/r8, the rep-stosb working
+    // regs in rdi/rcx/rax). Quiet repairable faults return above, so this
+    // cannot flood; the report budget still bounds it. Execute faults and
+    // 0xC0000374 keep their existing meaning.
+    const uintptr_t faultAddressEarly =
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+                record->NumberParameters >= 2
+            ? static_cast<uintptr_t>(record->ExceptionInformation[1])
+            : 0;
     const bool deepDump =
-        executeFault || record->ExceptionCode == 0xC0000374;
+        executeFault || record->ExceptionCode == 0xC0000374 ||
+        (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+         faultAddressEarly < 0x10000);
     // Fast path for the readable check: the CPU raised a *data* fault only
     // AFTER fetching this instruction in full, so the page holding
     // ExceptionAddress is mapped and readable. While the 16-byte scan window
@@ -759,6 +775,27 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
             fprintf(stderr, " [%u]=0x%llx", i,
                     (unsigned long long) record->ExceptionInformation[i]);
         fprintf(stderr, "\n");
+        // ARGENT (2026-12-10, run 19): RtlpLogHeapFailure parks the failure
+        // record in ntdll data and stores its address as the single
+        // ExceptionInformation parameter (run 18: excinfo=1 with one pointer
+        // into ntdll's data section). The record names the failure class,
+        // the heap handle and the offending block address -- exactly the
+        // fields the destroyed stack cannot carry. The memory is committed
+        // ntdll data, safe to read once readablePrefix passes; dump the
+        // first qwords raw and decode offline against the shim's CRT-HEAP
+        // handle line and the PROBE/EVICT block log.
+        if (record->NumberParameters >= 1) {
+            const void* failure = reinterpret_cast<const void*>(
+                static_cast<uintptr_t>(record->ExceptionInformation[0]));
+            if (failure && readablePrefix(failure) >= 64) {
+                const unsigned long long* q =
+                    static_cast<const unsigned long long*>(failure);
+                fprintf(stderr, "[crash] excdata:");
+                for (unsigned i = 0; i < 8; ++i)
+                    fprintf(stderr, " %016llx", q[i]);
+                fprintf(stderr, "\n");
+            }
+        }
     }
     fflush(stderr);
 

@@ -342,6 +342,12 @@ void* shim::__memmove_chk(void *dst, const void *src, size_t size, size_t max_le
 }
 
 void* shim::__memset_chk(void *dst, int c, size_t size, size_t max_len) {
+    if (!dst && size) {
+        // ARGENT 2026-12-10 (run 13 post-mortem): memset NULL-DST trap,
+        // see runtime.cpp shim_memset_null_report.
+        win32::shim_memset_null_report(__builtin_return_address(0), c, size);
+        return dst;
+    }
     if (size > max_len) {
         fprintf(stderr, "detected set past buffer size");
         abort();
@@ -366,11 +372,56 @@ char* shim::__strncat_chk(char *dst, const char *src, size_t n, size_t dst_len) 
 }
 
 char* shim::__strncpy_chk(char* dst, const char* src, size_t len, size_t dst_len) {
+  if (!dst && len) {
+    // ARGENT 2026-12-10 (run 13): log the NULL destination with the caller
+    // PC and skip the copy instead of crashing in the host CRT strncpy
+    // (see runtime.cpp shim_strncpy_null_report).
+    win32::shim_strncpy_null_report(__builtin_return_address(0), src, len);
+    return dst;
+  }
   return strncpy(dst, src, len);
 }
 
 char* shim::__strncpy_chk2(char* dst, const char* src, size_t n, size_t dst_len, size_t src_len) {
+    if (!dst && n) {
+      win32::shim_strncpy_null_report(__builtin_return_address(0), src, n);
+      return dst;
+    }
     return strncpy(dst, src, n);
+}
+
+namespace shim::win32 {
+// ARGENT 2026-12-10 (run 13): defined in runtime.cpp - logs a NULL-strncpy
+// destination with the caller PC and returns so the copy can be skipped.
+bool shim_strncpy_null_report(const void* caller, const void* src, size_t n);
+// ARGENT 2026-12-10 (run 13 post-mortem): the 0xedd79 crash is memset's
+// tail stub (the "<strncpy+0x180>" label is objdump's nearest-symbol
+// misdirection), so memset gets the same trap.
+bool shim_memset_null_report(const void* caller, int value, size_t n);
+} // namespace shim::win32
+
+// The plain "strncpy" table entry binds the guest straight to the host CRT
+// (::strncpy); route it through the NULL-destination trap so a guest
+// strncpy(NULL, ...) is logged with its caller PC instead of crashing in
+// ucrtbase's zero-fill (ucrtbase+0xedd79, run 13).
+static char* strncpy_trapped(char* dst, const char* src, size_t n) {
+    if (!dst && n) {
+        shim::win32::shim_strncpy_null_report(__builtin_return_address(0), src, n);
+        return dst;
+    }
+    return ::strncpy(dst, src, n);
+}
+
+// ARGENT 2026-12-10 (run 13 post-mortem): the ucrtbase+0xedd79 crash is the
+// memset tail stub (see runtime.cpp shim_memset_null_report); the plain
+// "memset" table entry goes through this trap so a guest memset(NULL, ...)
+// is logged with its caller PC instead of crashing in ucrtbase.
+static void* memset_trapped(void* dst, int value, size_t n) {
+    if (!dst && n) {
+        shim::win32::shim_memset_null_report(__builtin_return_address(0), value, n);
+        return dst;
+    }
+    return ::memset(dst, value, n);
 }
 
 size_t shim::__strlcpy_chk(char *dst, const char *src, size_t size,
@@ -944,7 +995,7 @@ void shim::add_string_shimmed_symbols(std::vector<shim::shimmed_symbol> &list) {
         {"__memcpy_chk", __memcpy_chk},
         {"memmove", ::memmove},
         {"__memmove_chk", __memmove_chk},
-        {"memset", ::memset},
+        {"memset", memset_trapped},
         {"__memset_chk", ::__memset_chk},
         {"memmem", ::memmem},
 #if LIBC_SHIM_DEFINE_VARIADIC
@@ -971,7 +1022,7 @@ void shim::add_string_shimmed_symbols(std::vector<shim::shimmed_symbol> &list) {
         {"strncat", ::strncat},
         {"strndup", ::strndup},
         {"strncmp", ::strncmp},
-        {"strncpy", ::strncpy},
+        {"strncpy", strncpy_trapped},
         {"__strcat_chk", __strcat_chk},
         {"__strncat_chk", __strncat_chk},
         {"__strncpy_chk", __strncpy_chk},

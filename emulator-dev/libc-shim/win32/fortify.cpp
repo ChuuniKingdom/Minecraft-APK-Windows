@@ -17,6 +17,11 @@
 #include <fcntl.h>
 
 namespace shim::win32 {
+// ARGENT 2026-12-10 (run 13): defined in runtime.cpp - logs a NULL-strncpy
+// destination with the caller PC and returns so the copy can be skipped.
+bool shim_strncpy_null_report(const void* caller, const void* src, size_t n);
+// ARGENT 2026-12-10 (run 13 post-mortem): memset NULL-DST trap, same shape.
+bool shim_memset_null_report(const void* caller, int value, size_t n);
 namespace {
 
 [[noreturn]] void fortify_abort(const char* what) {
@@ -90,6 +95,12 @@ SHIM_SYSV void* api_memmove_chk(void* dst, const void* src, size_t length, size_
     return memmove(dst, src, length);
 }
 SHIM_SYSV void* api_memset_chk(void* dst, int value, size_t length, size_t dst_length) {
+    if (!dst && length) {
+        // ARGENT 2026-12-10 (run 13 post-mortem): memset NULL-DST trap,
+        // see runtime.cpp shim_memset_null_report.
+        shim_memset_null_report(__builtin_return_address(0), value, length);
+        return dst;
+    }
     if (length > dst_length) fortify_abort("memset buffer overflow");
     return memset(dst, value, length);
 }
@@ -99,6 +110,13 @@ SHIM_SYSV char* api_strcpy_chk(char* dst, const char* src, size_t dst_length) {
     return strcpy(dst, src);
 }
 SHIM_SYSV char* api_strncpy_chk(char* dst, const char* src, size_t length, size_t dst_length) {
+    if (!dst && length) {
+        // ARGENT 2026-12-10 (run 13): log the NULL destination with the
+        // guest caller PC and skip the copy instead of crashing in the
+        // host CRT strncpy (see runtime.cpp shim_strncpy_null_report).
+        shim_strncpy_null_report(__builtin_return_address(0), src, length);
+        return dst;
+    }
     if (length > dst_length) fortify_abort("strncpy buffer overflow");
     return strncpy(dst, src, length);
 }
