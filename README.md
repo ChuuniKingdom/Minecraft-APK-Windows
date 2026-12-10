@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-09 時点 — 最新は **`v1.1.2`**）
+### リリース（2026-12-10 時点 — 最新は **`v1.1.3`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.1.2`**（下の「現在の推奨」節に詳細。**2026-12-09 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.2
-> → asset **`minecraft-apk-windows-v1.1.2.zip`** をダウンロード
-> （直前の正規リリース **`v1.1.1`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.1.3`**（下の「現在の推奨」節に詳細。**2026-12-10 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.3
+> → asset **`minecraft-apk-windows-v1.1.3.zip`** をダウンロード
+> （直前の正規リリース **`v1.1.2`** も利用可能です）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -130,7 +130,22 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.1.2`**（2026-12-09 公開・正規リリース — issue #47「最新版apkで動作しない」対策：起動しない原因 3 件の修正 + 1.26.70.3 がメインループまで進行）
+#### 現在の推奨: **`v1.1.3`**（2026-12-10 公開・正規リリース — issue #47 対策第 2 弾：起動後 6～90 秒の残存クラッシュ（0xC0000374）の原因確定・修正）
+
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.3
+> → asset **`minecraft-apk-windows-v1.1.3.zip`**（9,831,263 B / 46 エントリ /
+> zip sha256 `53e0812b7a31937bb74f8a56cad64deb39beb5dd60657105d0c6ae6d1bf9638c`、
+> exe sha256 `bb2e8561306c320758f2bf67077308b6b178e60402949f9ce790d7d0f0e37dcf`（zip 同梱・strip 後））
+> 公開後に publish 往復で sha 一致確認済み。**v1.1.2 の残存クラッシュ（0xC0000374）の原因を確定**: ホスト側（Windows 側ランチャー）とゲーム内部の 2 経路が同じメモリブロックを競合解放する race（順番どおりの二重解放は従来ガードで防げるが µs 窓の競合は防げなかった）。
+> **修正: ゲースト経路は自分で確保していないブロックを解放しない**（解放をホスト側に一本化）。
+> **1.26.70.3 実機: 120 秒間の連続稼働を確認**（v1.1.2 は 6～90 秒でクラッシュ）。
+> **代償: 起動直後のメモリコミットが約 4GB → 約 14GB に増加**（物理使用は約 1.4GB 前後。8GB 積載などページファイルが小さい環境では起動に失敗する可能性・16GB 積輍推奨）。起動 2 時間以上の長時間プレイは未検証。診断は `excdata=` 行を追加。
+> **v1.0.5 までのインストールには updater が無く自動更新は効きません**（v1.0.6 以降の
+> ユーザーは起動時に「更新しますか？」で更新可能。v1.0.5 までの方は上の「初めての方へ」の
+> 手順で zip を手動展開してください）
+>
+> **直前の正規リリース**: `v1.1.2`（2026-12-09 公開 — issue #47 対策第 1 弾・原因 3 件修正・1.26.70.3 メインループ到達）
+#### v1.1.2 （2026-12-09 公開 — issue #47 対策第 1 弾：起動しない原因 3 件の修正 + 1.26.70.3 がメインループまで進行）
 
 > **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.2
 > → asset **`minecraft-apk-windows-v1.1.2.zip`**（9,826,947 B / 46 エントリ /
@@ -202,6 +217,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.1.3`** | **2026-12-10** | **起動後の残存クラッシュ（0xC0000374）の原因確定と修正（issue #47 / §896）**：主因 = host×guest のクロスパス二重解放 race（excdata class 2・size 1744・heapstate-test で sequential 二重解放は安全・validate→free の µs 窓のみ致命）。解放 3 戦略を実機比較しすべて死亡を証明（即時 free ～2 分・park+HeapValidate evict ～5-10 秒・park+header スナップショット ～10-38 秒）→ **pure-leak（ゲースト経路は自分で確保していないブロックを解放しない）が唯一の生存解**として出荷。**1.26.70.3 実機: 120 秒間の連続稼働**（v1.1.2 は 6～90 秒死）。**代償: 起動時メモリコミット約 4GB→約14GB（物理約1.4GB・8GB 積輍機は注意）**。診断に `excdata=` 行追加。受入 A1-A6 全 PASS（従来 APK の動作変更なし）。tag = ビルドコミット一致（cb4550d） | `53e0812b7a31937bb74f8a56cad64deb39beb5dd60657105d0c6ae6d1bf9638c` (exe: `bb2e8561306c320758f2bf67077308b6b178e60402949f9ce790d7d0f0e37dcf`、zip 同梱・strip 後） |
 | **`v1.1.2`** | **2026-12-09** | **最新版 APK（1.26.70.3）対応の前進（issue #47 / §891 §892 §893）**：① 1.26.70.3 が必要とするシンボル 6 種の実装（mlock/munlock・pthread_exit・sendmsg/recvmmsg/sendmmsg・__pread64_chk・AAsset_openFileDescriptor64）。② environ 登録方式を Android の意味論に修正（同梱 mimalloc 系アロケータの環境変数直接読み対応）。③ dlsym(RTLD_NEXT) 常在 NULL 化の二重欠陥修正（ゲスト caller PC 伝播 + second-chance soinfo 走査）+ free/realloc 所有権ガード（`[shim-free]`）。**1.26.70.3 実機: 起動直後クラッシュ → エンジン初期化 → メインループ → ネット認証まで進行**（残存 0xC0000374 を追跡中・次リリースで継続）。診断に `excinfo=` 行追加・`GUEST_CXX_EH_0x20474343`（ゲスト C++ 例外・正常）タグ化。tag = ビルドコミット一致（9604952） | `580bf8fdf56563988953a74a00e615eeada0b5a91de5388ccd8dbd15987f0d19` (exe: `3874bc4ee08a6062c06c584916215d4092ee4b834a0c5c28501fe35aa4982166`、zip 同梱・strip 後) |
 | **`v1.1.1`** | **2026-12-08** | **クラッシュ診断の追加強化（issue #40 / §880）**：① クラッシュ時の匿名実行ページ列挙 `[crash] exec-anon=` — v1.0.10 実機再発の caller（0x214c781a798）が匿名メモリ指しだったため、次回の報告で正体特定まで進む。② `jni-recent=` に host 直接ディスパッチの `M:` タグ。**動作変更はなし**（診断出力の追加のみ）。tag = ビルドコミット一致（833811c）で出版（§884 プロセス提案の実施） | `a9b14fff4c9ff044f7d2a1775e0ddf2678c1fc35803145b25d6a85fd01542b1b` (exe: `c0dc23189dbcd7996f42439b7dfa506eee19e6272ad5b441d5488ab3630cf82f`、zip 同梱・strip 後) |
 | **`v1.1.0`** | **2026-12-08** | **W^X 保護の第 2 弾（relro / GOT / vtable）+ 未解決シンボル呼び出しの無害化 + 診断の強化（issue #40 / §852 §875 §876 §877）**：① guest .text 保護（v1.0.10）に加え、リンク後の書き込み禁止領域（relro）と関数ポインタテーブル（GOT・vtable）も実行中は書き込み禁止（キルスイッチ `MCPELAUNCHER_WX_PROTECT=0`）。② この環境で解決されない weak 未解決 JUMP_SLOT（TLS ラッパ 9 箇所）の GOT 0 書き込みをやめ、名前付きログ付きスタブ（`[weak-stub]` 行）に置換 — 実機再発（`rip=0x0`/`acc=8`）と一致する呼び出し経路を無害化。③ `[crash]` 行の `ripmod=` が guest .so 内を `guest:<so名>+0x<オフセット>` で解決、execute fault でスタック 8 語走査 `ret-chain=` と `prot=`/`ab=` を出力。正常ロードでも `[linker-reloc]` 監査（zero write ×9 / stubbed ×9）が出る | `d2223307488fc8a24bba657edc8be06ff042d975c7b5076213e26779e7acfd37` (exe: `8ef7c12726e448b4e7b119753bee4282834881566aec7985a13375778736db3a`、zip 同梱・strip 後) |
