@@ -66,6 +66,12 @@ struct AlignedRecord {
 
 std::mutex g_aligned_mutex;
 std::vector<AlignedRecord> g_aligned;
+// ARGENT (2026-12-13, "latest version is very slow"): free_routed runs on
+// EVERY api_free/api_realloc and used to take g_aligned_mutex plus a linear
+// vector scan even when no aligned allocation ever existed. The atomic count
+// lets the common case (no aligned records) return without touching the
+// mutex at all; a stale nonzero read just falls through to the locked path.
+std::atomic<size_t> g_alignedCount {0};
 
 SHIM_SYSV void* api_memalign(size_t alignment, size_t size) {
     if (alignment <= 16) return std::malloc(size); // x64 CRT malloc is 16-aligned
@@ -73,6 +79,7 @@ SHIM_SYSV void* api_memalign(size_t alignment, size_t size) {
     if (!base) return nullptr;
     std::lock_guard<std::mutex> lock(g_aligned_mutex);
     g_aligned.push_back({base, base, alignment});
+    g_alignedCount.fetch_add(1, std::memory_order_release);
     return base;
 }
 
@@ -86,11 +93,13 @@ SHIM_SYSV int api_posix_memalign(void** output, size_t alignment, size_t size) {
 }
 
 bool take_aligned_record(void* pointer, AlignedRecord* record) {
+    if (g_alignedCount.load(std::memory_order_acquire) == 0) return false;
     std::lock_guard<std::mutex> lock(g_aligned_mutex);
     for (size_t i = 0; i < g_aligned.size(); ++i) {
         if (g_aligned[i].pointer == pointer) {
             *record = g_aligned[i];
             g_aligned.erase(g_aligned.begin() + i);
+            g_alignedCount.fetch_sub(1, std::memory_order_release);
             return true;
         }
     }
@@ -117,6 +126,7 @@ bool realloc_routed(void** pointer, size_t size) {
     if (updated) {
         std::lock_guard<std::mutex> lock(g_aligned_mutex);
         g_aligned.push_back({updated, updated, record.alignment});
+        g_alignedCount.fetch_add(1, std::memory_order_release);
     }
     *pointer = updated;
     return true;

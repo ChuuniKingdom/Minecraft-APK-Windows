@@ -386,6 +386,14 @@ if (Test-Path $packImporter) {
 # 実測済みの省 CPU 設定（guest の select spin を抑える。無くても動作する）。
 $env:MCPELAUNCHER_POLL_REAL = '3'
 
+# 2026-12-13 実測（ユーザー実機 run-20261212-223722.log）: JNIVM などの
+# per-call Debug 行が churn 相で 2000 行/秒を超え、stdout パイプが詰まって
+# ログ消費側（この画面）にゲーム全体が同期していました
+# （MainActivity.tick が 60/秒 → 4/秒に崩落 = ユーザー報告の「とても遅い」）。
+# 既定では Info 以上のみ流す。通話単位の詳細ログが要るときは
+# MCPELAUNCHER_LOG_LEVEL=debug（または trace）を設定してください。
+if (-not $env:MCPELAUNCHER_LOG_LEVEL) { $env:MCPELAUNCHER_LOG_LEVEL = 'info' }
+
 # 起動ログは logs\run-*.log に全文保存する（issue #40: クラッシュ報告に
 # 必要な [crash] 行を確実に残すため。MCPELAUNCHER_NOLOGCAPTURE=1 で無効）。
 $GameLogsDir = Join-Path $root 'logs'
@@ -458,17 +466,32 @@ if ($NoLogCapture) {
     # 画面には今までどおり生のログを流しつつ、同じ行を logs\run-*.log にも
     # 保存する（issue #40: クラッシュ報告に必要な [crash] 行を確実に残す）。
     # NativeCommandError（stderr 混在）で途中停止しないよう Continue にする。
+    # 2026-12-13: 1 行ごとの Write-Host / WriteLine(AutoFlush) はパイプの
+    # 排出路として遅すぎたため、64 行ずつまとめて描画・書き込みする。
     $ErrorActionPreference = 'Continue'
     $logWriter = New-Object System.IO.StreamWriter($RunLogPath, $false, (New-Object System.Text.UTF8Encoding($false)))
-    $logWriter.AutoFlush = $true
+    $logWriter.AutoFlush = $false
     try {
+        $sb = New-Object System.Text.StringBuilder
+        $n = 0
         & $exe --game-dir $gameDir --data-dir $dataDir 2>&1 | ForEach-Object {
             if ($_ -is [System.Management.Automation.ErrorRecord]) { $line = $_.ToString() } else { $line = [string]$_ }
-            Write-Host $line
-            $logWriter.WriteLine($line)
+            [void]$sb.AppendLine($line)
+            if ((++$n % 64) -eq 0) {
+                $text = $sb.ToString()
+                [void]$sb.Clear()
+                Write-Host -NoNewline $text
+                $logWriter.Write($text)
+                $logWriter.Flush()
+            }
         }
-    } finally {
+        if ($sb.Length -gt 0) {
+            $text = $sb.ToString()
+            Write-Host -NoNewline $text
+            $logWriter.Write($text)
+        }
         $logWriter.Flush()
+    } finally {
         $logWriter.Dispose()
     }
     $code = $LASTEXITCODE

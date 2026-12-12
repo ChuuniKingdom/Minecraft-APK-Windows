@@ -101,10 +101,32 @@ namespace {
 // chain's search). Known blind spots: frees made by shim-internal code
 // (std::free callers audited self-consistent in stage 3) and mimalloc
 // double frees that mimalloc itself mishandles.
-static constexpr unsigned kTrapSlots = 4096;  // power of two
-static void* g_trapTable[kTrapSlots];
-static std::atomic_flag g_trapLock = ATOMIC_FLAG_INIT;
-static std::atomic<unsigned> g_trapVictim {0};
+// ARGENT (2026-12-13, "latest version is very slow"): the table was one
+// 4096-slot array behind ONE spinlock. Every api_malloc/calloc/realloc does
+// trap_forget + trap_insert and every api_free does trap_state +
+// trap_insert under that lock, and the never-seen free stream (~8.6k/s in a
+// 45s boot A/B) keeps it saturated, so every op walked up to 16 probes
+// while holding the single lock -- a cross-core cache-line ping-pong on
+// every allocator call, worst exactly during the HTTP churn phases where
+// the user-visible tick collapse happens. Shard it: 64 independent
+// 1024-slot tables, each with its own spinlock and victim cursor. A
+// pointer maps to exactly one shard, so the probe semantics (<=16 probes,
+// linear walk, flag-tagged entries, rotating-victim eviction) are
+// unchanged; unrelated threads now contend 1/64th as often, and each
+// shard's 8KB working set stays L1-resident instead of bouncing one 32KB
+// table across cores. Total capacity 16x, which also delays saturation of
+// the never-seen FREED-entry churn by the same factor.
+static constexpr unsigned kTrapSlotsPerShard = 1024;  // power of two
+static constexpr unsigned kTrapSlotBits = 10;         // log2(kTrapSlotsPerShard)
+static constexpr unsigned kTrapShards = 64;           // power of two
+struct TrapShard {
+    void* table[kTrapSlotsPerShard];
+    size_t size[kTrapSlotsPerShard];                // requested size incl. canary
+    unsigned long long hdr[kTrapSlotsPerShard][2];  // [ptr-16..ptr) at alloc
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    std::atomic<unsigned> victim {0};
+};
+static TrapShard g_trapShards[kTrapShards];
 
 // ARGENT (2026-12-10, issue #47 residual): the low two bits of a table entry
 // carry state instead of being pointer padding (x64 malloc returns 8-aligned
@@ -123,18 +145,25 @@ static constexpr uintptr_t kFlagCanaried = 0x2;
 static constexpr uintptr_t kFlagLive = kFlagCanaried;
 static constexpr uintptr_t kFlagMask = 0x3;
 
-static inline unsigned trapSlot(const void* ptr, unsigned probe) {
+static inline unsigned trapHash32(const void* ptr) {
     uintptr_t v = reinterpret_cast<uintptr_t>(ptr) >> 4;
     v *= 0x9E3779B97F4A7C15ull;
-    return static_cast<unsigned>((v >> 32) + probe) & (kTrapSlots - 1);
+    return static_cast<unsigned>(v >> 32);
+}
+static inline TrapShard& trapShard(const void* ptr) {
+    return g_trapShards[(trapHash32(ptr) >> kTrapSlotBits) & (kTrapShards - 1)];
+}
+static inline unsigned trapSlot(const void* ptr, unsigned probe) {
+    return (trapHash32(ptr) + probe) & (kTrapSlotsPerShard - 1);
 }
 
 // Forget ptr (it became a live allocation again) - any state.
 static void trap_forget(const void* ptr) {
     if (!ptr) return;
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    TrapShard& shard = trapShard(ptr);
+    while (shard.lock.test_and_set(std::memory_order_acquire)) {}
     for (unsigned probe = 0; probe < 16; ++probe) {
-        void*& slot = g_trapTable[trapSlot(ptr, probe)];
+        void*& slot = shard.table[trapSlot(ptr, probe)];
         if ((reinterpret_cast<uintptr_t>(slot) & ~kFlagMask) ==
             reinterpret_cast<uintptr_t>(ptr)) {
             slot = nullptr;
@@ -142,7 +171,7 @@ static void trap_forget(const void* ptr) {
         }
         if (!slot) break;
     }
-    g_trapLock.clear(std::memory_order_release);
+    shard.lock.clear(std::memory_order_release);
 }
 
 // Look up ptr. Returns true when an entry exists and stores its state flags
@@ -153,9 +182,10 @@ static bool trap_state(const void* ptr, uintptr_t* flags) {
     if (!ptr) return false;
     bool found = false;
     uintptr_t state = 0;
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    TrapShard& shard = trapShard(ptr);
+    while (shard.lock.test_and_set(std::memory_order_acquire)) {}
     for (unsigned probe = 0; probe < 16; ++probe) {
-        const void* cur = g_trapTable[trapSlot(ptr, probe)];
+        const void* cur = shard.table[trapSlot(ptr, probe)];
         if ((reinterpret_cast<uintptr_t>(cur) & ~kFlagMask) ==
             reinterpret_cast<uintptr_t>(ptr)) {
             found = true;
@@ -164,7 +194,7 @@ static bool trap_state(const void* ptr, uintptr_t* flags) {
         }
         if (!cur) break;
     }
-    g_trapLock.clear(std::memory_order_release);
+    shard.lock.clear(std::memory_order_release);
     *flags = state;
     return found;
 }
@@ -173,11 +203,12 @@ static void trap_insert(const void* ptr, uintptr_t flags) {
     if (!ptr) return;
     const void* tagged =
         reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(ptr) | flags);
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    TrapShard& shard = trapShard(ptr);
+    while (shard.lock.test_and_set(std::memory_order_acquire)) {}
     bool present = false;
     void** freeSlot = nullptr;
     for (unsigned probe = 0; probe < 16; ++probe) {
-        void*& slot = g_trapTable[trapSlot(ptr, probe)];
+        void*& slot = shard.table[trapSlot(ptr, probe)];
         if ((reinterpret_cast<uintptr_t>(slot) & ~kFlagMask) ==
             reinterpret_cast<uintptr_t>(ptr)) {
             present = true;
@@ -188,13 +219,13 @@ static void trap_insert(const void* ptr, uintptr_t flags) {
     if (!present) {
         if (!freeSlot) {
             const unsigned victim =
-                g_trapVictim.fetch_add(1, std::memory_order_relaxed) &
-                (kTrapSlots - 1);
-            freeSlot = &g_trapTable[victim];
+                shard.victim.fetch_add(1, std::memory_order_relaxed) &
+                (kTrapSlotsPerShard - 1);
+            freeSlot = &shard.table[victim];
         }
         *freeSlot = const_cast<void*>(tagged);
     }
-    g_trapLock.clear(std::memory_order_release);
+    shard.lock.clear(std::memory_order_release);
 }
 
 // ARGENT (2026-12-10, run 16): the CRT-heap header walk is not trustable.
@@ -208,8 +239,7 @@ static void trap_insert(const void* ptr, uintptr_t flags) {
 // (canary_fill) where the walk is safe by construction. The header
 // snapshot doubles as the sensor: diffing it at free time catches writes
 // into the header, which the tail canary cannot see.
-static size_t g_trapSize[kTrapSlots];              // requested size incl. canary
-static unsigned long long g_trapHdr[kTrapSlots][2];  // [ptr-16..ptr) at alloc
+// (size and header arrays now live inside TrapShard, one per shard)
 
 // Contiguous readable byte count at `address` (crash_trace.cpp keeps its
 // own copy; the shim links no such helper, so this is the local one).
@@ -236,19 +266,20 @@ static void trap_record_alloc(const void* ptr, size_t total) {
         h0 = hdr[0];
         h1 = hdr[1];
     }
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    TrapShard& shard = trapShard(ptr);
+    while (shard.lock.test_and_set(std::memory_order_acquire)) {}
     for (unsigned probe = 0; probe < 16; ++probe) {
         const unsigned idx = trapSlot(ptr, probe);
-        if ((reinterpret_cast<uintptr_t>(g_trapTable[idx]) & ~kFlagMask) ==
+        if ((reinterpret_cast<uintptr_t>(shard.table[idx]) & ~kFlagMask) ==
             reinterpret_cast<uintptr_t>(ptr)) {
-            g_trapSize[idx] = total;
-            g_trapHdr[idx][0] = h0;
-            g_trapHdr[idx][1] = h1;
+            shard.size[idx] = total;
+            shard.hdr[idx][0] = h0;
+            shard.hdr[idx][1] = h1;
             break;
         }
-        if (!g_trapTable[idx]) break;
+        if (!shard.table[idx]) break;
     }
-    g_trapLock.clear(std::memory_order_release);
+    shard.lock.clear(std::memory_order_release);
 }
 
 // Recorded size + header for ptr; false when the block has no recording
@@ -260,20 +291,21 @@ static bool trap_lookup_size(const void* ptr, size_t* total,
     bool found = false;
     size_t size = 0;
     unsigned long long h[2] = {0, 0};
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    TrapShard& shard = trapShard(ptr);
+    while (shard.lock.test_and_set(std::memory_order_acquire)) {}
     for (unsigned probe = 0; probe < 16; ++probe) {
         const unsigned idx = trapSlot(ptr, probe);
-        if ((reinterpret_cast<uintptr_t>(g_trapTable[idx]) & ~kFlagMask) ==
+        if ((reinterpret_cast<uintptr_t>(shard.table[idx]) & ~kFlagMask) ==
             reinterpret_cast<uintptr_t>(ptr)) {
             found = true;
-            size = g_trapSize[idx];
-            h[0] = g_trapHdr[idx][0];
-            h[1] = g_trapHdr[idx][1];
+            size = shard.size[idx];
+            h[0] = shard.hdr[idx][0];
+            h[1] = shard.hdr[idx][1];
             break;
         }
-        if (!g_trapTable[idx]) break;
+        if (!shard.table[idx]) break;
     }
-    g_trapLock.clear(std::memory_order_release);
+    shard.lock.clear(std::memory_order_release);
     if (found) {
         *total = size;
         hdr[0] = h[0];
@@ -292,16 +324,20 @@ static constexpr unsigned kTrapLogSize = 32;
 struct TrapLogEntry { const void* ptr; uintptr_t caller; unsigned long tid; const char* kind; };
 static TrapLogEntry g_trapLog[kTrapLogSize];
 static unsigned g_trapLogIdx = 0;
+// Own lock (was the shared trap-table spinlock): the ring is a different
+// data structure hit once per completed free, and keeping it under the
+// table's per-shard locks would couple frees of unrelated pointers.
+static std::atomic_flag g_trapLogLock = ATOMIC_FLAG_INIT;
 
 static void trap_log_free(const void* ptr, const void* caller, const char* kind) {
-    while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+    while (g_trapLogLock.test_and_set(std::memory_order_acquire)) {}
     TrapLogEntry& e = g_trapLog[g_trapLogIdx];
     g_trapLogIdx = (g_trapLogIdx + 1) % kTrapLogSize;
     e.ptr = ptr;
     e.caller = reinterpret_cast<uintptr_t>(caller);
     e.tid = GetCurrentThreadId();
     e.kind = kind;
-    g_trapLock.clear(std::memory_order_release);
+    g_trapLogLock.clear(std::memory_order_release);
 }
 
 static void shim_double_free_log(const char* kind, const void* ptr,
@@ -328,7 +364,7 @@ static void shim_double_free_log(const char* kind, const void* ptr,
     // thread = destructor ran twice; different thread = cross-thread
     // double free).
     if (n <= 4) {
-        while (g_trapLock.test_and_set(std::memory_order_acquire)) {}
+        while (g_trapLogLock.test_and_set(std::memory_order_acquire)) {}
         std::fprintf(stderr, "[shim-double-free] recent frees (oldest first):\n");
         for (unsigned i = 0; i < kTrapLogSize; ++i) {
             const TrapLogEntry& e = g_trapLog[(g_trapLogIdx + i) % kTrapLogSize];
@@ -339,7 +375,7 @@ static void shim_double_free_log(const char* kind, const void* ptr,
                              (unsigned long long) e.caller, e.tid);
             }
         }
-        g_trapLock.clear(std::memory_order_release);
+        g_trapLogLock.clear(std::memory_order_release);
     }
 }
 
