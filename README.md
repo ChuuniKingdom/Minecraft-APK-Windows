@@ -33,13 +33,13 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-13 時点 — 最新は **`v1.1.6`**）
+### リリース（2026-12-13 時点 — 最新は **`v1.1.7`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.1.6`**（下の「現在の推奨」節に詳細。**2026-12-13 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.6
-> → asset **`minecraft-apk-windows-v1.1.6.zip`** をダウンロード
+> **⬇ ダウンロード**: **`v1.1.7`**（下の「現在の推奨」節に詳細。**2026-12-13 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.7
+> → asset **`minecraft-apk-windows-v1.1.7.zip`** をダウンロード
 > （旧バージョンは版数規約により公開後に削除しています。更新は起動時の自動更新か最新 zip で行ってください）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
@@ -130,7 +130,26 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.1.6`**（2026-12-13 公開・正規リリース — クラッシュ診断の強化 + FS ベース修復の拡張）
+#### 現在の推奨: **`v1.1.7`**（2026-12-13 公開・正規リリース — クラッシュ根本修正（api_munmap）+ フレンド追加の固まり対策）
+
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.7
+> → asset **`minecraft-apk-windows-v1.1.7.zip`**（9,846,512 B / 46 エントリ /
+> zip sha256 `130a4d072635401065fcd8c38efcaac717efd263bbde960518086aab38af2173`、
+> exe sha256 `182dcb75bfbdb28ce9a1dc5b49ea669f89560c3712f349c60d9a771befe18fb9`（zip 同梱・strip 後））
+> **クラッシュの根本原因を確定・修正**: ゲスト側 `api_munmap` が `VirtualFree(addr, 0, MEM_RELEASE)` で
+> **サイズを無視して VirtualAlloc 予約全域を解放**しており、ゲスト mimalloc がアラインメント確保の頭／尾を
+> munmap で切り捨てるたびに生存中の中央メモリを吹き飛ばしていました（クラッシュダンプ 5/6 が示す
+> libMallocRedirect.so 内セグメントヘッダ書き込み AV の原因）。修正: リージョン登録 + 部分解放は
+> MEM_DECOMMIT + 全域カバー時のみ MEM_RELEASE。単体テスト 27/27 PASS。
+> さらに致命的フォルトが報告予算に隠れて記録されない問題も修正（遠位データ AV = 今回のクラッシュ形を予算外フルダンプ）。
+> **フレンド追加が完了しない問題（#50/#51）**: 固まったリクエストを 90 秒で検知し、スタックダンプ（原因特定用）+
+> 「追加できませんでした」を返す監視を追加。**根本修正は次版**（スタックダンプ解析後）。フレンド追加を試みた際の
+> `logs\run-*.log` を issue へ貼っていただけると進みます。
+> 検証: ハーネス 75 秒 = HTTP 231/231 parity（v1.1.6 と同一）・`[http-stuck]` 発火なし。
+
+> **直前の正規リリース**: `v1.1.6`（2026-12-13 公開 — クラッシュ診断の強化 + FS ベース修復の拡張）
+
+#### v1.1.6 （2026-12-13 公開 — クラッシュ診断の強化 + FS ベース修復の拡張：致命的フォルトを必ずログに記録）
 
 > **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.6
 > → asset **`minecraft-apk-windows-v1.1.6.zip`**（9,839,355 B / 46 エントリ /
@@ -141,8 +160,8 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > 残らないままプロセスが死亡していました（#50/#51 の実機ログで確認・v1.1.4/v1.1.5 同一シグネチャ）。
 > **修正**: ①未処理例外フィルタ追加 — 予算切れ・quiet を無視して致命的フォルトを必ずフルダンプ
 > ②FS ベース修復の拡張 — ゲストが誤った TCB を公開したケースも修復（診断ログ `[guest-tcb] fs base repair` 8 行上限）。
-> **重要**: 残差クラッシュ（#47）の完全修正ではありません。致命的フォルトの形状が確定するまでの**診断強化リリース**です。
-> クラッシュ時は `logs\run-*.log` を issue #47 に貼っていただけると解析が進みます。
+> **重要**: 残差クラッシュ（#47）の完全修正ではありません。致命的フォルトの形状が確定するまでの**診断強化リリース**です
+> （形状は v1.1.7 で確定・根本修正済み。§905 参照）。
 > 実機 2 ラン（各 75 秒）: AV 0 件・FS canary 全リダイレクト・36000 draws / errors 0。
 
 > **直前の正規リリース**: `v1.1.5`（2026-12-13 公開 — 「Minecraft の更新のたびに動かなくなる」を構造的修正）
@@ -265,6 +284,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.1.7`** | **2026-12-13** | **クラッシュ根本修正（api_munmap 範囲尊重解放・§905）+ フレンド追加の固まり対策**：v1.1.6 クラッシュ（#47 系）の根本原因を確定 — ゲスト `api_munmap` が `MEM_RELEASE` で長さを無視して VirtualAlloc 予約全域を解放し、mimalloc のアラインメント頭／尾トリムのたびに生存中の中央コミットメモリを破壊（ダンプ 5/6 の libMallocRedirect.so 内セグメントヘッダ書き込み AV）。修正: リージョン登録 + 部分解放 `MEM_DECOMMIT` + 全域カバー時のみ `MEM_RELEASE`・単体テスト 27/27 PASS。加えて (1) 遠位データ AV を構造的フォルトとして予算外フルダンプ（自己上限 16） (2) フレンド追加 POST（#50/#51・9 開始/0 完了・タイムアウト不発火）への監視 — 90 秒固まり検出でスレッドダンプ ≤2 回 + `OnRequestFailed` 1 回 dispatch（`MCPELAUNCHER_HTTP_STUCK_SECONDS`）。検証: ハーネス 75 秒 231/231 parity・`[http-stuck]` 発火なし。**フレンド追加は根本修正は次版（スタックダンプ解析後）** | `130a4d072635401065fcd8c38efcaac717efd263bbde960518086aab38af2173` (exe: `182dcb75bfbdb28ce9a1dc5b49ea669f89560c3712f349c60d9a771befe18fb9`、zip 同梱・strip 後） |
 | **`v1.1.6`** | **2026-12-13** | **クラッシュ診断の強化 + FS ベース修復の拡張（§903）**：#50/#51 のユーザー実機フルログ解析で残差クラッシュ（issue #47 系）の死因経路を特定 — guest TLS `fs:0x8` 読み出しフォルト（APK 同梱 libMallocRedirect の mimalloc 内部・観測 4 クラッシュ オフセットはすべて同一命令）を VEH が 60 回修復した後、報告予算切れで致命的一撃が未記録のまま死亡（v1.1.4/v1.1.5 同一シグネチャで §901 は無関係）。修正 2 件: (1) `SetUnhandledExceptionFilter` で予算切れ・quiet を無視して致命的フォルトを必ずフルダンプ（次回クラッシュ報告から死因の形がログに残る）(2) `fs_repair_handler` が「発行済み TCB と異なる FS ベース」も修復（外部ベース修復は 8 行上限の診断ログ付き）。実機 2 ラン（各 75 秒）: AV 0・canary 全リダイレクト・36000 draws / errors 0・外部ベース修復の発火なし。**残差クラッシュ（#47）は非 closure — 診断強化リリース** | `0356dd4fcf0fff8f970f8bf268cf4535aa2dd70f9b47e7841e75800d7f0db0fa` (exe: `71ea635c1e2c5532e0ce7730cde13f09b9c067fa6360b2adc0de5a7ed4055f81`、zip 同梱・strip 後） |
 | **`v1.1.5`** | **2026-12-13** | **「Minecraft の更新のたびに動かなくなる」を構造的に修正（§901）**：これまで未実装のシンボル/ライブラリが 1 個あるだけでロード全体が失敗し起動不能（issue #47 の `environ`・以前の `glBindRenderbuffer` はこの一点）。修正: (1) 未解決 strong シンボルを weak 扱いに — JUMP_SLOT は §873 の `linker_weak_unresolved_call`（0 返却・名前付きログ `[linker-reloc]`・64 行上限）/データスロットは 0 (2) 存在しない bare-soname DT_NEEDED を空 zero-base soinfo でスタブ（linker.cpp fd==-1 経路 + dlfcn.cpp 直接 dlopen 用・16 行上限）(3) `MCPELAUNCHER_STRICT_SYMBOLS=1` で従来のハード失敗に復帰。実機 3 arm（各 75 秒）: 現行 APK 無変更（スタブ 0）/壊したテスト mod ロード成功・3 種マーカー確認/厳格モード従来エラー再現。**スタブ化機能は「何もしない」の代償を正直記載・残存クラッシュ（issue #47 系）は非 closure 不変** | `61e01853741e2f7f7331d837fa03c53374df613349ba6575a548277eb06be1c8` (exe: `ce6707798f38d77e7c8b2763ea27b0da6063bccab81ea15e4ab102c682e4b493`、zip 同梱・strip 後） |
 | **`v1.1.4`** | **2026-12-13** | **「起動するが非常に遅い」を修正（stdout ログ詰まり / §899）**：ユーザー実機ログ（77,023 行）で原因確定 — 毎秒 1,000〜2,500 行の Debug ログ（[JNIVM] 等）を配布 launch.ps1 が 1 行ずつ Write-Host＋保存し、パイプ満杯で全ログスレッド（UI スレッド含む）が fflush 停止 → 処理 60/秒→4〜30/秒に崩落。実機 A/B で配布形状のみ 197 行でドレイン停止を再現（ファイル直/WriteLine なら 60fps 維持）。修正: (1) 既定 Info 以上にゲート（MCPELAUNCHER_LOG_LEVEL・フォーマット前除去）(2) ログ非同期リング（4096 行 drop-oldest・[crash] は stderr 同期のまま全保存）(3) launch.ps1 64 行バッチ（launcher-selftest 16/16 PASS）(4) トリップワイヤ 64 シャード化＋aligned 走査 fast-empty（§896 race ガードは温存）。検証: debug 全量 72,142 行/60 秒を流しきり 60fps 維持・配布 E2E 50〜67fps 持続・3 プローブ 3/3 フルウィンドウ生存。**残存クラッシュ（issue #47 系）は不変・非 closure**（E2E 33 秒死はユーザー v1.1.3 ログと完全同型 signature — 等速化により同一クラッシュ時点へ早着） | `c1b890a2eb2d811ed9d635f1794aa458418b5c7357e235ab0f3260d0d2049e57` (exe: `0165f9d2b3ff899accab7c6e00ba25aa1dd880ef9234a420b361b3b1707f515e`、zip 同梱・strip 後） |
