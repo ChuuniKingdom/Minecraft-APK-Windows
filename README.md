@@ -33,14 +33,14 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 | guest GL import table の ABI | ✅ **解決**（2026-12-03、commit `8508e19`）— `libGLESv2.so` の 166 エントリを **guest ABI（SysV）型付き forwarder** で解決。旧来は Win64 の生ポインタを渡していて引数が 1 レジスタずれ、`nvoglv64.dll` の FBO 呼び出しで AV。修正後は 100 秒で draw 88,000 / present 5,800 / **GL error 0 件**、AV 0 件 |
 | guest 入力 | ✅ **A3 PASS / A4 PASS** — 入力が window に届き、guest が反応（`post-input diff=87-98%`、release asset の再検証でも同傾向） |
 
-### リリース（2026-12-13 時点 — 最新は **`v1.1.4`**）
+### リリース（2026-12-13 時点 — 最新は **`v1.1.5`**）
 
 #### 初めての方へ（3 ステップ起動）
 
-> **⬇ ダウンロード**: **`v1.1.4`**（下の「現在の推奨」節に詳細。**2026-12-13 公開・正規リリース**）
-> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.4
-> → asset **`minecraft-apk-windows-v1.1.4.zip`** をダウンロード
-> （直前の正規リリース **`v1.1.3`** も利用可能です）
+> **⬇ ダウンロード**: **`v1.1.5`**（下の「現在の推奨」節に詳細。**2026-12-13 公開・正規リリース**）
+> https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.5
+> → asset **`minecraft-apk-windows-v1.1.5.zip`** をダウンロード
+> （旧バージョンは版数規約により公開後に削除しています。更新は起動時の自動更新か最新 zip で行ってください）
 >
 > ※ 展開後は **3 ステップだけ**。ターミナル／コマンドプロンプト操作は **不要** です。
 
@@ -130,7 +130,23 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 > `README-はじめにお読みください.txt` が入っています）。
 > 根拠: `AGENT-COMMS/messages/20261202-ARGENT-BEGINNER-ZIP-E2E-VERIFIED.md`（§25）
 
-#### 現在の推奨: **`v1.1.4`**（2026-12-13 公開・正規リリース — 「起動するが非常に遅い」を修正：stdout ログ詰まり）
+#### 現在の推奨: **`v1.1.5`**（2026-12-13 公開・正規リリース — 「Minecraft の更新のたびに動かなくなる」を構造的に修正）
+
+> **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.5
+> → asset **`minecraft-apk-windows-v1.1.5.zip`**（9,838,238 B /
+> zip sha256 `61e01853741e2f7f7331d837fa03c53374df613349ba6575a548277eb06be1c8`、
+> exe sha256 `ce6707798f38d77e7c8b2763ea27b0da6063bccab81ea15e4ab102c682e4b493`（zip 同梱・strip 後））
+> **これまでの仕組み**: 新しい Minecraft バージョンが必要とする「このポートが未実装のシンボルやライブラリ」が 1 個でもあると
+> ロード全体が失敗し起動できませんでした（issue #47 の `environ` 等はすべてこの一点）。
+> **修正**: 未実装シンボルは 0 を返す安全なスタブを据えて起動継続（何をスタブしたかは `[linker-reloc]` ログに記録）＋
+> 未知のシステムライブラリも空のスタブで続行＋`MCPELAUNCHER_STRICT_SYMBOLS=1` で従来の厳格動作に復帰。
+> **代償**: スタブ化された機能は動作しない可能性があります（起動は継続・ログに未実装の名前が残るので個別実装を追加）。
+> 以前動いていたバージョンの動作は変更なし（実機 3 arm で確認）。
+> **既知の残存課題は v1.1.4 から変わらず**（起動後の非決定的クラッシュ＝issue #47 系は非 closure。詳細はリリースノート参照）。
+
+> **直前の正規リリース**: `v1.1.4`（2026-12-13 公開 — 「起動するが非常に遅い」を修正・stdout ログ詰まり）
+
+#### v1.1.4 （2026-12-13 公開 — 「起動するが非常に遅い」を修正：stdout ログ詰まり）
 
 > **⬇ ダウンロード**: https://github.com/ChuuniKingdom/Minecraft-APK-Windows/releases/tag/v1.1.4
 > → asset **`minecraft-apk-windows-v1.1.4.zip`**（9,837,284 B / 46 エントリ /
@@ -232,6 +248,7 @@ guest ライブラリ）を、Windows ネイティブのプロセス上でロー
 
 | 版 | 公開 (JST) | 主な内容 | zip sha256 |
 |---|---|---|---|
+| **`v1.1.5`** | **2026-12-13** | **「Minecraft の更新のたびに動かなくなる」を構造的に修正（§901）**：これまで未実装のシンボル/ライブラリが 1 個あるだけでロード全体が失敗し起動不能（issue #47 の `environ`・以前の `glBindRenderbuffer` はこの一点）。修正: (1) 未解決 strong シンボルを weak 扱いに — JUMP_SLOT は §873 の `linker_weak_unresolved_call`（0 返却・名前付きログ `[linker-reloc]`・64 行上限）/データスロットは 0 (2) 存在しない bare-soname DT_NEEDED を空 zero-base soinfo でスタブ（linker.cpp fd==-1 経路 + dlfcn.cpp 直接 dlopen 用・16 行上限）(3) `MCPELAUNCHER_STRICT_SYMBOLS=1` で従来のハード失敗に復帰。実機 3 arm（各 75 秒）: 現行 APK 無変更（スタブ 0）/壊したテスト mod ロード成功・3 種マーカー確認/厳格モード従来エラー再現。**スタブ化機能は「何もしない」の代償を正直記載・残存クラッシュ（issue #47 系）は非 closure 不変** | `61e01853741e2f7f7331d837fa03c53374df613349ba6575a548277eb06be1c8` (exe: `ce6707798f38d77e7c8b2763ea27b0da6063bccab81ea15e4ab102c682e4b493`、zip 同梱・strip 後） |
 | **`v1.1.4`** | **2026-12-13** | **「起動するが非常に遅い」を修正（stdout ログ詰まり / §899）**：ユーザー実機ログ（77,023 行）で原因確定 — 毎秒 1,000〜2,500 行の Debug ログ（[JNIVM] 等）を配布 launch.ps1 が 1 行ずつ Write-Host＋保存し、パイプ満杯で全ログスレッド（UI スレッド含む）が fflush 停止 → 処理 60/秒→4〜30/秒に崩落。実機 A/B で配布形状のみ 197 行でドレイン停止を再現（ファイル直/WriteLine なら 60fps 維持）。修正: (1) 既定 Info 以上にゲート（MCPELAUNCHER_LOG_LEVEL・フォーマット前除去）(2) ログ非同期リング（4096 行 drop-oldest・[crash] は stderr 同期のまま全保存）(3) launch.ps1 64 行バッチ（launcher-selftest 16/16 PASS）(4) トリップワイヤ 64 シャード化＋aligned 走査 fast-empty（§896 race ガードは温存）。検証: debug 全量 72,142 行/60 秒を流しきり 60fps 維持・配布 E2E 50〜67fps 持続・3 プローブ 3/3 フルウィンドウ生存。**残存クラッシュ（issue #47 系）は不変・非 closure**（E2E 33 秒死はユーザー v1.1.3 ログと完全同型 signature — 等速化により同一クラッシュ時点へ早着） | `c1b890a2eb2d811ed9d635f1794aa458418b5c7357e235ab0f3260d0d2049e57` (exe: `0165f9d2b3ff899accab7c6e00ba25aa1dd880ef9234a420b361b3b1707f515e`、zip 同梱・strip 後） |
 | **`v1.1.3`** | **2026-12-10** | **起動後の残存クラッシュ（0xC0000374）の原因確定と修正（issue #47 / §896）**：主因 = host×guest のクロスパス二重解放 race（excdata class 2・size 1744・heapstate-test で sequential 二重解放は安全・validate→free の µs 窓のみ致命）。解放 3 戦略を実機比較しすべて死亡を証明（即時 free ～2 分・park+HeapValidate evict ～5-10 秒・park+header スナップショット ～10-38 秒）→ **pure-leak（ゲースト経路は自分で確保していないブロックを解放しない）が唯一の生存解**として出荷。**1.26.70.3 実機: 120 秒間の連続稼働**（v1.1.2 は 6～90 秒死）。**代償: 起動時メモリコミット約 4GB→約14GB（物理約1.4GB・8GB 積輍機は注意）**。診断に `excdata=` 行追加。受入 A1-A6 全 PASS（従来 APK の動作変更なし）。tag = ビルドコミット一致（cb4550d） | `53e0812b7a31937bb74f8a56cad64deb39beb5dd60657105d0c6ae6d1bf9638c` (exe: `bb2e8561306c320758f2bf67077308b6b178e60402949f9ce790d7d0f0e37dcf`、zip 同梱・strip 後） |
 | **`v1.1.2`** | **2026-12-09** | **最新版 APK（1.26.70.3）対応の前進（issue #47 / §891 §892 §893）**：① 1.26.70.3 が必要とするシンボル 6 種の実装（mlock/munlock・pthread_exit・sendmsg/recvmmsg/sendmmsg・__pread64_chk・AAsset_openFileDescriptor64）。② environ 登録方式を Android の意味論に修正（同梱 mimalloc 系アロケータの環境変数直接読み対応）。③ dlsym(RTLD_NEXT) 常在 NULL 化の二重欠陥修正（ゲスト caller PC 伝播 + second-chance soinfo 走査）+ free/realloc 所有権ガード（`[shim-free]`）。**1.26.70.3 実機: 起動直後クラッシュ → エンジン初期化 → メインループ → ネット認証まで進行**（残存 0xC0000374 を追跡中・次リリースで継続）。診断に `excinfo=` 行追加・`GUEST_CXX_EH_0x20474343`（ゲスト C++ 例外・正常）タグ化。tag = ビルドコミット一致（9604952） | `580bf8fdf56563988953a74a00e615eeada0b5a91de5388ccd8dbd15987f0d19` (exe: `3874bc4ee08a6062c06c584916215d4092ee4b834a0c5c28501fe35aa4982166`、zip 同梱・strip 後) |
