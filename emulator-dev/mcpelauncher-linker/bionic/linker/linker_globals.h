@@ -88,6 +88,19 @@ extern std::unordered_map<uintptr_t, soinfo*> g_soinfo_handles_map;
 char* linker_get_error_buffer();
 size_t linker_get_error_buffer_size();
 
+// ARGENT §901 (2026-12-13, update tolerance): every new Minecraft release so
+// far broke the port at load time (issue #47: unimplemented "environ" on
+// 1.26.70.3; earlier: glBindRenderbuffer; new DT_NEEDED system libraries).
+// The shared switch below gates all soft-landing paths: unresolved strong
+// symbols and missing bare-soname system libraries are stubbed by default,
+// and MCPELAUNCHER_STRICT_SYMBOLS=1 restores the hard failure for diagnosis.
+bool linker_strict_symbols_enabled();
+
+// Bounded "[linker-reloc] missing system library stubbed" report, shared by
+// the DT_NEEDED path (linker.cpp) and the direct dlopen path (dlfcn.cpp) so
+// both use one format and one 16-line limit.
+void linker_report_stubbed_library(const char* name);
+
 class DlErrorRestorer {
  public:
   DlErrorRestorer() {

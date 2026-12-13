@@ -30,6 +30,10 @@
 #include "linker_globals.h"
 #include "linker_namespaces.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
 #include "android-base/stringprintf.h"
 
 int g_argc = 0;
@@ -48,6 +52,30 @@ char* linker_get_error_buffer() {
 
 size_t linker_get_error_buffer_size() {
   return sizeof(__linker_dl_err_buf);
+}
+
+// ARGENT §901 (2026-12-13, update tolerance): shared soft-landing switch, see
+// linker_globals.h. Parsing matches the original per-TU helper exactly so the
+// set of accepted spellings does not change.
+bool linker_strict_symbols_enabled() {
+  static const bool strict = [] {
+    const char* v = getenv("MCPELAUNCHER_STRICT_SYMBOLS");
+    return v != nullptr && v[0] != '\0' &&
+           strcmp(v, "0") != 0 && strcmp(v, "off") != 0;
+  }();
+  return strict;
+}
+
+void linker_report_stubbed_library(const char* name) {
+  static unsigned g_stubbed_libs_reported = 0;
+  if (g_stubbed_libs_reported < 16) {
+    g_stubbed_libs_reported++;
+    fprintf(stderr,
+            "[linker-reloc] missing system library stubbed: \"%s\" (empty "
+            "zero-base soinfo; its imports resolve to stubs, report %u/16)\n",
+            name, g_stubbed_libs_reported);
+    fflush(stderr);
+  }
 }
 
 void DL_WARN_documented_change(int api_level, const char* doc_link, const char* fmt, ...) {

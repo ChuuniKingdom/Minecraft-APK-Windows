@@ -1521,6 +1521,27 @@ static bool load_library(android_namespace_t* ns,
   // Open the file.
   int fd = open_library(ns, zip_archive_cache, name, needed_by, &file_offset, &realpath);
   if (fd == -1) {
+    // ARGENT §901 (2026-12-13, update tolerance): a new Minecraft release can
+    // add a DT_NEEDED on a system library this port does not fake yet. On a
+    // real device it comes from /system/lib64; here the whole load fails and
+    // the game cannot boot (the issue #47 class of breakage, one level below
+    // the unresolved-symbol failures). In the default (non-strict) mode a
+    // bare soname that is simply not found anywhere becomes an empty
+    // zero-base stub soinfo instead: the load continues, imports from it fall
+    // through to the §901 strong-unresolved soft landing in
+    // linker_relocate.cpp, and the substitution is named in a bounded log
+    // line. A path (contains '/') is never stubbed - those are real APK
+    // files whose absence is a packaging error, not a missing system library,
+    // and MCPELAUNCHER_STRICT_SYMBOLS=1 restores the hard failure.
+    if (task->is_dt_needed() && !linker_strict_symbols_enabled() &&
+        name != nullptr && name[0] != '\0' && strchr(name, '/') == nullptr) {
+      soinfo* stub = soinfo::load_empty_library(name);
+      if (stub != nullptr) {
+        task->set_soinfo(stub);
+        linker_report_stubbed_library(name);
+        return true;
+      }
+    }
     if (task->is_dt_needed()) {
       if (needed_by->is_main_executable()) {
         DL_OPEN_ERR("library \"%s\" not found: needed by main executable", name);

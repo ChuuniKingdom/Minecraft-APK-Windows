@@ -140,6 +140,35 @@ void __loader_android_update_LD_LIBRARY_PATH(const char* ld_library_path) {
   do_android_update_LD_LIBRARY_PATH(ld_library_path);
 }
 
+// ARGENT §901 (2026-12-13, update tolerance): a new Minecraft release can
+// start depending on a system library this port does not fake yet (a new
+// DT_NEEDED in the APK's binaries, or a new dlopen from guest code). On a
+// real device the library comes from /system/lib64; here the dlopen fails
+// with "library "X" not found" and the game cannot boot at all. By default
+// (MCPELAUNCHER_STRICT_SYMBOLS unset) such a bare soname now resolves to an
+// empty zero-base stub library instead: the load succeeds, every import from
+// it goes through the §901 strong-unresolved soft landing in
+// linker_relocate.cpp, and the substitution is named in a bounded log line.
+// A path (contains '/') is never stubbed - those are real APK files whose
+// absence is a packaging error, not a missing system library.
+static void* linker_stub_missing_library(const char* filename) {
+  if (linker_strict_symbols_enabled()) {
+    return nullptr;
+  }
+  if (filename == nullptr || filename[0] == '\0' || strchr(filename, '/') != nullptr) {
+    return nullptr;
+  }
+  soinfo* si = soinfo::load_empty_library(filename);
+  if (si == nullptr) {
+    return nullptr;
+  }
+  // dlopen contract: the handle holds one reference (find_library increments
+  // for found libraries the same way), so a matching dlclose frees the stub.
+  si->increment_ref_count();
+  linker_report_stubbed_library(filename);
+  return si->to_handle();
+}
+
 static void* dlopen_ext(const char* filename,
                         int flags,
                         const android_dlextinfo* extinfo,
@@ -148,6 +177,19 @@ static void* dlopen_ext(const char* filename,
   g_linker_logger.ResetState();
   void* result = do_dlopen(filename, flags, extinfo, caller_addr);
   if (result == nullptr) {
+    // ARGENT §901: a bare soname that is simply not found anywhere becomes an
+    // empty stub library (see linker_stub_missing_library above). RTLD_NOLOAD
+    // keeps its "already loaded or null" semantics, and only the loader's own
+    // "library ... not found" error qualifies - a library that exists but
+    // failed to relocate must keep failing so the real error stays visible.
+    const char* err = linker_get_error_buffer();
+    if (filename != nullptr && (flags & RTLD_NOLOAD) == 0 &&
+        err != nullptr && strstr(err, "not found") != nullptr) {
+      void* stub = linker_stub_missing_library(filename);
+      if (stub != nullptr) {
+        return stub;
+      }
+    }
     __bionic_format_dlerror("dlopen failed", linker_get_error_buffer());
     return nullptr;
   }

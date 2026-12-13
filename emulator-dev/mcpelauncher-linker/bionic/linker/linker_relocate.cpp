@@ -32,6 +32,8 @@
 #include <link.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <type_traits>
 
 #include "linker.h"
@@ -259,6 +261,29 @@ class Relocator {
   }
 };
 
+// ARGENT §901 (2026-12-13, update tolerance): every new Minecraft release so
+// far broke the port at load time with "cannot locate symbol ..." (issue #47:
+// environ on 1.26.70.3; earlier: glBindRenderbuffer) - the guest imported a
+// symbol this port does not implement yet and the relocation aborted the
+// whole dlopen, so the game could not boot at all until a port release
+// implemented the symbol. From now on an unresolved STRONG symbol is treated
+// like an unresolved weak one by default: JUMP_SLOTs land on
+// linker_weak_unresolved_call (returns 0, logs the call - §873 machinery),
+// data slots get 0, and each unknown import is named in a bounded
+// [linker-reloc] line so the real implementation can be added later. A new
+// APK therefore boots and either works or produces named diagnostics instead
+// of an instant load failure. Old APKs are unaffected: every symbol they
+// import still resolves, so this path never runs for them.
+// MCPELAUNCHER_STRICT_SYMBOLS=1 restores the old hard failure for diagnosis.
+// The switch is shared with the missing-library stubs (linker_globals.cpp);
+// the accepted spellings are identical to the original per-TU helper.
+static bool linker_strict_symbols() {
+    return linker_strict_symbols_enabled();
+}
+
+static unsigned g_strong_stubbed_reported = 0;
+constexpr unsigned kStrongStubbedReportLimit = 64;
+
 template <bool DoLogging>
 __attribute__((always_inline))
 static inline bool lookup_symbol(Relocator& relocator, uint32_t r_sym, const char* sym_name,
@@ -286,8 +311,27 @@ static inline bool lookup_symbol(Relocator& relocator, uint32_t r_sym, const cha
   if (*sym == nullptr) {
     if (ELF_ST_BIND(relocator.si_symtab[r_sym].st_info) != STB_WEAK) {
       if(!relocator.si->is_linked()) {
-        DL_ERR("cannot locate symbol \"%s\" referenced by \"%s\"...", sym_name, relocator.si->get_realpath());
-        return false;
+        if (linker_strict_symbols()) {
+          DL_ERR("cannot locate symbol \"%s\" referenced by \"%s\"...", sym_name, relocator.si->get_realpath());
+          return false;
+        }
+        // ARGENT §901: soft-land the unknown import (see the comment on
+        // linker_strict_symbols above). *sym stays nullptr, which routes the
+        // relocation through the same handling an unresolved weak symbol
+        // already gets: JUMP_SLOT -> linker_weak_unresolved_call, data slots
+        // -> 0 (audited by the zero-write reports), PC32 -> zero value.
+        const unsigned reported = g_strong_stubbed_reported++;
+        if (reported < kStrongStubbedReportLimit) {
+          fprintf(stderr,
+                  "[linker-reloc] strong unresolved symbol stubbed: \"%s\" "
+                  "referenced by \"%s\" (no implementation yet; treated as "
+                  "weak, report %u/%u)\n",
+                  sym_name, relocator.si->get_realpath(), reported + 1,
+                  kStrongStubbedReportLimit);
+          fflush(stderr);
+        }
+        count_relocation_if<DoLogging>(kRelocSymbol);
+        return true;
       }
     }
   }
