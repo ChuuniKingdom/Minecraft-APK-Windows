@@ -2,10 +2,12 @@
 #include "http_trace.h"
 #include "../util.h"
 #include "rst_timestamp.h"
+#include "../crash_trace_dump.h"
 #include <log.h>
 #include <curl/curl.h>
 #include <thread>
 #include <mutex>
+#include <chrono>
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
@@ -28,6 +30,103 @@ using trace::MaskSecretFormFields;
 using trace::MaskSecretJsonFields;
 
 using namespace std::placeholders;
+
+// ---------------------------------------------------------------------------
+// ARGENT 905 (2026-12-13, issue #50): the friend-add request of the social
+// UI hangs forever.  Measured across three signed-in user runs on v1.1.5 and
+// v1.1.6 (2026-12-13, 14:54-15:25): 9 attempts, 0 completions, the game
+// alive and rendering for minutes after the first attempt - "perform start"
+// is printed, "perform done" never is, and the 60 s CURLOPT_TIMEOUT does not
+// fire either, which only happens when a worker sits inside a blocking
+// callback: a timeout in curl's transfer loop cannot preempt one.  Every
+// other request class completes (126 streamed POSTs included), so this is a
+// per-request block in the read path of exactly this call.
+//
+// The watchdog below bounds the damage.  After MCPELAUNCHER_HTTP_STUCK_SECONDS
+// (default 90, 0 disables) it dumps all thread stacks once - through the
+// crash trace machinery, so the stuck frame is module-qualified and names the
+// blocking site for the real fix - and dispatches OnRequestFailed to the
+// guest exactly once, which unblocks the game's social code with a visible
+// failure instead of a spinner that never ends.  A worker blocked inside a
+// foreign callback cannot be interrupted safely: it stays parked (a bounded
+// leak of one thread and one curl handle per stuck request) and, if it ever
+// unblocks, the callback_fired guard keeps it from double-dispatching.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct InflightRequest {
+    std::shared_ptr<HttpClientRequest> request; // keeps the object alive
+    FakeJni::JLong sourceCall;
+    std::chrono::steady_clock::time_point start;
+    DWORD tid;
+    std::string url; // copied at registration (urlStr is private)
+};
+
+std::mutex g_inflight_mutex;
+std::vector<InflightRequest> g_inflight;
+FakeJni::Jvm *g_http_jvm = nullptr; // captured from the first request
+std::atomic<bool> g_watchdog_started{false};
+unsigned g_stuck_dumps = 0;
+
+unsigned stuckSeconds() {
+    static const unsigned value = [] {
+        const char *env = getenv("MCPELAUNCHER_HTTP_STUCK_SECONDS");
+        if (env == nullptr || *env == '\0') return 90u;
+        char *end = nullptr;
+        const unsigned long parsed = strtoul(env, &end, 10);
+        if (end == env) return 90u;
+        return static_cast<unsigned>(parsed);
+    }();
+    return value;
+}
+
+void UnregisterInflight(DWORD tid) {
+    std::lock_guard<std::mutex> lock(g_inflight_mutex);
+    for (auto it = g_inflight.begin(); it != g_inflight.end(); ++it) {
+        if (it->tid == tid) {
+            g_inflight.erase(it);
+            return;
+        }
+    }
+}
+
+void WatchdogLoop() {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        const unsigned limit = stuckSeconds();
+        if (!limit) continue;
+        std::vector<InflightRequest> stuck;
+        const auto now = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lock(g_inflight_mutex);
+            for (auto it = g_inflight.begin(); it != g_inflight.end();) {
+                const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->start).count();
+                if ((unsigned long long) age >= limit) {
+                    stuck.push_back(*it);
+                    it = g_inflight.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (size_t i = 0; i < stuck.size(); ++i) {
+            InflightRequest &e = stuck[i];
+            const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - e.start).count();
+            Log::error("HttpClient",
+                       "request stuck %lld s past perform start (tid=%lu) - failing it: %s",
+                       (long long) age, (unsigned long) e.tid, e.url.c_str());
+            // The thread dump suspends every thread twice (~3 s); at most two
+            // per run, and only for the first stuck requests.
+            if (g_stuck_dumps++ < 2) {
+                crashtrace::dumpAllThreadsNow("stuck http request");
+            }
+            e.request->DispatchWatchdogFailure(e.sourceCall);
+        }
+    }
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // ARGENT 2026-12-03: the XBL "Signature" request header carries the RST
@@ -304,10 +403,26 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
     // points at the derived type.
     auto self = std::shared_ptr<HttpClientRequest>(
             base, dynamic_cast<HttpClientRequest *>(base.get()));
-    std::thread([self, jvm, sourceCall]() {
+    // ARGENT 905: capture the VM for the stuck-request watchdog and start it
+    // with the first request (a benign race: every writer stores the same
+    // value, taken from a bound guest thread).
+    g_http_jvm = jvm;
+    bool watchdogExpected = false;
+    if (stuckSeconds() &&
+        g_watchdog_started.compare_exchange_strong(watchdogExpected, true)) {
+        std::thread(WatchdogLoop).detach();
+    }
+    std::thread worker([self, jvm, sourceCall]() {
+        const DWORD tid = GetCurrentThreadId();
+        {
+            std::lock_guard<std::mutex> lock(g_inflight_mutex);
+            g_inflight.push_back(InflightRequest{self, sourceCall,
+                                                 std::chrono::steady_clock::now(), tid,
+                                                 self->urlStr});
+        }
         FakeJni::JniEnvContext ctx(*jvm);
         try {
-            Log::info("HttpClient", "perform start: %s", self->urlStr.c_str());
+            Log::info("HttpClient", "perform start: %s %s", self->method.c_str(), self->urlStr.c_str());
             auto ret = curl_easy_perform(self->curl);
             long response_code;
             curl_easy_getinfo(self->curl, CURLINFO_RESPONSE_CODE, &response_code);
@@ -326,7 +441,11 @@ void HttpClientRequest::doRequestAsync(FakeJni::JLong sourceCall) {
                                false);
             }
         }
-    }).detach();
+        // The watchdog matches on the tid; a stuck request that never gets
+        // here is failed and dropped by the watchdog itself.
+        UnregisterInflight(tid);
+    });
+    worker.detach();
 }
 
 // The MCPELAUNCHER_HTTP_TRACE dump of a finished request. Runs on the worker
@@ -377,6 +496,11 @@ void HttpClientRequest::LogResponseTrace(long response_code) {
 // this call, so `this` is alive and the local frame below releases the
 // response / reason strings right after the guest callback returns.
 void HttpClientRequest::DispatchCallback(FakeJni::JLong sourceCall, int curlRet, long response_code) {
+    // ARGENT 905: exactly one outcome per request. The stuck-request
+    // watchdog may have reported the failure already (it fires while this
+    // worker is still parked inside a callback); a worker that unblocks
+    // afterwards must not fire a second, contradictory callback.
+    if (callback_fired.exchange(true)) return;
     FakeJni::LocalFrame frame;
     if(curlRet == CURLE_OK) {
         Log::trace("HttpClient", "Response: code: %ld", response_code);
@@ -413,6 +537,31 @@ void HttpClientRequest::DispatchCallback(FakeJni::JLong sourceCall, int curlRet,
 
 FakeJni::JInt HttpClientResponse::getNumHeaders() {
     return headers.size();
+}
+
+// ARGENT 905: the watchdog's failure path. Same shape as the worker's
+// OnRequestFailed dispatch (issue #43's 3-string+bool variant), with the
+// reason the guest's own log makes sense of. Runs on the watchdog thread.
+void HttpClientRequest::DispatchWatchdogFailure(FakeJni::JLong sourceCall) {
+    if (callback_fired.exchange(true)) return;
+    FakeJni::Jvm *jvm = g_http_jvm;
+    if (!jvm) return;
+    try {
+        FakeJni::JniEnvContext ctx(*jvm);
+        FakeJni::LocalFrame frame;
+        auto method = getClass().getMethod("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V", "OnRequestFailed");
+        if (method) {
+            method->invoke(frame.getJniEnv(), this, sourceCall,
+                           frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Error")),
+                           frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("Timeout was reached")),
+                           frame.getJniEnv().createLocalReference(std::make_shared<FakeJni::JString>("")),
+                           false);
+        } else {
+            Log::error("HttpClient", "OnRequestFailed not found in the guest - the watchdog cannot report the stuck request");
+        }
+    } catch (...) {
+        Log::error("HttpClient", "watchdog failure dispatch threw for %s", urlStr.c_str());
+    }
 }
 
 std::shared_ptr<FakeJni::JString> HttpClientResponse::getHeaderNameAtIndex(FakeJni::JInt index) {

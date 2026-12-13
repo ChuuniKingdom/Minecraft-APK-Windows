@@ -64,6 +64,10 @@
 // guards, no locks and no allocation, so it is callable from the VEH.
 #include <mcpelauncher/linker.h>
 
+// ARGENT 905: declares crashtrace::dumpAllThreadsNow, implemented at the
+// bottom of this file for the stuck-request watchdog of lib_http_client.cpp.
+#include "crash_trace_dump.h"
+
 namespace {
 
 constexpr ULONG kMaxFrames = 64;
@@ -126,6 +130,11 @@ bool g_fullChecked = false;
 // fault that actually killed the process was never printed at all, which
 // left the terminal crash shape invisible in every shipped run.
 std::atomic<bool> g_force_report{false};
+
+// ARGENT 905: structural faults (far non-FS data AVs) print past the report
+// budget, bounded by their own counter so a fault loop cannot flood the log.
+constexpr unsigned kMaxStructuralReports = 16;
+unsigned g_structural_reports = 0;
 
 // Which thread faults, and where.
 //
@@ -652,7 +661,7 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
                 record->NumberParameters >= 2
             ? static_cast<uintptr_t>(record->ExceptionInformation[1])
             : 0;
-    const bool deepDump =
+    bool deepDump =
         executeFault || record->ExceptionCode == 0xC0000374 ||
         (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
          faultAddressEarly < 0x10000);
@@ -678,6 +687,20 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     // it is not the terminal blocker. Everything else is.
     const bool repairable = record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
                             fs_override && readFsBase() == 0;
+
+    // ARGENT 905 (2026-12-13, issues #47/#50/#51): a far *data* fault with no
+    // FS override is a structural memory fault - the guest writing through a
+    // pointer into memory that is no longer mapped/committed. That is the
+    // v1.1.6 crash shape (write AV to segment_base+0x10 after the munmap
+    // over-release), and it fell through every filter: not an execute fault,
+    // not near-null, not repairable - so once a TLS storm had consumed the
+    // report budget it was silently counted and the run died with no line for
+    // the actual death. Print these past the budget, with a cap of their own
+    // so a loop of them still cannot flood the log.
+    const bool structuralFault =
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        !executeFault && !fs_override && faultAddressEarly >= 0x10000;
+    if (structuralFault) deepDump = true;
 
     // Quiet mode: the repairable faults are counted instead of printed. They
     // are hundreds of lines per run and printing them slows the guest down
@@ -717,11 +740,17 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
 
     const unsigned report = g_reported++;
     if (report >= maxReportedCrashes() && !g_force_report.load(std::memory_order_relaxed)) {
-        ++g_suppressed;
-        if (g_suppressed == 1) {
-            fprintf(stderr, "[crash] further crashes are counted only\n");
+        // Structural faults bypass the budget: they are the terminal shape the
+        // budget exists to protect. kMaxStructuralReports bounds a genuine
+        // fault loop of them; 16 full dumps cost a few ms each and only ever
+        // fire on a run that is already dying.
+        if (!(structuralFault && g_structural_reports++ < kMaxStructuralReports)) {
+            ++g_suppressed;
+            if (g_suppressed == 1) {
+                fprintf(stderr, "[crash] further crashes are counted only\n");
+            }
+            return EXCEPTION_CONTINUE_SEARCH;
         }
-        return EXCEPTION_CONTINUE_SEARCH;
     }
 
     // ExceptionInformation[0] is the access type (0 = read, 1 = write,
@@ -1350,3 +1379,14 @@ struct WatchdogInstaller {
 WatchdogInstaller g_watchdogInstaller;
 
 }  // namespace
+
+// ARGENT 905 (2026-12-13): external entry point for the stuck-request
+// watchdog of lib_http_client.cpp (see crash_trace_dump.h).  Lives outside
+// the anonymous namespace so the HTTP code can link against it; everything
+// it calls is the same machinery the crash watchdog prints with.
+void crashtrace::dumpAllThreadsNow(const char *why) {
+    fprintf(stderr, "[http-stuck] %s - thread dump follows\n", why);
+    fflush(stderr);
+    dumpAllThreads(0);
+    fflush(stderr);
+}

@@ -4,6 +4,7 @@
 #include "main_activity.h"
 #include <log.h>
 
+#include <atomic>
 #include <utility>
 
 class ResponseHeader {
@@ -43,6 +44,13 @@ public:
     void setHttpMethodAndBody2(std::shared_ptr<FakeJni::JString>, FakeJni::JLong, std::shared_ptr<FakeJni::JString>, FakeJni::JLong);
     void setHttpHeader(std::shared_ptr<FakeJni::JString> name, std::shared_ptr<FakeJni::JString> value);
     void doRequestAsync(FakeJni::JLong sourceCall);
+    // ARGENT 905 (2026-12-13, issue #50): called by the stuck-request
+    // watchdog when a worker has sat inside curl_easy_perform far past the
+    // 60 s CURLOPT_TIMEOUT - which cannot fire while a callback blocks.
+    // Dispatches OnRequestFailed to the guest exactly once, so the game
+    // recovers with a visible failure instead of waiting forever, and a
+    // worker that eventually unblocks cannot fire a second callback.
+    void DispatchWatchdogFailure(FakeJni::JLong sourceCall);
     static size_t write_callback_wrapper_old(char *ptr, size_t size, size_t nmemb, void *userdata) {
         auto *self = static_cast<HttpClientRequest *>(userdata);
         return self->write_callback_old(ptr, size, nmemb);
@@ -66,6 +74,9 @@ private:
     // the worker's strong reference keeps the object alive.
     void LogResponseTrace(long response_code);
     void DispatchCallback(FakeJni::JLong sourceCall, int curlRet, long response_code);
+    // ARGENT 905: set by whichever path reports the outcome first (worker or
+    // watchdog); the loser returns without dispatching.
+    std::atomic<bool> callback_fired{false};
 
     void *curl;
     struct curl_slist *header = nullptr;
