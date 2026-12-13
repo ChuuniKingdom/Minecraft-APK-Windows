@@ -117,6 +117,16 @@ unsigned g_quiet_repairable = 0;
 bool g_full = false;
 bool g_fullChecked = false;
 
+// ARGENT 2026-12-13 (issues #47/#50/#51): set by the unhandled-exception
+// filter (see unhandledFilter below) before it re-enters crashTraceVeh for
+// the fault that is about to kill the process. Both print suppressions --
+// the quiet mode and the report budget -- key off it, because the reports
+// exist to bound the noise of *recoverable* faults: on the real-machine
+// v1.1.4/v1.1.5 runs the budget ran out on repaired TLS faults and the one
+// fault that actually killed the process was never printed at all, which
+// left the terminal crash shape invisible in every shipped run.
+std::atomic<bool> g_force_report{false};
+
 // Which thread faults, and where.
 //
 // The repairable TLS faults are a tight fault loop: the guest touches its
@@ -682,7 +692,7 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
                             reinterpret_cast<uintptr_t>(record->ExceptionAddress));
     }
 
-    if (repairable && quietRepairableFaults()) {
+    if (repairable && quietRepairableFaults() && !g_force_report.load(std::memory_order_relaxed)) {
         ++g_quiet_repairable;
         if (g_quiet_repairable == 1) {
             fprintf(stderr,
@@ -706,7 +716,7 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     }
 
     const unsigned report = g_reported++;
-    if (report >= maxReportedCrashes()) {
+    if (report >= maxReportedCrashes() && !g_force_report.load(std::memory_order_relaxed)) {
         ++g_suppressed;
         if (g_suppressed == 1) {
             fprintf(stderr, "[crash] further crashes are counted only\n");
@@ -1097,6 +1107,22 @@ LONG CALLBACK crashTraceVeh(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// ARGENT 2026-12-13 (issues #47/#50/#51): the last handler in the chain. When
+// every vectored handler and every frame-based handler declines the fault,
+// this filter runs just before the process dies -- and the fault that killed
+// the run is exactly the one the report budget had long since exhausted. It
+// re-enters crashTraceVeh with g_force_report set so the full dump (registers,
+// ret-chain, jni-recent, GOT/PLT state) is printed past both suppressions,
+// then summarises. The process still dies with the original exception, so the
+// exit code and the harness verdict do not change.
+LONG WINAPI unhandledFilter(EXCEPTION_POINTERS *info) {
+    g_force_report.store(true, std::memory_order_relaxed);
+    crashTraceVeh(info);
+    printCrashSummary("unhandled");
+    fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 struct CrashTraceInstaller {
     CrashTraceInstaller() {
         AddVectoredExceptionHandler(1, crashTraceVeh);
@@ -1105,6 +1131,10 @@ struct CrashTraceInstaller {
         // the quiet milestones are the other two places. See
         // printCrashSummary().
         atexit([]() { printCrashSummary("exit"); });
+        // The fatal-fault dump. A previous filter would be replaced, so
+        // save-and-chain is not needed: the client ships without one, and a
+        // debugger gets the exception before user-mode filters anyway.
+        SetUnhandledExceptionFilter(unhandledFilter);
     }
 };
 

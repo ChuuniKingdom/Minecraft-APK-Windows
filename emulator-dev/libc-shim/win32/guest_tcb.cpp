@@ -422,14 +422,16 @@ ULONG request_stack_guarantee(ULONG desired) {
 }
 
 // Re-arms the FS base of a thread whose FS base was dropped by a context
-// switch. The faulting instruction is left alone: with the FS base restored
-// it re-executes and reads the right TCB slot, so the guest never notices.
+// switch, or whose guest code published a wrong TCB. The faulting instruction
+// is left alone: with the FS base restored it re-executes and reads the right
+// TCB slot, so the guest never notices.
 //
 // The fault address is deliberately not used to decide. With the FS base at
 // zero, a guest access like `mov %fs:-8,%rax` faults at 0xfffffffffffffff8
 // and `mov %fs:(%rbx),%rax` faults at whatever %rbx holds, so any address is
-// possible. The two tests that identify a dropped FS base are the segment
-// override prefix of the faulting instruction and the FS base itself.
+// possible. The tests that identify a repairable fault are the segment
+// override prefix of the faulting instruction and what the FS base holds
+// relative to the TCB this thread published (see below).
 LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
     if (!info || !info->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
     const EXCEPTION_RECORD* record = info->ExceptionRecord;
@@ -452,11 +454,48 @@ LONG CALLBACK fs_repair_handler(EXCEPTION_POINTERS* info) {
     if (!has_fs_segment_override(code, readable_prefix(code, kPrefixScanLength))) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    // The FS base must actually be missing. If it is set, the fault is a real
-    // guest problem (an offset past the end of the TCB, for example) and
-    // repairing would only make the handler loop on the same instruction.
-    if (read_fs_base() != 0) return EXCEPTION_CONTINUE_SEARCH;
+    // The FS base decides the repair:
+    //
+    //   - zero: the base was dropped (the common case, ARGUS's 1665-1740/s
+    //     storm); repair to the TCB this thread published.
+    //   - equal to the published TCB: the base is intact, so the fault is a
+    //     real guest problem (an offset past the end of the TCB, for
+    //     example) and repairing would only make the handler loop on the
+    //     same instruction.
+    //   - set to something else: guest state published a wrong TCB through
+    //     arch_prctl(ARCH_SET_FS, ...). The 2026-12-13 real-machine runs of
+    //     v1.1.4/v1.1.5 (issues #47/#50/#51) died exactly here: dozens of
+    //     repaired drop-faults in libMallocRedirect's %fs:[0x8] thread-id
+    //     reads, then an unrepaired fault once the guest state had been
+    //     corrupted far enough to publish a base that is neither zero nor
+    //     the published TCB -- every later TLS access then faults with a
+    //     base the old rule declined. The shim knows the correct TCB, so
+    //     re-arm it: either the thread recovers, or the same instruction
+    //     faults again against the published base and the decline above
+    //     takes over.
+    const uintptr_t fs_now = read_fs_base();
     void* tcb = t_state.tcb;
+    if (tcb == nullptr) {
+        // The thread never published a TCB here. A set base we did not
+        // record is not ours to replace, so leave it alone.
+        if (fs_now != 0) return EXCEPTION_CONTINUE_SEARCH;
+    } else if (fs_now == reinterpret_cast<uintptr_t>(tcb)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    } else if (fs_now != 0) {
+        // Bounded trace of the foreign-base repair: if real runs show this
+        // firing, the guest publishes wrong TCBs and the deeper corruption
+        // behind it (issue #47's heap story) is the thing to chase. Printed
+        // before the repair write, which stays the handler's last action.
+        static std::atomic<unsigned> g_foreign_base_reports{0};
+        const unsigned seen = g_foreign_base_reports.fetch_add(1, std::memory_order_relaxed);
+        if (seen < 8) {
+            fprintf(stderr,
+                    "[guest-tcb] fs base repair: foreign base 0x%llx replaced with published tcb %p (tid=%lu, %u/8)\n",
+                    (unsigned long long) fs_now, tcb,
+                    (unsigned long) GetCurrentThreadId(), seen + 1);
+            fflush(stderr);
+        }
+    }
     if (!tcb) {
         // The thread has no TCB yet. Allocate one rather than letting the
         // guest crash: a guest thread that was not started through
