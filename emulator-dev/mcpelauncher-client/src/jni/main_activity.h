@@ -466,9 +466,11 @@ public:
     std::shared_ptr<FakeJni::JString> getLegacyDeviceID() {
         return std::make_shared<FakeJni::JString>("");
     }
-    std::shared_ptr<FakeJni::JString> getClipboardText() {
-        return std::make_shared<FakeJni::JString>("");
-    }
+    // §907: the guest's in-game TextBox reads the platform clipboard through
+    // this JNI method - the only clipboard read reference in libminecraftpe.so
+    // (no android.content.ClipboardManager use).  The old inline stub returned
+    // "" and Ctrl+V paste in chat did nothing.  Implemented in main_activity.cpp.
+    std::shared_ptr<FakeJni::JString> getClipboardText();
     std::shared_ptr<FakeJni::JString> getPlatformStringVar(FakeJni::JInt) {
         return std::make_shared<FakeJni::JString>("");
     }

@@ -281,6 +281,34 @@ void MainActivity::setClipboard(std::shared_ptr<FakeJni::JString> tocopy) {
     window->setClipboardText(tocopy->asStdString());
 }
 
+std::shared_ptr<FakeJni::JString> MainActivity::getClipboardText() {
+    // §907: the guest's in-game TextBox reads the platform clipboard through
+    // this JNI method (the only clipboard read reference in libminecraftpe.so;
+    // the game never touches android.content.ClipboardManager).  The old stub
+    // returned "" and Ctrl+V paste in chat did nothing.  Read the real
+    // Windows clipboard: CF_UNICODETEXT -> UTF-8, the reverse of setClipboard.
+    std::shared_ptr<FakeJni::JString> result = std::make_shared<FakeJni::JString>("");
+#ifdef _WIN32
+    // The clipboard can be held open by another program for a moment; retry a
+    // few times before giving up (same pattern as XalRedirect::writeClipboard).
+    for(int attempt = 0; attempt < 10; attempt++) {
+        if(OpenClipboard(nullptr)) {
+            HANDLE data = GetClipboardData(CF_UNICODETEXT);
+            if(data) {
+                if(const wchar_t* wide = (const wchar_t*) GlobalLock(data)) {
+                    result = std::make_shared<FakeJni::JString>(Utf8Path::fromWide(wide));
+                    GlobalUnlock(data);
+                }
+            }
+            CloseClipboard();
+            break;
+        }
+        Sleep(20);
+    }
+#endif
+    return result;
+}
+
 void MainActivity::share(std::shared_ptr<FakeJni::JString> title, std::shared_ptr<FakeJni::JString> string, std::shared_ptr<FakeJni::JString> url) {
     // ARGENT §830 (issue #40): all three strings are guest-supplied.
     if(!title || !string || !url) return;
